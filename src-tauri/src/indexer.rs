@@ -352,7 +352,7 @@ fn zip_xml_text(path: &Path, want: impl Fn(&str) -> bool) -> String {
 
 fn zip_xml_text_from_reader<R: Read + std::io::Seek>(reader: R, want: impl Fn(&str) -> bool) -> String {
     let Ok(mut zip) = zip::ZipArchive::new(reader) else { return String::new() };
-    let mut names: Vec<String> = zip.file_names().filter(|n| want(n)).map(String::from).collect();
+    let mut names: Vec<String> = zip.file_names().flatten().filter(|n| want(n)).map(String::from).collect();
     // body / slides first, then headers, footers, footnotes / notes; slide2 before slide10
     names.sort_by_key(|n| {
         let group = if n == "word/document.xml" || n.starts_with("ppt/slides/") {
@@ -500,6 +500,7 @@ fn pptx_slide_count_from_reader<R: Read + std::io::Seek>(reader: R) -> Option<i6
     let zip = zip::ZipArchive::new(reader).ok()?;
     let count = zip
         .file_names()
+        .flatten()
         .filter(|n| {
             n.starts_with("ppt/slides/slide")
                 && n.ends_with(".xml")

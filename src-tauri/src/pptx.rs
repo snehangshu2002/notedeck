@@ -1459,7 +1459,7 @@ fn suffix(ty: &str) -> &'static str {
 pub fn render(path: &Path, token: &str, notefile_base: &str) -> Result<Rendered, String> {
     let f = File::open(path).map_err(|e| format!("Cannot open presentation: {e}"))?;
     let zip = ZipArchive::new(f).map_err(|e| format!("Not a valid .pptx file: {e}"))?;
-    let names: HashSet<String> = zip.file_names().map(str::to_string).collect();
+    let names: HashSet<String> = zip.file_names().flatten().map(String::from).collect();
     let mut pkg = Pkg { zip };
     let pres = pkg.part("ppt/presentation.xml").ok_or("This file has no presentation part (ppt/presentation.xml).")?;
     let pres_rels = pkg.rels("ppt/presentation.xml");
