@@ -28,6 +28,10 @@ const MAX_SHEET_BYTES: u64 = 20 * 1024 * 1024;
 /// PDFs above this are indexed by name only (pdf-extract needs 5 to 10 times the file size).
 const MAX_PDF_BYTES: u64 = 25 * 1024 * 1024;
 
+/// Unpacked size read of each XML part of an Office file, and of all parts together. A small zip
+/// can hold gigabytes.
+const MAX_XML_BYTES: u64 = 64 * 1024 * 1024;
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Run an indexing job on the one background indexing thread. Libraries are indexed one after
@@ -334,14 +338,17 @@ fn zip_xml_text_from_reader<R: Read + std::io::Seek>(reader: R, want: impl Fn(&s
         (group, digits.parse::<u64>().unwrap_or(0), n.clone())
     });
     let mut out = String::new();
+    let mut left = MAX_XML_BYTES;
     for name in names {
-        let Ok(mut f) = zip.by_name(&name) else { continue };
-        let mut xml = String::new();
-        if f.read_to_string(&mut xml).is_ok() {
-            out.push_str(&xml_text(&xml));
+        let Ok(f) = zip.by_name(&name) else { continue };
+        let mut xml = Vec::new();
+        let read = f.take(left).read_to_end(&mut xml).is_ok();
+        left -= xml.len() as u64;
+        if read {
+            out.push_str(&xml_text(&String::from_utf8_lossy(&xml)));
             out.push(' ');
         }
-        if out.len() > MAX_TEXT {
+        if out.len() > MAX_TEXT || left == 0 {
             break;
         }
     }
@@ -1291,6 +1298,22 @@ mod tests {
         parse_frontmatter(&format!("---\na: {}\n---\nB", "[".repeat(100_000)));
         parse_frontmatter(&format!("---\na: {}{}\n---\nB", "[".repeat(200_000), "]".repeat(200_000)));
         parse_frontmatter(&format!("---\n{}x\n---\nB", "- ".repeat(200_000)));
+    }
+
+    #[test]
+    fn a_zip_bomb_is_only_read_up_to_the_cap() {
+        let path = crate::fsutil::tests::temp_dir("zipbomb").join("a.docx");
+        let mut w = ZipWriter::new(fs::File::create(&path).unwrap());
+        w.start_file("word/document.xml", SimpleFileOptions::default()).unwrap();
+        w.write_all(b"<w:t>start</w:t>").unwrap();
+        // Tags, so that no text piles up: only the cap can stop the reading.
+        let block = "<w:r>".repeat(200_000);
+        for _ in 0..2 * MAX_XML_BYTES / block.len() as u64 {
+            w.write_all(block.as_bytes()).unwrap();
+        }
+        w.write_all(b"<w:t>end</w:t>").unwrap();
+        w.finish().unwrap();
+        assert_eq!(extract_text(&path), "start");
     }
 
     #[test]
