@@ -395,7 +395,7 @@ fn xml_text(xml: &str) -> String {
 }
 
 fn sheet_text(path: &Path) -> String {
-    use calamine::{open_workbook_auto, Reader};
+    use calamine::Reader;
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "csv" || ext == "tsv" {
         return read_string(path);
@@ -403,24 +403,21 @@ fn sheet_text(path: &Path) -> String {
     if larger_than(path, MAX_SHEET_BYTES) {
         return String::new();
     }
-    let Ok(mut wb) = open_workbook_auto(path) else { return String::new() };
+    let Ok(mut wb) = crate::sheets::open_workbook(path) else { return String::new() };
     let mut out = String::new();
     for name in wb.sheet_names().to_owned() {
         out.push_str(&name);
         out.push(' ');
-        if let Ok(range) = wb.worksheet_range(&name) {
-            for row in range.rows() {
-                for cell in row {
-                    let s = cell.to_string();
-                    if !s.is_empty() {
-                        out.push_str(&s);
-                        out.push(' ');
-                    }
-                }
-                if out.len() > MAX_TEXT {
-                    return out;
-                }
+        crate::sheets::for_each_cell(&mut wb, &name, |_, _, cell| {
+            let s = cell.to_string();
+            if !s.is_empty() {
+                out.push_str(&s);
+                out.push(' ');
             }
+            out.len() <= MAX_TEXT
+        });
+        if out.len() > MAX_TEXT {
+            break;
         }
     }
     out
@@ -449,7 +446,7 @@ pub fn extract_file_meta(rel: &str, abs: &Path) -> FileMeta {
 }
 
 fn sheet_names_json(path: &Path, ext: &str) -> Option<String> {
-    use calamine::{open_workbook_auto, Reader};
+    use calamine::Reader;
     if ext == "csv" || ext == "tsv" {
         let name = path
             .file_stem()
@@ -461,7 +458,7 @@ fn sheet_names_json(path: &Path, ext: &str) -> Option<String> {
     if larger_than(path, MAX_SHEET_BYTES) {
         return None;
     }
-    let wb = open_workbook_auto(path).ok()?;
+    let wb = crate::sheets::open_workbook(path).ok()?;
     let names = wb.sheet_names();
     serde_json::to_string(&names).ok()
 }

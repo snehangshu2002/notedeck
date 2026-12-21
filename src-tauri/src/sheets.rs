@@ -224,103 +224,178 @@ fn format_data(cell: &Data) -> (String, &'static str) {
     }
 }
 
+pub type Workbook = calamine::Sheets<std::io::BufReader<fs::File>>;
+
+/// Most cells of an .ods sheet, empty ones between others included.
+const MAX_ODS_CELLS: usize = 10_000_000;
+
+pub fn open_workbook(path: &Path) -> Result<Workbook, String> {
+    if ext_of(path) == "ods" && !ods_fits(path) {
+        return Err("This spreadsheet is too large to open".into());
+    }
+    open_workbook_auto(path).map_err(|e| format!("Cannot open spreadsheet: {e}"))
+}
+
+/// Whether the sheets of an .ods file stay below `MAX_ODS_CELLS`. A row or cell in it can say
+/// "repeat me a million times", and calamine writes all of them out when it opens the file.
+fn ods_fits(path: &Path) -> bool {
+    use quick_xml::events::Event;
+    let Ok(file) = fs::File::open(path) else { return true }; // opening it reports the error
+    let Ok(mut zip) = zip::ZipArchive::new(file) else { return true };
+    let Ok(content) = zip.by_name("content.xml") else { return true };
+    let mut xml = quick_xml::Reader::from_reader(std::io::BufReader::new(content));
+    let mut buf = Vec::new();
+    // Size of the sheet up to its last cell with something in it, and the position now.
+    let (mut width, mut height, mut row, mut col) = (0usize, 0usize, 0usize, 0usize);
+    let (mut row_repeat, mut row_used, mut cell_open) = (1, false, false);
+    loop {
+        buf.clear();
+        let Ok(event) = xml.read_event_into(&mut buf) else { return true };
+        let (tag, empty) = match &event {
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(e) => {
+                match e.name().as_ref() {
+                    "table:table-row" => {
+                        row = row.saturating_add(row_repeat);
+                        if row_used {
+                            height = row;
+                        }
+                        if width.saturating_mul(height) > MAX_ODS_CELLS {
+                            return false;
+                        }
+                    }
+                    "table:table-cell" | "table:covered-table-cell" => cell_open = false,
+                    _ => {}
+                }
+                continue;
+            }
+            Event::Eof => return true,
+            _ => continue,
+        };
+        let number = |name: &str| {
+            let attr = tag.attributes().flatten().find(|a| a.key.as_ref() == name);
+            attr.and_then(|a| a.value.trim().parse::<usize>().ok()).unwrap_or(1)
+        };
+        match tag.name().as_ref() {
+            "table:table" => (width, height, row) = (0, 0, 0),
+            "table:table-row" => {
+                (col, row_repeat, row_used) = (0, number("table:number-rows-repeated"), false);
+                if empty {
+                    row = row.saturating_add(row_repeat);
+                }
+            }
+            "table:table-cell" | "table:covered-table-cell" => {
+                col = col.saturating_add(number("table:number-columns-repeated"));
+                cell_open = !empty;
+                // An empty tag can still have a value or formula in its attributes.
+                if tag.attributes().flatten().any(|a| a.key.as_ref().starts_with("office:") || a.key.as_ref() == "table:formula") {
+                    (width, row_used) = (width.max(col), true);
+                }
+            }
+            _ if cell_open => (width, row_used) = (width.max(col), true),
+            _ => {}
+        }
+    }
+}
+
+/// Call `f(row, col, value)` for the cells of a sheet until it returns false. Modern formats are
+/// read cell by cell: calamine's ranges have an entry for every empty cell in between as well, so
+/// two far apart cells take gigabytes.
+pub fn for_each_cell(wb: &mut Workbook, sheet: &str, mut f: impl FnMut(usize, usize, Data) -> bool) {
+    macro_rules! stream {
+        ($book:expr) => {{
+            let Ok(mut cells) = $book.worksheet_cells_reader(sheet) else { return };
+            while let Ok(Some(cell)) = cells.next_cell() {
+                let (r, c) = cell.get_position();
+                if !f(r as usize, c as usize, cell.get_value().clone().into()) {
+                    return;
+                }
+            }
+        }};
+    }
+    match wb {
+        calamine::Sheets::Xlsx(book) => stream!(book),
+        calamine::Sheets::Xlsb(book) => stream!(book),
+        _ => {
+            let Ok(range) = wb.worksheet_range(sheet) else { return };
+            let (r0, c0) = range.start().unwrap_or_default();
+            for (r, c, v) in range.used_cells() {
+                if !f(r0 as usize + r, c0 as usize + c, v.clone()) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// `for_each_cell` for the formulas of a sheet.
+fn for_each_formula(wb: &mut Workbook, sheet: &str, mut f: impl FnMut(usize, usize, &str)) {
+    macro_rules! stream {
+        ($book:expr) => {{
+            let Ok(mut cells) = $book.worksheet_cells_reader(sheet) else { return };
+            while let Ok(Some(cell)) = cells.next_formula() {
+                let (r, c) = cell.get_position();
+                f(r as usize, c as usize, cell.get_value());
+            }
+        }};
+    }
+    match wb {
+        calamine::Sheets::Xlsx(book) => stream!(book),
+        calamine::Sheets::Xlsb(book) => stream!(book),
+        _ => {
+            let Ok(range) = wb.worksheet_formula(sheet) else { return };
+            let (r0, c0) = range.start().unwrap_or_default();
+            for (r, c, v) in range.used_cells() {
+                f(r0 as usize + r, c0 as usize + c, v);
+            }
+        }
+    }
+}
+
 fn read_workbook(path: &Path, format: &str, writable: bool) -> Result<Book, String> {
-    let mut wb = open_workbook_auto(path).map_err(|e| format!("Cannot open spreadsheet: {e}"))?;
+    let mut wb = open_workbook(path)?;
     let names = wb.sheet_names();
     let mut sheets = Vec::with_capacity(names.len());
     let mut truncated = false;
     let mut budget = MAX_CELLS;
 
     for name in names {
-        let range = wb.worksheet_range(&name).ok();
-        let formulas = wb.worksheet_formula(&name).ok();
-
-        let (end_r, end_c) = {
-            let mut er = 0usize;
-            let mut ec = 0usize;
-            if let Some(ref rg) = range {
-                if let Some((re, ce)) = rg.end() {
-                    er = er.max(re as usize + 1);
-                    ec = ec.max(ce as usize + 1);
-                }
-            }
-            if let Some(ref fg) = formulas {
-                if let Some((re, ce)) = fg.end() {
-                    er = er.max(re as usize + 1);
-                    ec = ec.max(ce as usize + 1);
-                }
-            }
-            (er, ec)
+        let (mut rows, mut cols) = (0, 0);
+        let mut map: BTreeMap<(usize, usize), SheetCell> = BTreeMap::new();
+        // Counts the cell for the size of the sheet; false if it is beyond what is shown.
+        let mut within = |r: usize, c: usize| {
+            rows = rows.max(r + 1);
+            cols = cols.max(c + 1);
+            r < MAX_ROWS && c < MAX_COLS
         };
 
-        if end_r > MAX_ROWS || end_c > MAX_COLS {
-            truncated = true;
-        }
-        let max_r = end_r.min(MAX_ROWS);
-        let max_c = end_c.min(MAX_COLS);
-
-        let mut map: BTreeMap<(usize, usize), SheetCell> = BTreeMap::new();
-
-        if let Some(rg) = range {
-            let (base_r, base_c) = rg
-                .start()
-                .map(|(r, c)| (r as usize, c as usize))
-                .unwrap_or((0, 0));
-            for (dr, dc, d) in rg.used_cells() {
-                let r = base_r + dr;
-                let c = base_c + dc;
-                if r >= max_r || c >= max_c {
-                    continue;
-                }
-                let (value, kind) = format_data(d);
-                if kind == "empty" {
-                    continue;
-                }
-                if map.len() >= budget {
+        for_each_cell(&mut wb, &name, |r, c, data| {
+            let (value, kind) = format_data(&data);
+            if kind != "empty" && within(r, c) {
+                if map.len() < budget {
+                    map.insert((r, c), SheetCell { r, c, value, formula: None, kind: kind.to_string() });
+                } else {
                     truncated = true;
-                    break;
                 }
-                map.insert(
-                    (r, c),
-                    SheetCell {
-                        r,
-                        c,
-                        value,
-                        formula: None,
-                        kind: kind.to_string(),
-                    },
-                );
             }
-        }
-
-        if let Some(fg) = formulas {
-            let (base_r, base_c) = fg
-                .start()
-                .map(|(r, c)| (r as usize, c as usize))
-                .unwrap_or((0, 0));
-            for (dr, dc, f) in fg.used_cells() {
-                let r = base_r + dr;
-                let c = base_c + dc;
-                if r >= max_r || c >= max_c || f.is_empty() {
-                    continue;
-                }
-                if map.len() >= budget && !map.contains_key(&(r, c)) {
-                    truncated = true;
-                    continue;
-                }
-                let entry = map.entry((r, c)).or_insert(SheetCell {
-                    r,
-                    c,
-                    value: String::new(),
-                    formula: None,
-                    kind: "empty".to_string(),
-                });
-                entry.formula = Some(f.clone());
+            true
+        });
+        for_each_formula(&mut wb, &name, |r, c, formula| {
+            if formula.is_empty() || !within(r, c) {
+                return;
             }
-        }
+            if map.len() >= budget && !map.contains_key(&(r, c)) {
+                truncated = true;
+                return;
+            }
+            let cell = SheetCell { r, c, value: String::new(), formula: None, kind: "empty".to_string() };
+            map.entry((r, c)).or_insert(cell).formula = Some(formula.to_string());
+        });
 
+        truncated |= rows > MAX_ROWS || cols > MAX_COLS;
         budget -= map.len();
-        sheets.push(Sheet::from_cells(name, max_r, max_c, map.into_values()));
+        sheets.push(Sheet::from_cells(name, rows.min(MAX_ROWS), cols.min(MAX_COLS), map.into_values()));
     }
 
     Ok(Book {
@@ -636,6 +711,70 @@ mod tests {
             Some("SUM(B2:B2)")
         );
         let _ = fs::remove_file(&p);
+    }
+
+    /// Peak memory of this process, in MB.
+    #[cfg(target_os = "linux")]
+    fn peak_mb() -> usize {
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn far_apart_cells_do_not_take_the_memory_between_them() {
+        let p = temp_path("sparse.xlsx");
+        let mut wb = umya_spreadsheet::new_file();
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.cell_mut((2, 2)).set_value_number(1);
+        sheet.cell_mut((95, 1_000_000)).set_formula("B2+1");
+        sheet.cell_mut((90, 1_000_000)).set_value_string("far");
+        umya_spreadsheet::writer::xlsx::write(&wb, &p).unwrap();
+        let before = peak_mb();
+        let book = load_book(&p).unwrap();
+        let s = &book.sheets[0];
+        assert_eq!((s.rows, s.cols), (1_000_000, 95));
+        assert_eq!((s.cells[&1][0].c, s.cells[&1][0].value.as_str()), (1, "1"));
+        let last: Vec<_> = s.cells[&999_999].iter().map(|c| (c.c, c.value.as_str(), c.formula.as_deref())).collect();
+        assert_eq!(last[0], (89, "far", None));
+        assert_eq!((last[1].0, last[1].2), (94, Some("B2+1")));
+        assert!(crate::indexer::extract_text(&p).contains("far"));
+        // It took 3 GB. Other tests run at the same time and need some memory too.
+        assert!(peak_mb() - before < 1000, "{} MB", peak_mb() - before);
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn an_ods_file_cannot_repeat_cells_without_end() {
+        let write = |name: &str, rows: &str| {
+            let p = temp_path(name);
+            let mut w = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+            let content = format!(
+                r#"<office:document-content xmlns:office="o" xmlns:table="t" xmlns:text="x"><office:body><office:spreadsheet><table:table table:name="S">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"#
+            );
+            for (part, text) in [("mimetype", "application/vnd.oasis.opendocument.spreadsheet"), ("META-INF/manifest.xml", "<manifest:manifest/>"), ("content.xml", &content)] {
+                w.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, text.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
+            p
+        };
+        let cell = r#"office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell>"#;
+        // What LibreOffice writes: the empty rest of the sheet as one repeated row.
+        let normal = write("normal.ods", &format!(
+            r#"<table:table-row><table:table-cell table:number-columns-repeated="3"/><table:table-cell {cell}<table:table-cell table:number-columns-repeated="16380"/></table:table-row>
+               <table:table-row table:number-rows-repeated="1048575"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>"#
+        ));
+        let book = load_book(&normal).unwrap();
+        assert_eq!((book.sheets[0].cells[&0][0].c, book.sheets[0].cells[&0][0].value.as_str()), (3, "1"));
+        for (rows, cols) in [(1_000_000, 16_384), (1_048_576, 11)] {
+            let bomb = write("bomb.ods", &format!(
+                r#"<table:table-row table:number-rows-repeated="{rows}"><table:table-cell table:number-columns-repeated="{cols}" {cell}</table:table-row>"#
+            ));
+            assert!(load_book(&bomb).is_err(), "{rows} x {cols}");
+            assert!(crate::indexer::extract_text(&bomb).is_empty());
+        }
     }
 
     #[test]
