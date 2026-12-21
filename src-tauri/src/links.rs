@@ -83,11 +83,13 @@ fn collapse_and_truncate(line: &str, focus: &str) -> String {
     if chars.len() <= SNIPPET_MAX_CHARS {
         return clean;
     }
-    let focus_lower = focus.to_lowercase();
-    let clean_lower = clean.to_lowercase();
-    let center = clean_lower
-        .find(&focus_lower)
-        .map(|byte_idx| clean[..byte_idx].chars().count())
+    // Compared character by character: a lower-cased text can have another length, so places
+    // found in it are not places in `clean`.
+    let same = |a: &char, b: &char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let focus: Vec<char> = focus.chars().collect();
+    let center = chars
+        .windows(focus.len().max(1))
+        .position(|w| w.iter().zip(&focus).all(|(a, b)| same(a, b)))
         .unwrap_or(0);
     let half = SNIPPET_MAX_CHARS / 2;
     let start = center.saturating_sub(half);
@@ -712,6 +714,15 @@ mod tests {
         let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
         indexer::index_root(root, &db, false);
         db
+    }
+
+    #[test]
+    fn snippets_cope_with_letters_whose_lower_case_is_longer() {
+        let line = format!("{} [[Ziel]] {}", "İ".repeat(200), "é".repeat(200));
+        let got = collapse_and_truncate(&line, "ziel");
+        assert!(got.contains("[[Ziel]]") && got.starts_with('…') && got.ends_with('…'), "{got}");
+        assert_eq!(got.chars().count(), SNIPPET_MAX_CHARS + 2);
+        collapse_and_truncate(&"İ".repeat(200), "");
     }
 
     #[test]
