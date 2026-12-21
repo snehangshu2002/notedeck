@@ -235,15 +235,27 @@ pub fn render(text: &str) -> String {
     render_full(text).html
 }
 
+/// Render Markdown for the app's own page, which has no sandbox: HTML in it is shown as text and
+/// `javascript:` links are dropped. A frame in there could read every library.
+pub fn render_inert(text: &str) -> String {
+    let mut o = options();
+    o.render.unsafe_ = false;
+    o.render.escape = true;
+    render_with(text, &o, false).html
+}
+
 /// Render Markdown and, from the same parse, its outline and word statistics.
 pub fn render_full(text: &str) -> Rendered {
-    let o = options();
+    render_with(text, &options(), true)
+}
+
+fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
     let adapter = SyntectAdapter;
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
 
     let arena = Arena::new();
-    let root = parse_document(&arena, text, &o);
+    let root = parse_document(&arena, text, o);
 
     // comrak anchorizes every heading in document order; doing the same with a fresh
     // Anchorizer reproduces its ids exactly, including the -1, -2 suffixes of duplicates.
@@ -257,7 +269,7 @@ pub fn render_full(text: &str) -> Rendered {
             match &data.value {
                 NodeValue::FrontMatter(fm) => fm_lines = fm.lines().count(),
                 NodeValue::CodeBlock(cb)
-                    if cb
+                    if live_blocks && cb
                         .info
                         .split_whitespace()
                         .next()
@@ -310,9 +322,9 @@ pub fn render_full(text: &str) -> Rendered {
     }
 
     let mut out = Vec::with_capacity(text.len() * 2);
-    let html = match format_html_with_plugins(root, &o, &mut out, &plugins) {
+    let html = match format_html_with_plugins(root, o, &mut out, &plugins) {
         Ok(()) => String::from_utf8(out).unwrap_or_default(),
-        Err(_) => markdown_to_html_with_plugins(text, &o, &plugins),
+        Err(_) => markdown_to_html_with_plugins(text, o, &plugins),
     };
     Rendered { html, outline, stats: word_stats(text, true) }
 }
@@ -532,6 +544,19 @@ pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_for_the_app_page_has_no_live_html() {
+        let html = render_inert(
+            "# T\n\n<iframe src=\"notefile://localhost/1/x.html\"></iframe>\n\na <img src=x onerror=y> **b** [l](javascript:alert(1)) \
+             [w](https://e.org)\n\n```html-live\n<iframe></iframe>\n```\n\n| a |\n|---|\n| <form action=x> |\n",
+        );
+        for tag in ["<iframe", "<img", "<form", "javascript:", "data-nd-html-live"] {
+            assert!(!html.contains(tag), "{tag} in {html}");
+        }
+        assert!(html.contains("&lt;iframe") && html.contains("<strong>b</strong>") && html.contains("href=\"https://e.org\""), "{html}");
+        assert!(render("<b>x</b>").contains("<b>x</b>"), "sandboxed previews keep HTML");
+    }
 
     #[test]
     fn math_becomes_marked_spans_but_prices_stay_text() {

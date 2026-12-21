@@ -239,7 +239,11 @@ pub fn NotesDrawer() -> impl IntoView {
                 <textarea id="notes-editor" class="notes-editor" placeholder="Notes on this file, in Markdown" spellcheck="true"
                     hidden=move || store.notes_preview.get()
                     prop:value=move || store.notes_body.get() on:input=on_input></textarea>
-                <div id="notes-preview" class="notes-preview" hidden=move || !store.notes_preview.get() inner_html=move || store.notes_html.get()></div>
+                <div id="notes-preview" class="notes-preview" hidden=move || !store.notes_preview.get() inner_html=move || store.notes_html.get()
+                    on:click=move |ev| {
+                        let scope = query("#notes-preview");
+                        crate::viewers::docx::intercept_link(ev, scope, true, Rc::new(|e: String| toast_err(e)));
+                    }></div>
             </div>
             {move || (is_pdf_target() && active_tab.get() == NotesTab::Highlights).then(|| view! {
                 <div class="notes-annots">

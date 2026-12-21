@@ -71,7 +71,7 @@ fn scroll_to_id(scope: &Element, id: &str) {
 
 /// Links in a rendered document must never navigate the app window: external ones open in the
 /// browser, `#anchors` scroll inside `scope` (when `anchors`), everything else does nothing.
-pub(super) fn intercept_link(ev: web_sys::MouseEvent, scope: Option<Element>, anchors: bool, report: Cb<String>) {
+pub(crate) fn intercept_link(ev: web_sys::MouseEvent, scope: Option<Element>, anchors: bool, report: Cb<String>) {
     let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
     let Ok(Some(a)) = el.closest("a[href]") else { return };
     ev.prevent_default();

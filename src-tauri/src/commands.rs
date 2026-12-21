@@ -898,9 +898,10 @@ pub fn reveal(app: AppHandle, state: State<AppState>, root: u32, path: String) -
     app.opener().reveal_item_in_dir(abs).map_err(e)
 }
 
+/// Markdown shown in the app's own page (companion notes): no HTML from the text gets through.
 #[tauri::command]
 pub fn render_markdown(text: String) -> String {
-    markdown::render(&text)
+    markdown::render_inert(&text)
 }
 
 /// Rendered HTML plus outline (h1–h4, ids matching the HTML) and word stats, in one parse.
