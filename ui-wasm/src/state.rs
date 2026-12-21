@@ -118,8 +118,10 @@ pub struct Store {
     pub meta: RwSignal<Meta>,
     pub modified: StoredValue<i64>,
     pub sidebar_collapsed: RwSignal<bool>,
-    /// Sidebar pane: "files" or "git".
+    /// Sidebar pane: "files", "git" or "ssh".
     pub side_pane: RwSignal<String>,
+    /// Recent SSH destinations, newest first.
+    pub ssh_recent: RwSignal<Vec<crate::actions::SshRecent>>,
     /// Activity rail buttons the user hid (ids such as "graph", "git").
     pub rail_hidden: RwSignal<Vec<String>>,
     pub kb_focus: RwSignal<String>,
@@ -163,6 +165,8 @@ pub struct Store {
     // autosave
     pub autosave_timer: StoredValue<Timer, LocalStorage>,
     pub saving_now: StoredValue<bool>,
+    /// Disk version of a conflict the user put off: autosave doesn't ask about it again.
+    pub conflict_seen: StoredValue<Option<String>>,
     pub reload_timers: StoredValue<HashMap<u32, TimeoutHandle>>,
 
     // search palette
@@ -213,7 +217,8 @@ impl Store {
             meta: RwSignal::new(Meta::default()),
             modified: StoredValue::new(0),
             sidebar_collapsed: RwSignal::new(ls_flag("sidebarCollapsed")),
-            side_pane: RwSignal::new(if crate::util::storage_get("ndSidePane").as_deref() == Some("git") { "git".into() } else { "files".into() }),
+            side_pane: RwSignal::new(crate::util::storage_get("ndSidePane").filter(|p| p == "git" || p == "ssh").unwrap_or_else(|| "files".into())),
+            ssh_recent: RwSignal::new(crate::actions::ssh_recents()),
             rail_hidden: RwSignal::new(
                 crate::util::storage_get("ndRailHidden").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
             ),
@@ -245,6 +250,7 @@ impl Store {
             notes_timer: StoredValue::new_local(Timer::new()),
             autosave_timer: StoredValue::new_local(Timer::new()),
             saving_now: StoredValue::new(false),
+            conflict_seen: StoredValue::new(None),
             reload_timers: StoredValue::new(HashMap::new()),
             search_open: RwSignal::new(false),
             search_results: RwSignal::new(Vec::new()),

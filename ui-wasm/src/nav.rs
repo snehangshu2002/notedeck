@@ -104,6 +104,12 @@ impl Store {
             return;
         }
         self.restore_tabs();
+        if let Ok(Some(msg)) = invoke::<_, Option<String>>("startup_notice", &NoArgs {}).await {
+            let mut spec = ModalSpec::new("Settings problem");
+            spec.message = esc(&msg).replace('\n', "<br>");
+            spec.buttons = vec![Btn::primary("OK", "ok")];
+            modal(spec).await;
+        }
 
         let last: Option<(u32, String)> = storage_get("last")
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -159,7 +165,12 @@ impl Store {
                     }
                     return;
                 }
-                if !is_dir && !self.edit.get_untracked() && !self.dirty.get_untracked() {
+                if self.viewer.get_value().is_some_and(|v| v.disk.is_some()) {
+                    if let Some(n) = node {
+                        self.modified.set_value(n.modified);
+                    }
+                    self.load_outside_change().await;
+                } else if !is_dir && !self.edit.get_untracked() && !self.dirty.get_untracked() {
                     if let Some(n) = node {
                         if n.modified != self.modified.get_value() {
                             self.modified.set_value(n.modified);
@@ -377,6 +388,11 @@ impl Store {
             self.toggle_sidebar();
             return;
         }
+        self.set_pane(pane);
+    }
+
+    /// Show a sidebar pane, whatever is shown now.
+    pub fn set_pane(self, pane: &str) {
         self.side_pane.set(pane.to_string());
         storage_set("ndSidePane", pane);
         if self.sidebar_collapsed.get_untracked() {
@@ -426,6 +442,7 @@ impl Store {
     /// by `Main` when `main` changes.
     pub fn destroy_view(self) {
         self.autosave_timer.with_value(|t| t.clear());
+        self.conflict_seen.set_value(None);
         self.viewer.set_value(None);
         self.outline_items.set(Vec::new());
         self.close_find(true);
@@ -562,12 +579,22 @@ impl Store {
 
     pub async fn save(self, silent: bool) -> bool {
         let Some(save_fn) = self.viewer.get_value().and_then(|a| a.save) else { return true };
-        if !self.dirty.get_untracked() || self.saving_now.get_value() {
+        // Wait for a save in progress: it may still fail, and leaving now would lose the text.
+        while self.saving_now.get_value() {
+            crate::util::sleep(30).await;
+        }
+        if !self.dirty.get_untracked() {
             return true;
         }
         self.autosave_timer.with_value(|t| t.clear());
         self.saving_now.set_value(true);
         let r = save_fn().await;
+        if let Err(Some(version)) = r.as_ref().map_err(|e| e.strip_prefix(notedeck_types::CONFLICT_PREFIX)) {
+            let put_off = silent && self.conflict_seen.with_value(|s| s.as_deref() == Some(version));
+            let ok = !put_off && self.resolve_conflict(version.to_string()).await;
+            self.saving_now.set_value(false);
+            return ok;
+        }
         self.saving_now.set_value(false);
         match r {
             Ok(false) => false,

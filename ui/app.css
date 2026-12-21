@@ -1078,6 +1078,7 @@ mark.nd-find-hit.nd-find-active,
 .split-preview { display: flex; min-width: 0; min-height: 0; background: var(--bg); }
 .edit-tools {
   display: flex;
+  flex-wrap: wrap; /* narrow panes: a second row instead of overlapping buttons */
   align-items: center;
   gap: 2px;
   padding: 4px 8px;
@@ -1086,6 +1087,7 @@ mark.nd-find-hit.nd-find-active,
   flex: none;
 }
 .edit-tools .icon-btn { width: 26px; height: 26px; }
+.edit-tools .icon-btn, .edit-tools .btn, .edit-tools .sep { flex: none; }
 .edit-tools .sync-btn.active { background: var(--accent-soft); color: var(--accent); }
 .edit-tools .grow { flex: 1; }
 .edit-tools .sep { width: 1px; height: 15px; background: var(--border); margin: 0 4px; }
@@ -1608,6 +1610,21 @@ mark.nd-find-hit.nd-find-active,
 .modal h2 { margin: 0 0 12px; font-size: 16px; font-weight: 500; }
 .modal-msg { margin: 0 0 14px; line-height: 1.55; color: var(--fg-muted); font-size: 13px; user-select: text; }
 .modal-msg b { color: var(--fg); }
+.modal:has(.conflict-diff) { width: min(860px, 92vw); max-width: none; }
+.conflict-diff {
+  display: block;
+  max-height: 46vh;
+  margin-top: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 12px/1.5 ui-monospace, monospace;
+  color: var(--fg);
+}
+.conflict-diff > span { display: block; min-height: 1.5em; padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conflict-diff .del { background: rgba(229, 72, 77, 0.16); }
+.conflict-diff .add { background: rgba(70, 167, 88, 0.18); }
+.conflict-diff .gap { color: var(--fg-muted); }
 .modal label {
   display: flex;
   flex-direction: column;
@@ -1878,6 +1895,8 @@ html[data-theme="dark"] {
 .tex-view { flex: 1; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .tex-view-pdf { flex: 1; display: flex; min-height: 0; }
 .tex-split .split-preview .pdf-wrap, .tex-view-pdf .pdf-wrap { min-width: 0; }
+.tex-split .split-preview .sub-toolbar { flex-wrap: wrap; }
+.tex-split .split-preview .sub-toolbar > :not(.grow) { flex: none; }
 .pdf-extra { display: inline-flex; align-items: center; gap: 6px; }
 .pdf-extra:empty { display: none; }
 .find-box { display: inline-flex; align-items: center; gap: 6px; }
@@ -3513,6 +3532,9 @@ html[data-theme="dark"] .ansi-fg-97 { color: #ffffff; }
   gap: 2px;
   margin-left: auto;
 }
+.lib-add { display: flex; gap: 6px; padding: 2px 12px 8px; }
+.lib-add[hidden] { display: none; }
+.lib-add .btn { flex: 1; min-width: 0; justify-content: center; }
 .side-empty-actions {
   display: flex;
   flex-direction: column;
@@ -3566,3 +3588,46 @@ pre.git-diff .add { color: #46a758; } pre.git-diff .del { color: #e5484d; } pre.
 /* ------------------------------------------------------------------ git pane */
 #side-git.side-pane { flex: 1; overflow: auto; }
 #side-git .git-panel { border: 0; }
+
+/* ------------------------------------------------------------------ remote (SSH) pane */
+#side-ssh.side-pane { flex: 1; overflow: auto; }
+.ssh-form { display: flex; flex-direction: column; gap: 4px; padding: 4px 16px 8px; font-size: 12px; }
+.ssh-form label { color: var(--fg-muted); }
+.ssh-form input {
+  width: 100%;
+  height: 30px;
+  margin-bottom: 6px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.ssh-form input:focus { outline: none; border-color: var(--accent); }
+.ssh-form .btn { justify-content: center; }
+.ssh-hint { margin: 4px 0 0; font-size: 11px; line-height: 1.5; color: var(--fg-faint); }
+.ssh-error { margin: 0 0 6px; line-height: 1.5; color: #e5484d; overflow-wrap: anywhere; }
+.ssh-sub { margin: 10px 0 2px; padding: 0 16px; font-size: 12px; font-weight: 500; color: var(--fg-faint); }
+.ssh-row { display: flex; align-items: center; margin: 0 8px 2px; padding-right: 4px; border-radius: var(--radius-sm); }
+.ssh-row:hover { background: var(--bg-hover); }
+.ssh-go {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.ssh-go:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; border-radius: var(--radius-sm); }
+.ssh-go .ic { flex: none; width: 14px; height: 14px; color: var(--fg-muted); }
+.ssh-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

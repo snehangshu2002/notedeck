@@ -2,20 +2,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use notedeck_types::{Backlink, GraphData, GraphEdge, GraphNode, ResolvedLink};
 use rusqlite::{params, Connection};
 
 use crate::db;
+use crate::fsutil;
 use crate::indexer;
 use crate::library;
 use crate::state::safe_join;
 
 const SNIPPET_MAX_CHARS: usize = 160;
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn file_name_lower(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
@@ -300,26 +298,6 @@ fn fence_marker(line: &str) -> Option<(char, usize)> {
         count += 1;
     }
     (count >= 3).then_some((ch, count))
-}
-
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target.parent().ok_or("Invalid target path")?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "note".into());
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        let _ = f.sync_all();
-    }
-    if let Err(err) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.to_string());
-    }
-    Ok(())
 }
 
 /// Compute a relative path from `from_dir` to `to_path` using `/`-separated segments.
@@ -671,7 +649,9 @@ pub fn rewrite_links_on_rename(
         let Ok(bytes) = fs::read(&abs) else {
             continue;
         };
-        let content = String::from_utf8_lossy(&bytes).into_owned();
+        let version = fsutil::version(&bytes);
+        // Not UTF-8: rewriting it would damage it, so its links stay as they are.
+        let Ok(content) = fsutil::utf8(bytes) else { continue };
         let old_src_path = new_to_old.get(&src_path).map(String::as_str).unwrap_or(&src_path);
         let (new_content, changed) = rewrite_markdown_wikilinks(
             &src_path,
@@ -687,7 +667,9 @@ pub fn rewrite_links_on_rename(
         if !changed {
             continue;
         }
-        atomic_write(&abs, new_content.as_bytes())?;
+        if fsutil::save(&abs, new_content.as_bytes(), Some(&version)).is_err() {
+            continue; // one file that can't be written must not stop the others
+        }
         updated_count += 1;
         rewritten_any = true;
 
@@ -727,7 +709,7 @@ mod tests {
     fn index_all(root: &Path) -> std::sync::Arc<std::sync::Mutex<Connection>> {
         let conn = db::open(root).unwrap();
         let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
-        indexer::index_root(root, &db);
+        indexer::index_root(root, &db, false);
         db
     }
 

@@ -95,6 +95,13 @@ fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -
                 store.set_dirty(d);
             }
         }),
+        request_save: Rc::new(move || {
+            if live() {
+                leptos::task::spawn_local(async move {
+                    store.save(false).await;
+                });
+            }
+        }),
         on_stats: Rc::new(move |s| {
             if live() {
                 store.words.set(Some(s));

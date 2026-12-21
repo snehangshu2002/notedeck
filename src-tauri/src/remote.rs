@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter};
 
+use crate::fsutil;
 use crate::library::{is_hidden, kind_of};
 use crate::sftp::{Attrs, Sftp, SftpError, SshTarget};
 use crate::state::Db;
@@ -96,6 +97,17 @@ impl RemoteSpec {
         format!("ssh://{}{port}{path}", self.dest)
     }
 
+    /// Folder name for data kept about this address: readable, and unique through the hash.
+    fn local_key(&self) -> String {
+        let url = self.url();
+        let mut h: u64 = 0xcbf29ce484222325; // FNV-1a: must stay the same in every version
+        for b in url.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let host: String = self.dest.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c } else { '_' }).take(60).collect();
+        format!("{host}-{h:016x}")
+    }
+
     /// Display name for a new library: the last folder name, with the host.
     pub fn default_name(&self) -> String {
         let leaf = self.path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
@@ -173,8 +185,14 @@ pub struct RemoteLib {
     pub target: SshTarget,
     conn: Mutex<Option<Arc<Sftp>>>,
     base: Mutex<Option<String>>,
-    /// Local folder for this library's index database, sidecars and read cache.
+    /// Local folder of this library's index, tags, companion notes and highlights. They exist
+    /// nowhere else, so it is in the app's data folder and named after the library's address:
+    /// opening the same address again finds them.
     pub local: PathBuf,
+    /// Copies fetched from the server (`stage`), in the app's cache folder.
+    files: PathBuf,
+    /// Where `local` used to be (the cache folder, by library number).
+    old_local: PathBuf,
     tree: Mutex<Option<Vec<Node>>>,
     stopped: AtomicBool,
     /// Last connection error, shown in the UI while the server can't be reached.
@@ -182,7 +200,8 @@ pub struct RemoteLib {
 }
 
 impl RemoteLib {
-    pub fn new(id: u32, spec: RemoteSpec, cache_dir: &Path) -> RemoteLib {
+    pub fn new(id: u32, spec: RemoteSpec, cache_dir: &Path, data_dir: &Path) -> RemoteLib {
+        let key = spec.local_key();
         let target = SshTarget::new(spec.dest.clone(), spec.port, control_dir(cache_dir));
         RemoteLib {
             id,
@@ -190,7 +209,9 @@ impl RemoteLib {
             target,
             conn: Mutex::new(None),
             base: Mutex::new(None),
-            local: cache_dir.join("remote").join(id.to_string()),
+            local: data_dir.join("remote").join(&key),
+            files: cache_dir.join("remote").join(&key).join("files"),
+            old_local: cache_dir.join("remote").join(id.to_string()),
             tree: Mutex::new(None),
             stopped: AtomicBool::new(false),
             last_error: Mutex::new(None),
@@ -210,7 +231,31 @@ impl RemoteLib {
 
     /// Folder of fetched copies (`stage`), laid out like the library.
     pub fn files_dir(&self) -> PathBuf {
-        self.local.join("files")
+        self.files.clone()
+    }
+
+    /// Create `local`, bringing the data over from the cache folder where older builds kept it.
+    pub fn ensure_local(&self) -> Result<(), String> {
+        let meta = self.local.join(crate::db::META_DIR);
+        if meta.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.local).map_err(|e| e.to_string())?;
+        let old = self.old_local.join(crate::db::META_DIR);
+        if old.is_dir() && std::fs::rename(&old, &meta).is_err() {
+            // Another file system: copy under another name first, so a half copy is never used.
+            let part = self.local.join("incoming");
+            let _ = std::fs::remove_dir_all(&part);
+            crate::library::copy_recursive(&old, &part)
+                .and_then(|_| std::fs::rename(&part, &meta))
+                .map_err(|e| format!("Cannot move this library's notes and tags: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Forget the fetched copies.
+    pub fn clear_files(&self) {
+        let _ = std::fs::remove_dir_all(&self.files);
     }
 
     /// The live SFTP session, connecting (again) if needed.
@@ -283,20 +328,40 @@ impl RemoteLib {
         self.with(|c| c.read(&p))
     }
 
-    pub fn write(&self, rel: &str, data: &[u8]) -> Result<(), String> {
+    /// Replace a file; with `expected`, only if it still has that version (`fsutil::save`).
+    pub fn save(&self, rel: &str, data: &[u8], expected: Option<&str>) -> Result<String, String> {
         if rel_parts(rel)?.is_empty() {
             return Err("Invalid path".into());
         }
         let p = self.abs(rel)?;
+        if expected.is_some() {
+            if let Some(cur) = self.read_opt(rel)? {
+                fsutil::check_version(&cur, data, expected)?;
+            }
+        }
         self.with(|c| c.write(&p, data))?;
         self.forget_tree();
-        Ok(())
+        Ok(fsutil::version(data))
+    }
+
+    /// The file's bytes, or `None` when it doesn't exist.
+    pub fn read_opt(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        let p = self.abs(rel)?;
+        self.with(|c| match c.read(&p) {
+            Ok(b) => Ok(Some(b)),
+            Err(SftpError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 
     /// Create a new file; fails if it exists.
     pub fn create(&self, rel: &str, data: &[u8]) -> Result<(), String> {
+        self.create_with(rel, data, None)
+    }
+
+    pub fn create_with(&self, rel: &str, data: &[u8], perms: Option<u32>) -> Result<(), String> {
         let p = self.abs(rel)?;
-        self.with(|c| c.create(&p, data)).map_err(|e| {
+        self.with(|c| c.create(&p, data, perms)).map_err(|e| {
             if self.exists(rel).unwrap_or(false) { format!("“{}” already exists", rel.rsplit('/').next().unwrap_or(rel)) } else { e }
         })?;
         self.forget_tree();
@@ -365,6 +430,13 @@ impl RemoteLib {
             }
         }
         Err("No free name".into())
+    }
+
+    /// (mtime, size, is folder), as in the listing.
+    pub fn stamp(&self, rel: &str) -> Option<(i64, i64, bool)> {
+        let a = self.stat(rel).ok()??;
+        let size = if a.is_dir() { 0 } else { a.size.unwrap_or(0) };
+        Some((a.mtime.unwrap_or(0) as i64, size as i64, a.is_dir()))
     }
 
     /// "Delete": move into `.notedeck/trash/` inside the library, so it can be recovered
@@ -469,19 +541,6 @@ impl RemoteLib {
         }
         Ok(local)
     }
-
-    /// Upload a locally written file (spreadsheet or notebook saves) and refresh its copy.
-    pub fn upload(&self, rel: &str, local: &Path) -> Result<(), String> {
-        let data = std::fs::read(local).map_err(|e| e.to_string())?;
-        self.write(rel, &data)?;
-        // Keep the cached copy in step so the next `stage` doesn't refetch it.
-        if let Ok(Some(a)) = self.stat(rel) {
-            if let (Some(m), Ok(f)) = (a.mtime, std::fs::File::options().write(true).open(local)) {
-                let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(m as u64));
-            }
-        }
-        Ok(())
-    }
 }
 
 fn scan_dir(c: &Sftp, base: &str, rel: &str, depth: usize, count: &mut usize) -> Result<Vec<Node>, SftpError> {
@@ -570,6 +629,7 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                                 }
                                 crate::remote::index_one(&lib, &db, &n.path);
                             }
+                            carry_data(&lib, &db, &HashMap::new(), &snap);
                             prune_index(&db, &snap);
                             {
                                 let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -585,6 +645,7 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                                         index_one(&lib, &db, &n.path);
                                     }
                                 }
+                                carry_data(&lib, &db, prev, &snap);
                                 prune_index(&db, &snap);
                                 let _ = app.emit("library-changed", lib.id);
                             }
@@ -609,6 +670,18 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
             }
         }
     });
+}
+
+type Snapshot = HashMap<String, (i64, u64, bool)>;
+
+/// Tags and notes follow files renamed on the server, or taken back out of `.notedeck/trash`.
+fn carry_data(lib: &RemoteLib, db: &Db, prev: &Snapshot, snap: &Snapshot) {
+    let only_in = |a: &Snapshot, b: &Snapshot| -> Vec<crate::keep::Stamped> {
+        a.iter().filter(|(p, v)| !v.2 && !b.contains_key(*p)).map(|(p, v)| (p.clone(), v.0, v.1 as i64)).collect()
+    };
+    let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = crate::keep::follow_moves(&mut conn, &lib.local, false, &only_in(prev, snap), &only_in(snap, prev));
+    let _ = crate::keep::restore_returned(&mut conn, &lib.local, false, |p| snap.get(p).map(|v| (v.0, v.1 as i64, v.2)));
 }
 
 /// Drop index rows of files that are gone from the server.
@@ -654,6 +727,29 @@ pub fn name_matches(tree: &[Node], terms: &[String], limit: usize) -> Vec<crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_lives_in_the_data_folder_by_address_and_moves_there_once() {
+        let dir = crate::fsutil::tests::temp_dir("remote-local");
+        let (cache, data) = (dir.join("cache"), dir.join("data"));
+        let spec = || RemoteSpec::parse("bob@box:notes").unwrap();
+        // What older builds left in the cache folder.
+        let old = cache.join("remote/3/.notedeck");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("meta.json"), "{}").unwrap();
+
+        let lib = RemoteLib::new(3, spec(), &cache, &data);
+        lib.ensure_local().unwrap();
+        assert!(lib.local.starts_with(&data) && lib.files_dir().starts_with(&cache));
+        assert_eq!(std::fs::read_to_string(lib.local.join(".notedeck/meta.json")).unwrap(), "{}");
+
+        // Added again later under another number: the same folder, so the same notes.
+        assert_eq!(RemoteLib::new(9, spec(), &cache, &data).local, lib.local);
+        let other = RemoteSpec::parse("bob@box:notes2").unwrap();
+        assert_ne!(RemoteLib::new(3, other, &cache, &data).local, lib.local);
+        // Another library that gets an old number must not inherit its data.
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_ssh_urls_and_scp_style() {

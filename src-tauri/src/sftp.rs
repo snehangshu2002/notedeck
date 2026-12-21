@@ -708,18 +708,41 @@ impl Sftp {
         if existing.as_ref().is_some_and(|a| a.is_dir()) {
             return Err(SftpError::Status(4, "A folder has that name".into()));
         }
-        if self.has_posix_rename() {
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let tmp = format!("{dir}/.{name}.nd-{}.tmp", std::process::id());
-            let perms = existing.as_ref().and_then(|a| a.perms).map(|p| p & 0o7777);
-            if self.write_new(&tmp, data, false, perms).is_ok() {
-                if self.posix_rename(&tmp, path).is_ok() {
-                    return Ok(());
-                }
+        let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let tmp = format!("{dir}/.nd-{}-{nanos:x}.tmp", std::process::id());
+        let perms = existing.as_ref().and_then(|a| a.perms).map(|p| p & 0o7777);
+        let written = self.write_new(&tmp, data, false, perms).and_then(|_| {
+            if self.has_posix_rename() {
+                self.posix_rename(&tmp, path)
+            } else {
+                self.swap_in(&tmp, path, existing.is_some())
             }
+        });
+        if written.is_err() {
             let _ = self.remove(&tmp);
         }
-        self.write_new(path, data, false, None)
+        match written {
+            // The folder is read-only but the file may not be. Any other failure (disk full,
+            // connection lost) must leave the old file as it is.
+            Err(SftpError::Denied) if existing.is_some() => self.write_new(path, data, false, None),
+            r => r,
+        }
+    }
+
+    /// Put `tmp` in the place of `path` on servers whose rename never replaces a file.
+    fn swap_in(&self, tmp: &str, path: &str, exists: bool) -> Res<()> {
+        if !exists {
+            return self.rename(tmp, path);
+        }
+        let old = format!("{tmp}.old");
+        self.rename(path, &old)?;
+        if let Err(e) = self.rename(tmp, path) {
+            let _ = self.rename(&old, path);
+            return Err(e);
+        }
+        let _ = self.remove(&old);
+        Ok(())
     }
 
     /// Write an executable (mode 0755), atomically: it appears complete or not at all.
@@ -734,8 +757,8 @@ impl Sftp {
     }
 
     /// Create a file that must not exist yet.
-    pub fn create(&self, path: &str, data: &[u8]) -> Res<()> {
-        self.write_new(path, data, true, None)
+    pub fn create(&self, path: &str, data: &[u8], perms: Option<u32>) -> Res<()> {
+        self.write_new(path, data, true, perms)
     }
 
     pub fn mkdir(&self, path: &str) -> Res<()> {

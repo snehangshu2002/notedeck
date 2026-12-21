@@ -141,7 +141,7 @@ fn connect(app: &AppHandle, root: u32, lib: &RemoteLib) -> R<Conn> {
     lib.mkdir(RELAY_DIR)?;
     let ignore = format!("{RELAY_DIR}/.gitignore");
     if !lib.exists(&ignore).unwrap_or(true) {
-        let _ = lib.write(&ignore, b"*\n");
+        let _ = lib.save(&ignore, b"*\n", None);
     }
     let remote_cmd = format!("exec {} connect {}", shell_quote(&relay), shell_quote(&socket_path(&base)));
     let mut cmd = lib.target.command();

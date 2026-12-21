@@ -70,8 +70,9 @@ Markdown notes, all scattered across folders and apps.
 NoteDeck opens all of it in one window, without importing or converting anything:
 
 * **Your files stay your files.** A library is just a folder. Subfolders are categories. Nothing
-  is locked into a database, so you can keep using other editors, Git, or Syncthing/Dropbox on
-  the same folder, and NoteDeck picks up the changes live.
+  is locked into a database, so you can keep using other editors or Git on the same folder, and
+  NoteDeck picks up the changes live. If a file changes on disk while you have unsaved edits,
+  NoteDeck asks what to keep instead of overwriting either version.
 * **One search for everything.** `Ctrl+K` searches *inside* Markdown, HTML, PDF, Word,
   PowerPoint, spreadsheets, OpenDocument files and notebooks, plus file names, companion notes and
   PDF highlights.
@@ -176,8 +177,8 @@ JSON themes are built in.
 | **Search** | Ranked search over names, contents, companion notes and highlights, with filters. Picking a result jumps to the PDF page or the line. |
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
-| **Live sync** | Changes made outside the app (other editors, sync tools) show up automatically. |
-| **SSH libraries** | Open a folder on another computer (`user@host:/path`, sidebar server icon) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
+| **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
+| **SSH libraries** | Open a folder on another computer (`user@host:/path`, "Over SSH" in the sidebar) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
 | **Live co-editing** | In SSH libraries, everyone who opens the same Markdown, LaTeX or text file edits it together, with named cursors (from `git config user.name`). A small relay is copied to the server automatically (Linux x86_64/ARM64). |
 | **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (never automatic commits). Runs on the server for SSH libraries. |
 | **Interface** | Tabs, activity rail, command palette (`Ctrl+K`), outline, light, dark, system and custom JSON themes. |
@@ -212,7 +213,19 @@ JSON themes are built in.
   your tags, favorites, notes and highlights are restored from the files above.
 * **Settings**: `~/.config/dev.notedeck.app/config.json` (Linux), `%APPDATA%\dev.notedeck.app\` (Windows).
 
-Paths are stored relative to the library, so the folder can be moved or synced.
+* **SSH libraries**: the notes stay on the server. Your tags, companion notes and highlights for
+  them are kept on this computer, in `~/.local/share/dev.notedeck.app/remote/` (Linux) or
+  `%APPDATA%\dev.notedeck.app\remote\` (Windows), and come back when you open the same address again.
+* **Deleted files** go to the system trash (for SSH libraries, to `.notedeck/trash` on the server).
+  Their tags, notes and highlights are kept, and come back if you restore the file.
+
+Paths are stored relative to the library, so the folder can be moved. Renames made outside
+NoteDeck keep their tags and notes when the file is clearly the same (same size and time).
+
+**Syncing a library between computers** (Syncthing, Dropbox, OneDrive…) is safe for your note
+files only. Don't sync the `.notedeck` folder: it holds a live SQLite database that sync tools can
+corrupt, and tags, favorites, companion notes and highlights edited on two computers will
+overwrite each other. Exclude `.notedeck` in your sync tool (for example `.stignore` in Syncthing).
 
 ## Building from source
 

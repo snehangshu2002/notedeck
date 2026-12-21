@@ -12,6 +12,7 @@ use yaml_rust::{Yaml, YamlLoader};
 
 use crate::db::{self, FileMeta, LinkRow, PropRow};
 use crate::library::{is_skipped, kind_of, stamp};
+use crate::keep;
 use crate::mem;
 use crate::meta_sync;
 use crate::state::{to_rel, Db};
@@ -45,13 +46,15 @@ pub fn run_in_background(job: impl FnOnce() + Send + 'static) {
     let _ = queue.send(Box::new(job));
 }
 
-/// Full scan: index new/changed files, drop deleted ones, and resolve link targets.
-pub fn index_root(root: &Path, db: &Db) {
+/// Full scan: index new/changed files, drop deleted ones, and resolve link targets. Tags and
+/// notes follow files that were renamed outside, or put back from the trash, since the last scan.
+pub fn index_root(root: &Path, db: &Db, adjacent: bool) {
     let known: HashSet<String> = {
         let conn = db.lock().unwrap_or_else(|e| e.into_inner());
         db::all_indexed_paths(&conn).unwrap_or_default().into_iter().collect()
     };
     let mut seen = HashSet::new();
+    let mut fresh = Vec::new();
     let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
         e.depth() == 0 || !is_skipped(e.path(), &e.file_name().to_string_lossy())
     });
@@ -63,13 +66,22 @@ pub fn index_root(root: &Path, db: &Db) {
             continue;
         }
         let Some(rel) = to_rel(root, entry.path()) else { continue };
-        seen.insert(rel.clone());
+        if !known.contains(&rel) {
+            if let Some((mtime, size)) = stamp(entry.path()) {
+                fresh.push((rel.clone(), mtime, size));
+            }
+        }
+        seen.insert(rel);
         index_file_inner(root, db, entry.path(), false);
     }
     let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
-    for gone in known.difference(&seen) {
-        let _ = db::remove_index(&conn, gone);
+    let mut gone = Vec::new();
+    for path in known.difference(&seen) {
+        gone.extend(db::file_stamp(&conn, path).map(|(m, s)| (path.clone(), m, s)));
+        let _ = db::remove_index(&conn, path);
     }
+    let _ = keep::follow_moves(&mut conn, root, adjacent, &gone, &fresh);
+    let _ = keep::restore_returned(&mut conn, root, adjacent, |p| keep::local_stamp(root, p));
     resolve_all_links(&mut conn);
 }
 
@@ -1200,6 +1212,22 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_scan_carries_notes_over_an_outside_rename() {
+        let root = crate::fsutil::tests::temp_dir("scan-rename");
+        fs::write(root.join("a.txt"), "some text").unwrap();
+        let db: Db = std::sync::Arc::new(std::sync::Mutex::new(db::open(&root).unwrap()));
+        index_root(&root, &db, false);
+        db::save_file_note(&mut db.lock().unwrap(), "a.txt", "mine").unwrap();
+        fs::rename(root.join("a.txt"), root.join("b.txt")).unwrap(); // while the app is closed
+        index_root(&root, &db, false);
+        let conn = db.lock().unwrap();
+        assert_eq!(db::get_file_note(&conn, "b.txt").unwrap(), "mine");
+        assert_eq!(db::get_file_note(&conn, "a.txt").unwrap(), "");
+        drop(conn);
+        fs::remove_dir_all(&root).unwrap();
+    }
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
@@ -1441,7 +1469,7 @@ Cost is 50\% and \cite{smith2020, doe2021}.
         db::set_tags(&conn, "notes/index.md", &["manual-keep".into()]).unwrap();
         let db_arc = std::sync::Arc::new(std::sync::Mutex::new(conn));
 
-        index_root(&root, &db_arc);
+        index_root(&root, &db_arc, false);
 
         let conn = db_arc.lock().unwrap();
         // Manual tag preserved alongside inline tag.

@@ -16,7 +16,8 @@ use web_sys::Element;
 
 use super::common::DomFinder;
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
-use super::text_util::{read_text, word_stats, write_text, Debounce, Local};
+use super::disk::{Disk, DiskApi};
+use super::text_util::{read_text, word_stats, Debounce, Local, NOT_UTF8};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::invoke;
 use crate::util::{base_name, ext_of};
@@ -209,6 +210,7 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
                     jump_to_heading: None,
                     set_path: Some(set_path),
                     goto_line: None,
+                    disk: None,
                 });
             });
         });
@@ -222,12 +224,32 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
     view! { <div class="text-view-host" node_ref=host></div> }
 }
 
+/// `DiskApi` of a CodeMirror editor whose saved text is kept in `original`.
+pub fn editor_disk_api(ctx: &ViewerCtx, disk: Rc<Disk>, path: Rc<RefCell<String>>, original: Rc<RefCell<String>>, ed: EditorHandle) -> DiskApi {
+    let on_dirty = ctx.on_dirty.clone();
+    let ed_get = ed.clone();
+    DiskApi::text(
+        ctx.root,
+        disk,
+        Rc::new(move || path.borrow().clone()),
+        Rc::new(move || ed_get.get_value()),
+        Rc::new(move |text| {
+            // The editor counts in \n.
+            let text = text.replace("\r\n", "\n");
+            *original.borrow_mut() = text.clone();
+            ed.set_value(&text, true);
+            on_dirty(false);
+        }),
+    )
+}
+
 #[component]
 fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
     let host_ref = NodeRef::<html::Div>::new();
     let destroyed = Rc::new(Cell::new(false));
     let path = Rc::new(RefCell::new(ctx.path.clone()));
     let original = Rc::new(RefCell::new(String::new()));
+    let disk = Disk::new(ctx.root, String::new(), ctx.remote);
     let editor_slot: Rc<RefCell<Option<EditorHandle>>> = Rc::new(RefCell::new(None));
     let stats_debounce = Rc::new(Debounce::default());
     let autosave_debounce = Rc::new(Debounce::default());
@@ -258,7 +280,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
             let el: Element = el.unchecked_into();
             spawn_local(async move {
                 let p = path.borrow().clone();
-                let t = match read_text(ctx.root, &p).await {
+                let t = match disk.read_text(&p).await {
                     Ok(t) => t,
                     Err(e) => {
                         (ctx.set_status)(format!("Cannot open: {e}"));
@@ -283,38 +305,40 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                     lang: Some(lang),
                     line_numbers: true,
                     wrap: false,
-                    read_only: false,
+                    read_only: !disk.editable(),
                     theme: ctx.theme.get_untracked(),
-                    collab: ctx.remote.then(|| (ctx.root, p.clone())),
+                    collab: (ctx.remote && disk.editable()).then(|| (ctx.root, p.clone())),
                 };
 
-                let (orig_c, ctx_c, ref_c, sdb_c, adb_c, path_c) = (
-                    original.clone(),
-                    ctx.clone(),
-                    refresher.clone(),
-                    stats_debounce.clone(),
-                    autosave_debounce.clone(),
-                    path.clone(),
-                );
-                let slot_for_save: Rc<RefCell<Option<EditorHandle>>> = Rc::new(RefCell::new(None));
-                let save_slot_cb = slot_for_save.clone();
+                if !disk.editable() {
+                    (ctx.set_status)(NOT_UTF8.into());
+                }
+
+                let (orig_c, ctx_c, ref_c, sdb_c, adb_c) =
+                    (original.clone(), ctx.clone(), refresher.clone(), stats_debounce.clone(), autosave_debounce.clone());
                 let do_save = {
-                    let (orig_s, path_s, ctx_s, slot_s) =
-                        (original.clone(), path.clone(), ctx.clone(), editor_slot.clone());
+                    let (orig_s, path_s, ctx_s, slot_s, disk_s) =
+                        (original.clone(), path.clone(), ctx.clone(), editor_slot.clone(), disk.clone());
                     Rc::new(move || -> LocalFuture<Result<bool, String>> {
                         let (orig, path, ctx, slot) = (orig_s.clone(), path_s.clone(), ctx_s.clone(), slot_s.clone());
+                        let disk = disk_s.clone();
                         Box::pin(async move {
+                            if !disk.editable() {
+                                return Ok(false);
+                            }
+                            let _turn = disk.turn().await;
                             let Some(ed) = slot.borrow().clone() else { return Ok(false) };
                             let content = ed.get_value();
                             let p = path.borrow().clone();
-                            write_text(ctx.root, &p, &content).await?;
+                            disk.write_text(&p, &content).await?;
                             *orig.borrow_mut() = content;
                             (ctx.on_dirty)(ed.get_value() != *orig.borrow());
                             Ok(true)
                         })
                     })
                 };
-                let save_on_key = do_save.clone();
+                let (save_on_key, save_auto) = (do_save.clone(), do_save.clone());
+                let ctx_key = ctx.clone();
                 let cbs = EditorCallbacks {
                     on_change: Some(Rc::new(move |value: String| {
                         let dirty = value != *orig_c.borrow();
@@ -323,25 +347,20 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                         let v_stats = value.clone();
                         sdb_c.call(180, move || r.refresh(v_stats));
                         if ctx_c.autosave && dirty {
-                            let (orig_a, path_a, ctx_a, sl_a) =
-                                (orig_c.clone(), path_c.clone(), ctx_c.clone(), save_slot_cb.clone());
+                            let save = save_auto.clone();
                             adb_c.call(900, move || {
                                 spawn_local(async move {
-                                    let Some(ed) = sl_a.borrow().clone() else { return };
-                                    let content = ed.get_value();
-                                    let p = path_a.borrow().clone();
-                                    if write_text(ctx_a.root, &p, &content).await.is_ok() {
-                                        *orig_a.borrow_mut() = content;
-                                        (ctx_a.on_dirty)(ed.get_value() != *orig_a.borrow());
-                                    }
+                                    let _ = save().await; // the shell tries again and shows the error
                                 });
                             });
                         }
                     })),
                     on_save: Some(Rc::new(move || {
-                        let s = save_on_key.clone();
+                        let (s, ctx) = (save_on_key.clone(), ctx_key.clone());
                         spawn_local(async move {
-                            let _ = s().await;
+                            if s().await.is_err() {
+                                (ctx.request_save)();
+                            }
                         });
                     })),
                     ..Default::default()
@@ -354,7 +373,6 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                         return;
                     }
                 };
-                *slot_for_save.borrow_mut() = Some(ed.clone());
                 *editor_slot.borrow_mut() = Some(ed.clone());
 
                 let ed_focus = ed.clone();
@@ -383,6 +401,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                     jump_to_heading: None,
                     set_path: Some(set_path),
                     goto_line: Some(goto_line),
+                    disk: Some(editor_disk_api(&ctx, disk, path, original, ed)),
                 });
             });
         });

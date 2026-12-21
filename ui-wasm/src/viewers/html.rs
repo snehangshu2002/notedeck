@@ -97,6 +97,7 @@ pub fn HtmlView(ctx: ViewerCtx) -> impl IntoView {
                     jump_to_heading: None,
                     set_path: Some(set_path),
                     goto_line: None,
+                    disk: None,
                 });
             });
         });

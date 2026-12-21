@@ -371,6 +371,8 @@ pub struct EmbedContent {
 pub struct LatexTableRefreshResult {
     pub updated_count: usize,
     pub content: String,
+    /// Version of the file after the refresh (see `TextFile::version`).
+    pub version: String,
 }
 
 // ------------------------------------------------------------------ rendered documents
@@ -437,6 +439,36 @@ pub struct SheetInfo {
     pub total_cols: usize,
 }
 
+/// Start of the error a save returns when the file changed since it was read; the version now
+/// stored follows it. Nothing was written.
+pub const CONFLICT_PREFIX: &str = "file-changed:";
+
+/// `read_text`. `version` goes back with the next save, so an outside change is noticed.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct TextFile {
+    pub text: String,
+    pub version: String,
+    /// False when the file isn't UTF-8: `text` is then only an approximation, never saved back.
+    pub editable: bool,
+}
+
+/// `nb_read`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct NotebookFile {
+    pub notebook: serde_json::Value,
+    pub version: String,
+}
+
+/// One line of `diff_with_disk`: ' ' same, '-' only in the stored file, '+' only in the
+/// editor, '~' unchanged lines left out here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DiffLine {
+    pub tag: char,
+    pub text: String,
+}
+
 /// `sheet_info`: what the viewer needs before it asks for any cells.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -445,6 +477,8 @@ pub struct BookInfo {
     pub format: String,
     pub truncated: bool,
     pub sheets: Vec<SheetInfo>,
+    /// See `TextFile::version`.
+    pub version: String,
 }
 
 /// One non-empty cell of `read_sheet_window` / `search_sheet`.

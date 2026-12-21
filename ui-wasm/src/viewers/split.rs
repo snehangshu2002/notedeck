@@ -16,11 +16,13 @@ use web_sys::{HtmlElement, HtmlIFrameElement, HtmlTextAreaElement};
 
 use super::text_util::{
     apply_tool, build_md_doc, clear_timeout, drop_preview, inject_into_html, insert_tab, line_height, listen_frame,
-    markdown_css, on_load_once, post, read_text, render_md, set_preview, set_timeout, write_text, Debounce,
+    markdown_css, on_load_once, post, render_md, set_preview, set_timeout, Debounce,
     FindWaiter, Local, MsgGuard, MD_TOOLS,
 };
 use super::common::{dir_url, frame, next_token, note_bridge_url, preview_url, TextareaFinder};
+use super::disk::{Disk, DiskApi};
 use super::markdown::theme_msg;
+use super::text_util::NOT_UTF8;
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::util::{icon, storage_get, storage_set};
 
@@ -42,6 +44,7 @@ struct Split {
     suppress_timer: Cell<Option<i32>>,
     render_seq: Cell<u64>,
     original: RefCell<String>,
+    disk: Rc<Disk>,
     outline: RefCell<Vec<HeadingItem>>,
     refresh: Debounce,
     guard: RefCell<Option<MsgGuard>>,
@@ -283,6 +286,8 @@ pub fn SplitEditor(ctx: ViewerCtx, is_md: bool) -> impl IntoView {
                 suppress_timer: Cell::new(None),
                 render_seq: Cell::new(0),
                 original: RefCell::new(String::new()),
+                // This editor is a plain text box without co-editing, so nobody's save is "shared".
+                disk: Disk::new(ctx.root, String::new(), false),
                 outline: RefCell::new(Vec::new()),
                 refresh: Debounce::default(),
                 guard: RefCell::new(None),
@@ -316,7 +321,7 @@ pub fn SplitEditor(ctx: ViewerCtx, is_md: bool) -> impl IntoView {
 
             spawn_local(async move {
                 let path = split.path.borrow().clone();
-                let text = match read_text(ctx.root, &path).await {
+                let text = match split.disk.read_text(&path).await {
                     Ok(t) => t,
                     Err(e) => {
                         (ctx.set_status)(format!("Cannot open: {e}"));
@@ -331,7 +336,12 @@ pub fn SplitEditor(ctx: ViewerCtx, is_md: bool) -> impl IntoView {
                 }
                 split.ta.set_value(&text);
                 *split.original.borrow_mut() = text;
-                let _ = split.ta.remove_attribute("readonly");
+                if split.disk.editable() {
+                    let _ = split.ta.remove_attribute("readonly");
+                } else {
+                    let _ = split.ta.set_attribute("readonly", "");
+                    (ctx.set_status)(NOT_UTF8.into());
+                }
                 update_preview(split.clone(), true).await;
                 if split.destroyed.get() {
                     return;
@@ -457,9 +467,13 @@ fn make_api(s: Rc<Split>) -> ViewerApi {
     let save: Rc<dyn Fn() -> LocalFuture<Result<bool, String>>> = Rc::new(move || {
         let s = s3.clone();
         Box::pin(async move {
+            if !s.disk.editable() {
+                return Ok(false);
+            }
+            let _turn = s.disk.turn().await;
             let content = s.ta.value();
             let path = s.path.borrow().clone();
-            write_text(s.ctx.root, &path, &content).await?;
+            s.disk.write_text(&path, &content).await?;
             *s.original.borrow_mut() = content;
             (s.ctx.on_dirty)(s.ta.value() != *s.original.borrow());
             Ok(true)
@@ -488,6 +502,19 @@ fn make_api(s: Rc<Split>) -> ViewerApi {
     });
 
     let _ = &s.waiter;
+    let (s6, s7, s8) = (s.clone(), s.clone(), s.clone());
+    let disk = DiskApi::text(
+        s.ctx.root,
+        s.disk.clone(),
+        Rc::new(move || s6.path.borrow().clone()),
+        Rc::new(move || s7.ta.value()),
+        Rc::new(move |text| {
+            s8.ta.set_value(&text);
+            *s8.original.borrow_mut() = text;
+            s8.on_input();
+            (s8.ctx.on_dirty)(false);
+        }),
+    );
     ViewerApi {
         can_edit: true,
         find: Some(find),
@@ -496,5 +523,6 @@ fn make_api(s: Rc<Split>) -> ViewerApi {
         jump_to_heading: jump,
         set_path: Some(set_path),
         goto_line: None,
+        disk: Some(disk),
     }
 }

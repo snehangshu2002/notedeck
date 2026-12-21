@@ -8,6 +8,7 @@ use rusqlite::Connection;
 use tauri::{AppHandle, Manager};
 
 use crate::db;
+use crate::fsutil;
 use crate::remote::{self, RemoteLib, RemoteSpec};
 use crate::watcher::WatchHandle;
 
@@ -20,6 +21,9 @@ pub struct AppState {
     pub config: Mutex<Config>,
     config_path: PathBuf,
     pub cache_dir: PathBuf,
+    data_dir: PathBuf,
+    /// Something to tell the user once the window is up.
+    pub notice: Mutex<Option<String>>,
     dbs: Mutex<HashMap<u32, Db>>,
     pub watchers: Mutex<HashMap<u32, WatchHandle>>,
     remotes: Mutex<HashMap<u32, Arc<RemoteLib>>>,
@@ -39,14 +43,14 @@ impl AppState {
         std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
         let config_path = config_dir.join("config.json");
-        let config = std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Config>(&s).ok())
-            .unwrap_or_default();
+        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let (config, notice) = load_config(&config_path)?;
         Ok(AppState {
             config: Mutex::new(config),
             config_path,
             cache_dir,
+            data_dir,
+            notice: Mutex::new(notice),
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             remotes: Mutex::new(HashMap::new()),
@@ -56,7 +60,7 @@ impl AppState {
     pub fn save_config(&self) -> Result<(), String> {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&self.config_path, json).map_err(|e| e.to_string())
+        fsutil::atomic_write(&self.config_path, json.as_bytes())
     }
 
     pub fn roots(&self) -> Vec<Root> {
@@ -99,7 +103,7 @@ impl AppState {
             return Some(r.clone());
         }
         let spec = RemoteSpec::parse(&p)?;
-        let lib = Arc::new(RemoteLib::new(id, spec, &self.cache_dir));
+        let lib = Arc::new(RemoteLib::new(id, spec, &self.cache_dir, &self.data_dir));
         g.insert(id, lib.clone());
         Some(lib)
     }
@@ -112,12 +116,12 @@ impl AppState {
     }
 
     /// Local folder holding the library's `.notedeck` data (index, meta.json, companion
-    /// notes): the library itself, or a private folder in the cache for SSH libraries.
+    /// notes): the library itself, or a private folder in the app's data for SSH libraries.
     pub fn meta_root(&self, id: u32) -> Result<PathBuf, String> {
         match self.loc(id)? {
             Loc::Local(p) => Ok(p),
             Loc::Remote(r) => {
-                std::fs::create_dir_all(&r.local).map_err(|e| e.to_string())?;
+                r.ensure_local()?;
                 Ok(r.local.clone())
             }
         }
@@ -147,13 +151,21 @@ impl AppState {
         Ok(db)
     }
 
-    pub fn drop_root(&self, id: u32) {
+    /// A `RemoteLib` that isn't one of the libraries, to try out a connection.
+    pub fn probe(&self, spec: RemoteSpec) -> RemoteLib {
+        RemoteLib::new(0, spec, &self.cache_dir, &self.data_dir)
+    }
+
+    /// Close a library. What the user wrote about an SSH library's files (tags, companion notes,
+    /// highlights) exists only on this computer: it is kept, and returned here as the folder to
+    /// delete if the user asked for that.
+    pub fn drop_root(&self, id: u32) -> Option<PathBuf> {
         self.dbs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        if let Some(r) = self.remotes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
-            r.stop();
-            let _ = std::fs::remove_dir_all(&r.local);
-        }
+        let r = self.remotes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)?;
+        r.stop();
+        r.clear_files();
+        Some(r.local.clone())
     }
 }
 
@@ -164,14 +176,6 @@ impl Loc {
         match self {
             Loc::Local(root) => safe_join(root, rel),
             Loc::Remote(r) => r.stage(rel),
-        }
-    }
-
-    /// After changing the file `local_file` returned, send it back to the server.
-    pub fn commit(&self, rel: &str, local: &Path) -> Result<(), String> {
-        match self {
-            Loc::Local(_) => Ok(()),
-            Loc::Remote(r) => r.upload(rel, local),
         }
     }
 
@@ -190,12 +194,57 @@ impl Loc {
         }
     }
 
-    pub fn write(&self, rel: &str, data: &[u8]) -> Result<(), String> {
+    /// The file's bytes, or `None` when it doesn't exist.
+    pub fn read_opt(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self {
-            Loc::Local(root) => std::fs::write(safe_join(root, rel)?, data).map_err(|e| e.to_string()),
-            Loc::Remote(r) => r.write(rel, data),
+            Loc::Local(root) => fsutil::read_opt(&safe_join(root, rel)?),
+            Loc::Remote(r) => r.read_opt(rel),
         }
     }
+
+    /// Replace a file in one step and return its new version. With `expected` (the version the
+    /// caller read), a file changed by someone else since is left alone (`CONFLICT_PREFIX`).
+    pub fn save(&self, rel: &str, data: &[u8], expected: Option<&str>) -> Result<String, String> {
+        match self {
+            Loc::Local(root) => fsutil::save(&safe_join(root, rel)?, data, expected),
+            Loc::Remote(r) => r.save(rel, data, expected),
+        }
+    }
+
+    /// `save` for text, refusing to replace a file that isn't UTF-8: the editor only had an
+    /// approximation of it.
+    pub fn save_text(&self, rel: &str, text: &str, expected: Option<&str>) -> Result<String, String> {
+        if let Some(cur) = self.read_opt(rel)? {
+            fsutil::utf8(cur)?;
+        }
+        self.save(rel, text.as_bytes(), expected)
+    }
+}
+
+/// Read the settings. A file that can't be read is set aside, never just replaced by defaults:
+/// it holds the list of libraries. Then the last good copy is used, if there is one.
+fn load_config(path: &Path) -> Result<(Config, Option<String>), String> {
+    let good = path.with_extension("json.bak");
+    let err = match fsutil::read_opt(path) {
+        Ok(None) if !good.exists() => return Ok((Config::default(), None)), // first start
+        Ok(None) => "it is missing".to_string(),
+        Ok(Some(bytes)) => match serde_json::from_slice::<Config>(&bytes) {
+            Ok(c) => {
+                let _ = fsutil::atomic_write(&good, &bytes);
+                return Ok((c, None));
+            }
+            Err(e) => {
+                let stem = path.with_extension(format!("broken-{}.json", db::now()));
+                std::fs::copy(path, &stem).map_err(|e| format!("The settings file is damaged and can't be set aside: {e}"))?;
+                format!("{e}. The damaged file was kept as {}", stem.display())
+            }
+        },
+        Err(e) => return Err(format!("Cannot read the settings file {}: {e}", path.display())),
+    };
+    let saved = std::fs::read(&good).ok().and_then(|b| serde_json::from_slice::<Config>(&b).ok());
+    let what = if saved.is_some() { "The settings from the last good start are used" } else { "Default settings are used, so add your libraries again" };
+    let msg = format!("The settings file could not be read: {err}.\n\n{what}. Your notes are not affected.");
+    Ok((saved.unwrap_or_default(), Some(msg)))
 }
 
 /// Resolve `path` to its canonical location even if trailing segments don't exist yet,
@@ -288,6 +337,34 @@ mod tests {
         assert!(cfg.open_tabs.is_empty());
         assert_eq!(cfg.latex_engine, "auto");
         assert!(!cfg.adjacent_sidecars);
+    }
+
+    #[test]
+    fn a_broken_config_is_kept_and_the_last_good_one_used() {
+        let dir = temp_dir("config");
+        let path = dir.join("config.json");
+        assert!(load_config(&path).unwrap().1.is_none(), "a first start is not a problem");
+
+        fs::write(&path, r#"{"roots":[{"id":1,"path":"/notes","name":"Notes"}],"next_id":2,"theme":"dark","font_size":16,"sidebar_width":300}"#).unwrap();
+        assert_eq!(load_config(&path).unwrap().0.roots.len(), 1);
+
+        fs::write(&path, r#"{"roots":[{"id":1,"pa"#).unwrap();
+        let (cfg, notice) = load_config(&path).unwrap();
+        assert_eq!(cfg.roots.len(), 1, "the library list survives");
+        assert!(notice.unwrap().contains("last good start"));
+        let kept = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().contains("broken")).unwrap();
+        assert!(fs::read_to_string(kept.path()).unwrap().ends_with("\"pa"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_never_overwritten() {
+        let dir = temp_dir("latin1");
+        fs::write(dir.join("old.txt"), b"caf\xe9").unwrap();
+        let loc = Loc::Local(dir.clone());
+        assert!(loc.save_text("old.txt", "caf\u{fffd}!", None).is_err());
+        assert_eq!(fs::read(dir.join("old.txt")).unwrap(), b"caf\xe9");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

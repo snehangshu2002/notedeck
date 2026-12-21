@@ -2,16 +2,17 @@
 //! index and the UI in sync.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db;
 use crate::indexer;
-use crate::library::{is_ignored_dir, is_skipped};
-use crate::state::{to_rel, Db};
+use crate::keep::{self, Stamped};
+use crate::library::{is_ignored_dir, is_skipped, stamp};
+use crate::state::{to_rel, AppState, Db};
 
 pub struct WatchHandle {
     _debouncer: Debouncer<RecommendedWatcher>,
@@ -35,11 +36,28 @@ fn collect_indexable_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// How long a vanished file waits for its new name.
+const RENAME_WINDOW: Duration = Duration::from_secs(10);
+
+/// `abs` with its stamp, if the index doesn't know it yet.
+fn new_file(root: &Path, db: &Db, abs: &Path) -> Option<Stamped> {
+    let rel = to_rel(root, abs)?;
+    let (mtime, size) = stamp(abs)?;
+    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    db::file_stamp(&conn, &rel).is_none().then_some((rel, mtime, size))
+}
+
 pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<WatchHandle> {
     let root_cb = root.clone();
+    // A rename arrives as one file gone and one new, not always in the same batch.
+    let mut gone: Vec<(Instant, Stamped)> = Vec::new();
+    let mut fresh: Vec<(Instant, Stamped)> = Vec::new();
     let mut debouncer = new_debouncer(Duration::from_millis(600), move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
         let mut changed = false;
+        let now = Instant::now();
+        gone.retain(|(t, _)| now - *t < RENAME_WINDOW);
+        fresh.retain(|(t, _)| now - *t < RENAME_WINDOW);
         for ev in events {
             let Some(rel) = to_rel(&root_cb, &ev.path) else { continue };
             if rel.is_empty() || should_skip(&ev.path, &rel) || crate::meta_sync::is_adjacent_sidecar(&ev.path) {
@@ -47,18 +65,28 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
             }
             changed = true;
             if ev.path.is_file() {
+                fresh.extend(new_file(&root_cb, &db, &ev.path).map(|f| (now, f)));
                 indexer::index_file(&root_cb, &db, &ev.path);
             } else if !ev.path.exists() {
                 let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                gone.extend(db::indexed_stamps(&conn, &rel).unwrap_or_default().into_iter().map(|f| (now, f)));
                 let _ = db::remove_index(&conn, &rel);
             } else if ev.path.is_dir() {
                 // A folder appeared (e.g. moved in): index its contents.
                 for path in collect_indexable_files(&ev.path) {
+                    fresh.extend(new_file(&root_cb, &db, &path).map(|f| (now, f)));
                     indexer::index_file(&root_cb, &db, &path);
                 }
             }
         }
         if changed {
+            let adjacent = app.state::<AppState>().adjacent_sidecars();
+            let list = |v: &[(Instant, Stamped)]| v.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>();
+            {
+                let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = keep::follow_moves(&mut conn, &root_cb, adjacent, &list(&gone), &list(&fresh));
+                let _ = keep::restore_returned(&mut conn, &root_cb, adjacent, |p| keep::local_stamp(&root_cb, p));
+            }
             let _ = app.emit("library-changed", root_id);
         }
     })

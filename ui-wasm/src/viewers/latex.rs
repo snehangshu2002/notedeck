@@ -31,6 +31,8 @@ use super::pdf::{pdf_api, PdfHandle, PdfSurface};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::{invoke, invoke_bytes, invoke_unit, refresh_latex_tables, NoArgs};
 use crate::util::{base_name, icon, storage_get, storage_set};
+use super::disk::{Disk, DiskApi};
+use super::text_util::{read_text, NOT_UTF8};
 
 /// ms after the last keystroke before a quick compile.
 const QUICK_DELAY: u64 = 900;
@@ -189,7 +191,7 @@ impl ViewState {
         self.chip.set("busy", if first { FIRST_RUN_TEXT } else { "Compiling…" });
         let path = self.path.borrow().clone();
         let r: Result<CompileResult, String> = async {
-            let content: String = invoke("read_text", &json!({ "root": self.ctx.root, "path": path })).await?;
+            let content = read_text(self.ctx.root, &path).await?;
             invoke("latex_compile", &json!({ "root": self.ctx.root, "path": path, "content": content, "full": true })).await
         }
         .await;
@@ -342,6 +344,7 @@ struct Ed {
     pdf: PdfHandle,
     job: Rc<RefCell<JobState>>,
     st: RefCell<EdState>,
+    disk: Rc<Disk>,
     wrap_ref: NodeRef<html::Div>,
     editor_host_ref: NodeRef<html::Div>,
     preview_ref: NodeRef<html::Div>,
@@ -440,10 +443,17 @@ impl Ed {
     fn refresh_tables(self: &Rc<Self>) {
         let me = self.clone();
         spawn_local(async move {
+            // The tables are refreshed in the file, which then replaces the editor's text.
+            if me.clone().save().await.is_err() {
+                (me.ctx.request_save)();
+                return;
+            }
+            let _turn = me.disk.turn().await;
             let path = me.st.borrow().path.clone();
             match refresh_latex_tables(me.ctx.root, &path).await {
                 Ok(res) => {
                     if res.updated_count > 0 {
+                        me.disk.accept(res.version);
                         if let Some(ed) = me.editor.borrow().as_ref() {
                             ed.set_value(&res.content, true);
                         }
@@ -562,10 +572,15 @@ impl Ed {
     }
 
     async fn save(self: Rc<Self>) -> Result<bool, String> {
+        if !self.disk.editable() {
+            return Ok(false);
+        }
+        let turn = self.disk.turn().await;
         let ed = self.editor.borrow().clone().ok_or("editor is closed")?;
         let content = ed.get_value();
         let path = self.st.borrow().path.clone();
-        invoke_unit("write_text", &json!({ "root": self.ctx.root, "path": path, "content": content })).await?;
+        self.disk.write_text(&path, &content).await?;
+        drop(turn);
         self.st.borrow_mut().original = content.clone();
         (self.ctx.on_dirty)(ed.get_value() != content);
         // Skip the full compile when the quick one already settled this exact text.
@@ -605,9 +620,9 @@ impl Ed {
             lang: Some("tex".into()),
             line_numbers: true,
             wrap: initial_wrap,
-            read_only: false,
+            read_only: !self.disk.editable(),
             theme: self.ctx.theme.get_untracked(),
-            collab: self.ctx.remote.then(|| (self.ctx.root, self.st.borrow().path.clone())),
+            collab: (self.ctx.remote && self.disk.editable()).then(|| (self.ctx.root, self.st.borrow().path.clone())),
         };
 
         let me_chg = self.clone();
@@ -618,7 +633,9 @@ impl Ed {
             on_save: Some(Rc::new(move || {
                 let me = me_save.clone();
                 spawn_local(async move {
-                    let _ = me.save().await;
+                    if me.clone().save().await.is_err() {
+                        (me.ctx.request_save)();
+                    }
                 });
             })),
             on_line_click: Some(Rc::new(move |line: u32| me_line.sync_line_to_pdf(line))),
@@ -677,6 +694,22 @@ impl Ed {
         let goto: Rc<dyn Fn(u32)> = Rc::new(move |l| me.goto_line(l));
         let me = self.clone();
         let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| me.st.borrow_mut().path = p);
+        let (me1, me2, ed_get, ed_set) = (self.clone(), self.clone(), ed.clone(), ed.clone());
+        let disk = DiskApi::text(
+            self.ctx.root,
+            self.disk.clone(),
+            Rc::new(move || me1.st.borrow().path.clone()),
+            Rc::new(move || ed_get.get_value()),
+            Rc::new(move |text| {
+                let text = text.replace("\r\n", "\n"); // the editor counts in \n
+                me2.st.borrow_mut().original = text.clone();
+                ed_set.set_value(&text, true);
+                (me2.ctx.on_dirty)(false);
+            }),
+        );
+        if !self.disk.editable() {
+            (self.ctx.set_status)(NOT_UTF8.into());
+        }
         (self.ctx.register)(ViewerApi {
             can_edit: true,
             find: Some(find),
@@ -685,6 +718,7 @@ impl Ed {
             set_path: Some(set_path),
             goto_line: Some(goto),
             jump_to_heading: None,
+            disk: Some(disk),
         });
     }
 
@@ -739,11 +773,13 @@ fn drag_gutter(ev: web_sys::PointerEvent, wrap: HtmlElement) {
 #[component]
 pub fn LatexEditor(ctx: ViewerCtx) -> impl IntoView {
     let loaded: RwSignal<Option<Result<String, String>>> = RwSignal::new(None);
+    let disk = Disk::new(ctx.root, String::new(), ctx.remote);
+    let disk_sv: StoredValue<Rc<Disk>, LocalStorage> = StoredValue::new_local(disk.clone());
     {
         let ctx = ctx.clone();
         spawn_local(async move {
             let r = match ensure_editor_loaded(false).await {
-                Ok(()) => invoke::<_, String>("read_text", &json!({ "root": ctx.root, "path": ctx.path })).await,
+                Ok(()) => disk.read_text(&ctx.path).await,
                 Err(e) => Err(format!("Editor failed to load: {e}")),
             };
             loaded.try_set(Some(r));
@@ -757,12 +793,12 @@ pub fn LatexEditor(ctx: ViewerCtx) -> impl IntoView {
             (ctx.register)(ViewerApi::default());
             view! { <div class="empty-state"><h2>{base_name(&ctx.path).to_string()}</h2><p class="muted">{e}</p></div> }.into_any()
         }
-        Some(Ok(text)) => view! { <LatexEditorBody ctx=ctx_sv.get_value() text=text/> }.into_any(),
+        Some(Ok(text)) => view! { <LatexEditorBody ctx=ctx_sv.get_value() text=text disk=disk_sv.get_value()/> }.into_any(),
     }
 }
 
 #[component]
-fn LatexEditorBody(ctx: ViewerCtx, text: String) -> impl IntoView {
+fn LatexEditorBody(ctx: ViewerCtx, text: String, disk: Rc<Disk>) -> impl IntoView {
     let pdf = PdfHandle::new();
     pdf.set_on_find(ctx.on_find_count.clone());
     pdf.set_placeholder("Compiling…");
@@ -770,6 +806,7 @@ fn LatexEditorBody(ctx: ViewerCtx, text: String) -> impl IntoView {
         pdf: pdf.clone(),
         job: Rc::new(RefCell::new(JobState { main: ctx.path.clone(), ..Default::default() })),
         st: RefCell::new(EdState { path: ctx.path.clone(), original: text, last: None, seq: 0, has_pdf: false }),
+        disk,
         ctx: ctx.clone(),
         wrap_ref: NodeRef::new(),
         editor_host_ref: NodeRef::new(),

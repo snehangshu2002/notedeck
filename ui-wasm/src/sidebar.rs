@@ -42,6 +42,7 @@ pub fn ActivityRail() -> impl IntoView {
     let is_dark = move || store.theme.get() == "dark";
     let files_active = move || !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "files");
     let git_active = move || !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "git");
+    let ssh_active = move || !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "ssh");
     let hidden = move |id: &'static str| move || store.rail_hidden.with(|h| h.iter().any(|x| x == id));
     let search_active = move || store.search_open.get();
     let db_active = move || matches!(store.main.get(), MainView::Folder);
@@ -68,6 +69,15 @@ pub fn ActivityRail() -> impl IntoView {
                     hidden=hidden("git")
                     on:click=move |_| store.show_pane("git")
                 >{icon_view("gitBranch", "")}</button>
+                <button
+                    class="rail-btn"
+                    class:active=ssh_active
+                    id="rail-ssh"
+                    title="Remote (SSH)"
+                    aria-label="Remote (SSH)"
+                    hidden=hidden("ssh")
+                    on:click=move |_| store.show_pane("ssh")
+                >{icon_view("server", "")}</button>
                 <button
                     class="rail-btn"
                     class:active=search_active
@@ -172,6 +182,7 @@ pub fn ActivityRail() -> impl IntoView {
 const RAIL_ITEMS: &[(&str, &str)] = &[
     ("files", "Files"),
     ("git", "Source control"),
+    ("ssh", "Remote (SSH)"),
     ("search", "Search"),
     ("new-note", "New note"),
     ("folder-db", "Folder database view"),
@@ -242,7 +253,7 @@ pub fn Sidebar() -> impl IntoView {
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" inner_html=r##"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"##></svg>
                 <span>"Search"</span><kbd>"Ctrl K"</kbd>
             </button>
-            <div id="side-scroll" hidden=move || store.side_pane.with(|p| p == "git")>
+            <div id="side-scroll" hidden=move || store.side_pane.with(|p| p != "files")>
                 <Overview/>
                 <section class="side-section" id="sec-libs">
                     <h3>"Libraries"
@@ -250,14 +261,17 @@ pub fn Sidebar() -> impl IntoView {
                             <button id="btn-open-file" class="icon-btn small" title="Open file (Ctrl+O)" on:click=move |_| spawn(async move { store.open_file().await })>
                                 {icon_view("file", "")}
                             </button>
-                            <button id="btn-add-root" class="icon-btn small" title="Open folder (Ctrl+Shift+O)" on:click=move |_| spawn(async move { store.add_root().await })>
-                                {icon_view("folderOpen", "")}
-                            </button>
-                            <button id="btn-add-remote" class="icon-btn small" title="Go to over SSH (recent destinations)" on:click=move |_| spawn(async move { store.add_remote_root().await })>
-                                {icon_view("server", "")}
-                            </button>
                         </span>
                     </h3>
+                    // With no library yet, the list itself offers these (see `Trees`).
+                    <div class="lib-add" hidden=move || store.config.with(|c| c.roots.is_empty())>
+                        <button id="btn-add-root" class="btn small" title="Open a folder on this computer (Ctrl+Shift+O)" on:click=move |_| spawn(async move { store.add_root().await })>
+                            {icon_view("folderOpen", "")}"Open folder"
+                        </button>
+                        <button id="btn-add-remote" class="btn small" title="Open a folder on another computer over SSH" on:click=move |_| store.show_ssh_panel()>
+                            {icon_view("server", "")}"Over SSH"
+                        </button>
+                    </div>
                     <div id="trees" tabindex="0"
                         on:click=move |ev| tree_click(store, ev.into())
                         on:contextmenu=move |ev| {
@@ -274,6 +288,9 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <div id="side-git" class="side-pane" hidden=move || store.side_pane.with(|p| p != "git")>
                 <crate::git_panel::GitPanel/>
+            </div>
+            <div id="side-ssh" class="side-pane" hidden=move || store.side_pane.with(|p| p != "ssh")>
+                <crate::ssh_panel::SshPanel/>
             </div>
         </aside>
         <Resizer/>
@@ -408,7 +425,7 @@ fn Trees() -> impl IntoView {
                         <button class="btn small" id="side-open-file" on:click=move |_| spawn(async move { store.open_file().await })>
                             {icon_view("file", "")}" Open File\u{2026}"
                         </button>
-                        <button class="btn small" id="side-add-remote" on:click=move |_| spawn(async move { store.add_remote_root().await })>
+                        <button class="btn small" id="side-add-remote" on:click=move |_| store.show_ssh_panel()>
                             {icon_view("server", "")}" Open over SSH\u{2026}"
                         </button>
                     </div>

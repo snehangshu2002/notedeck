@@ -22,6 +22,7 @@ use notedeck_types::{HeadingItem, WordStats};
 
 pub mod basic;
 pub mod common;
+pub mod disk;
 pub mod docx;
 pub mod editor_bridge;
 pub mod html;
@@ -66,6 +67,8 @@ pub struct ViewerApi {
     pub set_path: Option<Rc<dyn Fn(String)>>,
     /// Put the caret on a 1-based line (LaTeX problems, SyncTeX inverse search).
     pub goto_line: Option<Rc<dyn Fn(u32)>>,
+    /// Editors: how the shell notices and settles changes made to the file outside.
+    pub disk: Option<disk::DiskApi>,
 }
 
 pub type Cb<T> = Rc<dyn Fn(T)>;
@@ -88,6 +91,8 @@ pub struct ViewerCtx {
     pub remote: bool,
     pub register: Cb<ViewerApi>,
     pub on_dirty: Cb<bool>,
+    /// Save through the shell, which shows errors and conflicts.
+    pub request_save: Rc<dyn Fn()>,
     pub on_stats: Cb<WordStats>,
     pub on_outline: Cb<Vec<HeadingItem>>,
     pub on_find_count: Cb<FindCount>,

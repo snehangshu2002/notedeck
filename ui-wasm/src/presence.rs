@@ -23,7 +23,7 @@ use crate::util::{sleep, toast};
 /// Heartbeat period; peers not heard from for `EXPIRE_MS` are dropped.
 const BEAT_MS: u64 = 8_000;
 const EXPIRE_MS: f64 = 30_000.0;
-const PRESENCE_ROOM: &str = "";
+pub const PRESENCE_ROOM: &str = "";
 
 /// Same palette and hash as `editor/src/collab.js`, so avatar and cursor colours match.
 const COLORS: &[&str] = &["#e5484d", "#f76b15", "#ffc53d", "#46a758", "#12a594", "#0090ff", "#3e63dd", "#8e4ec6", "#d6409f", "#ad7f58"];
@@ -52,6 +52,18 @@ struct Beat {
     email: String,
     path: Option<String>,
     line: Option<u32>,
+}
+
+/// Sent after saving a co-edited file, so the others don't take the save for an outside change.
+#[derive(Deserialize)]
+struct SavedMsg {
+    saved: Saved,
+}
+
+#[derive(Deserialize)]
+struct Saved {
+    path: String,
+    version: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +168,10 @@ pub fn Presence() -> impl IntoView {
                     m.remove(&(root, from));
                 }),
                 "msg" => {
+                    if let Some(m) = get("data").as_string().and_then(|d| serde_json::from_str::<SavedMsg>(&d).ok()) {
+                        crate::viewers::disk::note_peer_save(root, m.saved.path, m.saved.version);
+                        return;
+                    }
                     let Some(beat) = get("data").as_string().and_then(|d| serde_json::from_str::<Beat>(&d).ok()) else { return };
                     let new = !peers.with_untracked(|m| m.contains_key(&(root, from)));
                     peers.update(|m| {

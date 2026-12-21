@@ -24,8 +24,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, Event, EventTarget, HtmlElement, HtmlInputElement, KeyboardEvent, MouseEvent, ResizeObserver, Window};
 
+use super::disk::{Disk, DiskApi};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
-use crate::tauri::{invoke, invoke_unit, sheet_range_to_latex};
+use crate::tauri::{invoke, sheet_range_to_latex};
 use crate::util::{esc, ext_of, toast};
 
 const ROW_H: f64 = 26.0;
@@ -97,10 +98,14 @@ struct SearchArgs<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WriteArgs<'a> {
     root: u32,
     path: &'a str,
-    edits: Vec<SheetEdit>,
+    edits: &'a [SheetEdit],
+    expected: &'a str,
+    /// Leave the file alone and write it, with the edits, to this new path.
+    copy_to: Option<&'a str>,
 }
 
 // ------------------------------------------------------------------ state
@@ -168,6 +173,7 @@ struct Sh {
     latex_btn: Option<HtmlElement>,
 
     path: RefCell<String>,
+    disk: Rc<Disk>,
     sheets: RefCell<Vec<SheetMeta>>,
     /// sheet index -> (row, col) -> raw edited value
     edits: RefCell<HashMap<usize, BTreeMap<(usize, usize), String>>>,
@@ -897,6 +903,33 @@ impl Sh {
 
     // ---- save
 
+    /// (sheet, row, column, value) of every unsaved cell.
+    fn edited_cells(&self) -> Vec<(usize, usize, usize, String)> {
+        let edits = self.edits.borrow();
+        let mut v = Vec::new();
+        let mut keys: Vec<_> = edits.keys().copied().collect();
+        keys.sort();
+        for si in keys {
+            for (&(r, c), val) in &edits[&si] {
+                v.push((si, r, c, val.clone()));
+            }
+        }
+        v
+    }
+
+    fn as_edits(&self, cells: &[(usize, usize, usize, String)]) -> Vec<SheetEdit> {
+        let sheets = self.sheets.borrow();
+        cells.iter().map(|(si, r, c, v)| SheetEdit { sheet: sheets[*si].name.clone(), r: *r, c: *c, value: v.clone() }).collect()
+    }
+
+    /// The file as it is on disk now, with the unsaved cells, as a new file.
+    async fn save_copy(self: Rc<Self>, to: String) -> Result<(), String> {
+        let edits = self.as_edits(&self.edited_cells());
+        let path = self.path.borrow().clone();
+        let args = WriteArgs { root: self.root, path: &path, edits: &edits, expected: "", copy_to: Some(&to) };
+        invoke::<_, String>("write_sheet", &args).await.map(|_| ())
+    }
+
     async fn save(self: Rc<Self>) -> Result<bool, String> {
         if !self.writable {
             return Ok(false);
@@ -904,28 +937,24 @@ impl Sh {
         if let Some(a) = self.doc.active_element().and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
             let _ = a.blur();
         }
-        let saved: Vec<(usize, usize, usize, String)> = {
-            let edits = self.edits.borrow();
-            let mut v = Vec::new();
-            let mut keys: Vec<_> = edits.keys().copied().collect();
-            keys.sort();
-            for si in keys {
-                for (&(r, c), val) in &edits[&si] {
-                    v.push((si, r, c, val.clone()));
-                }
-            }
-            v
-        };
+        let turn = self.disk.turn().await;
+        let saved = self.edited_cells();
         if saved.is_empty() {
             (self.on_dirty)(false);
             return Ok(true);
         }
-        let changes: Vec<SheetEdit> = {
-            let sheets = self.sheets.borrow();
-            saved.iter().map(|(si, r, c, v)| SheetEdit { sheet: sheets[*si].name.clone(), r: *r, c: *c, value: v.clone() }).collect()
-        };
+        let changes = self.as_edits(&saved);
         let path = self.path.borrow().clone();
-        invoke_unit("write_sheet", &WriteArgs { root: self.root, path: &path, edits: changes }).await?;
+        let root = self.root;
+        let args = |expected: String| {
+            let (path, changes) = (&path, &changes);
+            async move {
+                let args = WriteArgs { root, path, edits: changes, expected: &expected, copy_to: None };
+                invoke::<_, String>("write_sheet", &args).await
+            }
+        };
+        self.disk.save(&path, args).await?;
+        drop(turn);
         if self.destroyed.get() {
             return Ok(true);
         }
@@ -1012,6 +1041,7 @@ impl Sh {
 /// Wire up one open workbook: build `Sh`, listeners, first render, and the viewer API.
 fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> Rc<Sh> {
     let writable = info.writable;
+    let version = info.version.clone();
     let format = if info.format.is_empty() { ext_of(&path) } else { info.format.clone() }.to_uppercase();
     let can_edit_cell = ctx.edit && writable;
     let sheets: Vec<SheetMeta> = if info.sheets.is_empty() {
@@ -1068,6 +1098,7 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
         formula_input,
         latex_btn: latex_btn.clone(),
         path: RefCell::new(path),
+        disk: Disk::new(ctx.root, version, false),
         sheets: RefCell::new(sheets),
         edits: RefCell::new(HashMap::new()),
         tiles: RefCell::new(Tiles::default()),
@@ -1270,6 +1301,7 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
     let clear_sh = sh.clone();
     let save_sh = sh.clone();
     let path_sh = sh.clone();
+    let copy_sh = sh.clone();
     (ctx.register)(ViewerApi {
         can_edit: writable,
         find: Some(Rc::new(move |q, forward, again| -> LocalFuture<FindCount> {
@@ -1288,6 +1320,13 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
         })),
         save: Some(Rc::new(move || -> LocalFuture<Result<bool, String>> { Box::pin(save_sh.clone().save()) })),
         set_path: Some(Rc::new(move |p| *path_sh.path.borrow_mut() = p)),
+        disk: Some(DiskApi {
+            disk: sh.disk.clone(),
+            mine: None,
+            reload: None,
+            can_remount: Rc::new(|| true),
+            save_copy: Rc::new(move |to| Box::pin(copy_sh.clone().save_copy(to))),
+        }),
         ..ViewerApi::default()
     });
     sh

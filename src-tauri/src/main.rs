@@ -5,7 +5,9 @@ mod commands;
 mod convert;
 mod db;
 mod embeds;
+mod fsutil;
 mod indexer;
+mod keep;
 mod kernel;
 mod latex;
 mod library;
@@ -99,6 +101,10 @@ fn main() {
         commands::list_tree,
         commands::read_text,
         commands::write_text,
+        commands::file_version,
+        commands::diff_with_disk,
+        commands::copy_name,
+        commands::startup_notice,
         commands::read_bytes,
         commands::write_bytes,
         commands::create_folder,
@@ -207,6 +213,10 @@ fn main() {
         commands::list_tree,
         commands::read_text,
         commands::write_text,
+        commands::file_version,
+        commands::diff_with_disk,
+        commands::copy_name,
+        commands::startup_notice,
         commands::read_bytes,
         commands::write_bytes,
         commands::create_folder,

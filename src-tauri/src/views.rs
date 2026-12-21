@@ -4,20 +4,18 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use notedeck_types::{FolderViewResult, FolderViewRow};
 use rusqlite::{params, Connection};
 
 use crate::db;
+use crate::fsutil;
 use crate::indexer;
 use crate::library;
 use crate::meta_sync;
 use crate::state::safe_join;
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn ext_lower(path: &str) -> String {
     Path::new(path)
@@ -37,26 +35,6 @@ fn file_name_of(path: &str) -> &str {
 
 fn is_markdown_path(path: &str) -> bool {
     matches!(ext_lower(path).as_str(), "md" | "markdown" | "mdown" | "mkd")
-}
-
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target.parent().ok_or("Invalid target path")?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "note".into());
-    let seq = TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        let _ = f.sync_all();
-    }
-    if let Err(err) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.to_string());
-    }
-    Ok(())
 }
 
 fn cmp_opt_str_or_num(a: Option<&str>, b: Option<&str>, desc: bool) -> Ordering {
@@ -574,10 +552,11 @@ pub fn update_note_property(
 
     if is_markdown_path(path) {
         let bytes = fs::read(&abs).map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&bytes);
+        let version = fsutil::version(&bytes);
+        let text = fsutil::utf8(bytes)?;
         let updated = edit_markdown_frontmatter(&text, key, value);
-        if updated != text.as_ref() {
-            atomic_write(&abs, updated.as_bytes())?;
+        if updated != text {
+            fsutil::save(&abs, updated.as_bytes(), Some(&version))?;
         }
         let (props, fm_tags, md_body) = indexer::parse_frontmatter(&updated);
         db::replace_note_props(conn, path, &props).map_err(|e| e.to_string())?;

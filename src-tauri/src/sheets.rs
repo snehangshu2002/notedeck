@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::fsutil;
+
 use calamine::{open_workbook_auto, Data, ExcelDateTime, Reader};
 pub use notedeck_types::{BookInfo, SheetCell, SheetEdit, SheetInfo};
 
@@ -95,6 +97,7 @@ impl Book {
                 .iter()
                 .map(|s| SheetInfo { name: s.name.clone(), total_rows: s.rows, total_cols: s.cols })
                 .collect(),
+            version: String::new(), // filled in by the command
         }
     }
 
@@ -167,15 +170,14 @@ pub fn load_book(path: &Path) -> Result<Book, String> {
     }
 }
 
-pub fn write_sheet(path: &Path, edits: &[SheetEdit]) -> Result<(), String> {
-    if edits.is_empty() {
-        return Ok(());
-    }
+/// The file `bytes` (named `path`) with `edits` applied. Fails rather than guess when the bytes
+/// can't be read, so a save never replaces a file with only the edited cells.
+pub fn apply_edits(path: &Path, bytes: &[u8], edits: &[SheetEdit]) -> Result<Vec<u8>, String> {
     let ext = ext_of(path);
     match ext.as_str() {
-        "csv" => write_delimited(path, ',', edits),
-        "tsv" => write_delimited(path, '\t', edits),
-        "xlsx" | "xlsm" => write_xlsx(path, edits),
+        "csv" => edit_delimited(bytes, ',', edits),
+        "tsv" => edit_delimited(bytes, '\t', edits),
+        "xlsx" | "xlsm" => edit_xlsx(bytes, edits),
         "xls" | "ods" | "xlsb" => Err(format!(
             "In-place saving is not supported for .{ext} files. Save as .xlsx to preserve formatting and edit in NoteDeck."
         )),
@@ -331,8 +333,8 @@ fn read_workbook(path: &Path, format: &str, writable: bool) -> Result<Book, Stri
 
 // ------------------------------------------------------------------ umya-spreadsheet writer
 
-fn write_xlsx(path: &Path, edits: &[SheetEdit]) -> Result<(), String> {
-    let mut wb = umya_spreadsheet::reader::xlsx::read(path)
+fn edit_xlsx(bytes: &[u8], edits: &[SheetEdit]) -> Result<Vec<u8>, String> {
+    let mut wb = umya_spreadsheet::reader::xlsx::read_reader(std::io::Cursor::new(bytes), true)
         .map_err(|e| format!("Cannot read spreadsheet for saving: {e}"))?;
 
     for edit in edits {
@@ -358,8 +360,10 @@ fn write_xlsx(path: &Path, edits: &[SheetEdit]) -> Result<(), String> {
         }
     }
 
-    umya_spreadsheet::writer::xlsx::write(&wb, path)
-        .map_err(|e| format!("Cannot save spreadsheet: {e}"))
+    let mut out = Vec::new();
+    umya_spreadsheet::writer::xlsx::write_writer(&wb, &mut out)
+        .map_err(|e| format!("Cannot save spreadsheet: {e}"))?;
+    Ok(out)
 }
 
 fn parse_strict_number(s: &str) -> Option<f64> {
@@ -505,9 +509,12 @@ fn read_delimited(path: &Path, delim: char, format: &str) -> Result<Book, String
     })
 }
 
-fn write_delimited(path: &Path, delim: char, edits: &[SheetEdit]) -> Result<(), String> {
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    let existing = existing.strip_prefix('\u{feff}').unwrap_or(&existing);
+fn edit_delimited(bytes: &[u8], delim: char, edits: &[SheetEdit]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Cannot save: the file isn't UTF-8 text".to_string())?;
+    let (bom, existing) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest), // Excel needs the mark to read accents
+        None => ("", text),
+    };
     let mut rows = parse_delimited(existing, delim);
     for edit in edits {
         if rows.len() <= edit.r {
@@ -527,12 +534,24 @@ fn write_delimited(path: &Path, delim: char, edits: &[SheetEdit]) -> Result<(), 
     {
         rows.pop();
     }
-    fs::write(path, format_delimited(&rows, delim)).map_err(|e| format!("Cannot save file: {e}"))
+    Ok(format!("{bom}{}", format_delimited(&rows, delim)).into_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_sheet(path: &Path, edits: &[SheetEdit]) -> Result<(), String> {
+        fsutil::atomic_write(path, &apply_edits(path, &fs::read(path).unwrap(), edits)?)
+    }
+
+    #[test]
+    fn a_csv_that_cannot_be_decoded_is_not_replaced_by_the_edits() {
+        let edits = [SheetEdit { sheet: String::new(), r: 0, c: 1, value: "new".into() }];
+        assert!(apply_edits(Path::new("a.csv"), b"caf\xe9,1\nx,2\n", &edits).is_err());
+        let out = apply_edits(Path::new("a.csv"), "\u{feff}caf\u{e9},1\nx,2\n".as_bytes(), &edits).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "\u{feff}caf\u{e9},new\nx,2\n");
+    }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join("notedeck_sheets_tests");
@@ -910,28 +929,6 @@ pub fn sheet_range_to_latex(path: &Path, sheet: &str, range: &str) -> Result<Str
     Ok(out)
 }
 
-fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    let parent = target.parent().ok_or("Invalid target path")?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "table".into());
-    let tmp = parent.join(format!(".{name}.tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        let _ = f.sync_all();
-    }
-    if let Err(err) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.to_string());
-    }
-    Ok(())
-}
-
 /// Regenerate all `% notedeck:table <path>#<Sheet>!<Range>` ... `% notedeck:end` blocks
 /// inside a `.tex` file atomically.
 pub fn refresh_latex_tables(
@@ -940,7 +937,8 @@ pub fn refresh_latex_tables(
 ) -> Result<notedeck_types::LatexTableRefreshResult, String> {
     let tex_abs = crate::state::safe_join(root_path, tex_rel)?;
     let bytes = fs::read(&tex_abs).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&bytes);
+    let version = fsutil::version(&bytes);
+    let text = fsutil::utf8(bytes)?;
     let tex_dir = tex_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
 
     let mut out = String::with_capacity(text.len());
@@ -1012,10 +1010,11 @@ pub fn refresh_latex_tables(
     }
 
     if updated_count > 0 {
-        atomic_write_file(&tex_abs, out.as_bytes())?;
+        fsutil::save(&tex_abs, out.as_bytes(), Some(&version))?;
     }
     Ok(notedeck_types::LatexTableRefreshResult {
         updated_count,
+        version: fsutil::version(out.as_bytes()),
         content: out,
     })
 }

@@ -9,15 +9,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::db::{self, PdfAnnotation, PropRow, META_DIR};
+use crate::fsutil::atomic_write;
 use crate::library::is_hidden;
 use crate::state::{safe_join, to_rel};
 
@@ -28,8 +27,6 @@ const HEADER_PREFIX: &str = "<!-- notedeck-sidecar: v1 path=";
 const HEADER_SUFFIX: &str = " -->";
 const ANN_START: &str = "<!-- notedeck-pdf-annotations:start -->";
 const ANN_END: &str = "<!-- notedeck-pdf-annotations:end -->";
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MetaPropValue {
@@ -46,6 +43,9 @@ pub struct MetaJson {
     pub properties: BTreeMap<String, BTreeMap<String, MetaPropValue>>,
     #[serde(default)]
     pub tags: BTreeMap<String, Vec<String>>,
+    /// Data of files in the system trash, kept in case they come back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trashed: Vec<crate::keep::Trashed>,
     #[serde(default = "default_version")]
     pub version: u32,
 }
@@ -60,31 +60,10 @@ impl Default for MetaJson {
             favorites: BTreeMap::new(),
             properties: BTreeMap::new(),
             tags: BTreeMap::new(),
+            trashed: Vec::new(),
             version: default_version(),
         }
     }
-}
-
-/// Write bytes atomically by writing a temp file in the same directory and renaming it.
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = target.parent().ok_or("Invalid sidecar path")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "meta".into());
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        let _ = f.sync_all();
-    }
-    if let Err(err) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.to_string());
-    }
-    Ok(())
 }
 
 /// Validate a library-relative path string (no `..`, no leading/trailing slashes, no root prefix).
@@ -180,6 +159,7 @@ pub fn sync_meta_json(root: &Path, conn: &Connection) -> Result<(), String> {
         favorites,
         properties,
         tags,
+        trashed: crate::keep::all_trashed(conn)?,
         version: default_version(),
     };
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
@@ -346,7 +326,7 @@ pub fn sync_file_sidecar(
     atomic_write(&target, md.as_bytes())
 }
 
-/// Remove the `.notes.md` sidecar (file or folder subtree) when an entry is trashed.
+/// Remove the `.notes.md` sidecar (file or folder subtree) of an entry that was trashed or moved.
 pub fn remove_sidecar(root: &Path, rel: &str, adjacent: bool) {
     let Ok(clean) = validate_rel(rel) else { return };
     for is_adj in if adjacent { vec![true, false] } else { vec![false] } {
@@ -461,6 +441,7 @@ pub fn restore_from_sidecars(
                     db::restore_favorites(conn, &meta.favorites).map_err(|e| e.to_string())?;
                     restored += meta.favorites.len();
                 }
+                crate::keep::add_trashed(conn, &meta.trashed)?;
                 for (path, props) in meta.properties {
                     let prop_rows: Vec<PropRow> = props
                         .into_iter()

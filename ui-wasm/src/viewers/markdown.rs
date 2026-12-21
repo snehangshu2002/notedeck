@@ -11,11 +11,13 @@ use notedeck_types::{EmbedContent, HeadingItem};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
+use super::disk::Disk;
+use super::text::editor_disk_api;
 use super::common::{dir_url, frame, next_token, preview_url};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
 use super::text_util::{
     build_md_doc, drop_preview, listen_frame, markdown_css, on_load_once, post, read_text, render_md,
-    set_preview, set_timeout, word_stats, write_text, Debounce, FindWaiter, Local, MsgGuard, MD_TOOLS,
+    set_preview, set_timeout, word_stats, Debounce, FindWaiter, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
 };
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::{list_link_targets, resolve_embed, resolve_link};
@@ -156,6 +158,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                         jump_to_heading: Some(jump),
                         set_path: Some(set_path),
                         goto_line: None,
+                    disk: None,
                     }
                 };
                 (ctx.register)(api);
@@ -276,8 +279,9 @@ impl MdMode {
 struct MdEd {
     ctx: ViewerCtx,
     token: String,
-    path: RefCell<String>,
-    original: RefCell<String>,
+    path: Rc<RefCell<String>>,
+    original: Rc<RefCell<String>>,
+    disk: Rc<Disk>,
     editor: RefCell<Option<EditorHandle>>,
     pv: RefCell<Option<HtmlElement>>,
     pf: RefCell<Option<HtmlIFrameElement>>,
@@ -414,10 +418,14 @@ impl MdEd {
     }
 
     async fn save(self: Rc<Self>) -> Result<bool, String> {
+        if !self.disk.editable() {
+            return Ok(false);
+        }
+        let _turn = self.disk.turn().await;
         let Some(ed) = self.editor.borrow().clone() else { return Ok(false) };
         let content = ed.get_value();
         let path = self.path.borrow().clone();
-        write_text(self.ctx.root, &path, &content).await?;
+        self.disk.write_text(&path, &content).await?;
         *self.original.borrow_mut() = content;
         (self.ctx.on_dirty)(ed.get_value() != *self.original.borrow());
         Ok(true)
@@ -493,8 +501,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
     let st = Rc::new(MdEd {
         ctx: ctx.clone(),
         token: next_token(),
-        path: RefCell::new(ctx.path.clone()),
-        original: RefCell::new(String::new()),
+        path: Rc::new(RefCell::new(ctx.path.clone())),
+        original: Rc::new(RefCell::new(String::new())),
+        disk: Disk::new(ctx.root, String::new(), ctx.remote),
         editor: RefCell::new(None),
         pv: RefCell::new(None),
         pf: RefCell::new(None),
@@ -556,7 +565,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
 
             spawn_local(async move {
                 let p = st.path.borrow().clone();
-                let text = match read_text(ctx.root, &p).await {
+                let text = match st.disk.read_text(&p).await {
                     Ok(t) => t,
                     Err(e) => {
                         (ctx.set_status)(format!("Cannot open: {e}"));
@@ -582,10 +591,13 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     lang: Some("md".into()),
                     line_numbers: false,
                     wrap: true,
-                    read_only: false,
+                    read_only: !st.disk.editable(),
                     theme: ctx.theme.get_untracked(),
-                    collab: ctx.remote.then(|| (ctx.root, p.clone())),
+                    collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, p.clone())),
                 };
+                if !st.disk.editable() {
+                    (ctx.set_status)(NOT_UTF8.into());
+                }
 
                 let st_chg = st.clone();
                 let st_save = st.clone();
@@ -618,7 +630,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     on_save: Some(Rc::new(move || {
                         let me = st_save.clone();
                         spawn_local(async move {
-                            let _ = me.save().await;
+                            if me.clone().save().await.is_err() {
+                                (me.ctx.request_save)();
+                            }
                         });
                     })),
                     on_toggle_mode: Some(Rc::new(move || {
@@ -740,6 +754,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     jump_to_heading: Some(jump),
                     set_path: Some(set_path),
                     goto_line: Some(goto_line),
+                    disk: Some(editor_disk_api(&ctx, st.disk.clone(), st.path.clone(), st.original.clone(), ed)),
                 });
             });
         });

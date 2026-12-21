@@ -88,7 +88,13 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              ext TEXT NOT NULL,
              page_count INTEGER,
              sheet_names TEXT,
-             slide_count INTEGER);",
+             slide_count INTEGER);
+         CREATE TABLE IF NOT EXISTS trashed(
+             path TEXT NOT NULL,
+             mtime INTEGER NOT NULL,
+             size INTEGER NOT NULL,
+             item TEXT NOT NULL,
+             PRIMARY KEY(path, mtime, size));",
     )?;
     // Migrate pre-Phase-1 `tags` table that lacked the `source` column.
     let has_source: bool = {
@@ -173,7 +179,8 @@ pub fn upsert_file(
 }
 
 /// Remove index entries for a file, or for everything under a folder.
-/// Preserves manual user tags/favorites/notes/pdf_annotations.
+/// Preserves manual user tags/favorites/notes/pdf_annotations, and the properties of
+/// non-Markdown files (they are stored nowhere else).
 pub fn remove_index(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     let (prefix_len, prefix) = child_prefix(path);
     conn.execute(
@@ -194,7 +201,9 @@ pub fn remove_index(conn: &Connection, path: &str) -> rusqlite::Result<()> {
         params![path, prefix_len, prefix],
     )?;
     conn.execute(
-        "DELETE FROM note_props WHERE path = ?1 OR substr(path, 1, ?2) = ?3",
+        "DELETE FROM note_props WHERE (path = ?1 OR substr(path, 1, ?2) = ?3)
+           AND (lower(path) LIKE '%.md' OR lower(path) LIKE '%.markdown'
+             OR lower(path) LIKE '%.mdown' OR lower(path) LIKE '%.mkd')",
         params![path, prefix_len, prefix],
     )?;
     conn.execute(
@@ -214,10 +223,24 @@ pub fn all_indexed_paths(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
-/// Remove tags / favorites / recent / companion notes / pdf_annotations entries (used when a file is trashed by the app).
+/// Markdown files keep their properties in the file itself.
+pub fn is_markdown(path: &str) -> bool {
+    let ext = path.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd")
+}
+
+/// (path, mtime, size) of the indexed file `path`, or of every indexed file under that folder.
+pub fn indexed_stamps(conn: &Connection, path: &str) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+    let (prefix_len, prefix) = child_prefix(path);
+    let mut stmt = conn.prepare("SELECT path, mtime, size FROM files WHERE path = ?1 OR substr(path, 1, ?2) = ?3")?;
+    let rows = stmt.query_map(params![path, prefix_len, prefix], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect()
+}
+
+/// Remove everything the user attached to a file. Only for data that was stored elsewhere first (see `keep`).
 pub fn remove_meta(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     let (prefix_len, prefix) = child_prefix(path);
-    for table in ["tags", "favorites", "recent", "file_notes", "notes_fts", "pdf_annotations"] {
+    for table in ["tags", "favorites", "recent", "file_notes", "notes_fts", "pdf_annotations", "note_props"] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE path = ?1 OR substr(path, 1, ?2) = ?3"),
             params![path, prefix_len, prefix],

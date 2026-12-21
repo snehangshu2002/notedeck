@@ -302,19 +302,10 @@ struct PathArg<'a> {
 }
 
 pub async fn read_text(root: u32, path: &str) -> Result<String, String> {
-    invoke("read_text", &PathArg { root, path }).await
+    invoke::<_, notedeck_types::TextFile>("read_text", &PathArg { root, path }).await.map(|f| f.text)
 }
 
-#[derive(Serialize)]
-struct WriteArg<'a> {
-    root: u32,
-    path: &'a str,
-    content: &'a str,
-}
-
-pub async fn write_text(root: u32, path: &str, content: &str) -> Result<(), String> {
-    invoke_unit("write_text", &WriteArg { root, path, content }).await
-}
+pub const NOT_UTF8: &str = "This file isn't UTF-8 text: it is read-only here, because saving would damage it";
 
 #[derive(Serialize)]
 struct PreviewArg<'a> {

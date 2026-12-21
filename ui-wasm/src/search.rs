@@ -21,6 +21,7 @@ struct CmdDef {
 
 const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "new-note", label: "New Note", icon: "plus", shortcut: "Ctrl+N" },
+    CmdDef { id: "open-ssh", label: "Open Folder over SSH", icon: "server", shortcut: "" },
     CmdDef { id: "toggle-theme", label: "Toggle Theme", icon: "eye", shortcut: "" },
     CmdDef { id: "toggle-paper-dim", label: "Toggle Night Paper", icon: "file", shortcut: "" },
     CmdDef { id: "open-graph", label: "Open Knowledge Graph", icon: "link", shortcut: "" },
@@ -85,6 +86,7 @@ fn run_command(store: Store, id: &str) {
                 spawn(async move { store.add_root().await });
             }
         }
+        "open-ssh" => store.show_ssh_panel(),
         "toggle-theme" => {
             let next = if store.theme.get_untracked() == "dark" { "light" } else { "dark" };
             store.config.update(|c| c.theme = next.to_string());

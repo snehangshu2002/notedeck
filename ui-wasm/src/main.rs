@@ -7,6 +7,7 @@ mod actions;
 mod app;
 #[cfg(debug_assertions)]
 mod debug;
+mod conflict;
 mod dialogs;
 mod findbar;
 mod folder;
@@ -20,6 +21,7 @@ mod presence;
 mod search;
 mod settings;
 mod sidebar;
+mod ssh_panel;
 mod state;
 mod tabs;
 mod tauri;

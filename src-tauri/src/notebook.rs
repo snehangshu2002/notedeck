@@ -1,12 +1,11 @@
 //! Jupyter notebook (`.ipynb`) loading, saving, text extraction, and venv discovery.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use nbformat::{parse_notebook, serialize_notebook, upgrade_legacy_notebook, upgrade_v3_notebook, Notebook};
 use serde_json::Value;
@@ -24,6 +23,7 @@ pub struct VenvInfo {
 const VENV_DIR_NAMES: &[&str] = &[".venv", "venv", "env"];
 
 /// Parse an `.ipynb` file, upgrading v3 / v4.0-4.4 and repairing v4.5 quirks to v4.5 JSON.
+#[cfg(test)]
 pub fn load(abs: &Path) -> Result<Value, String> {
     let raw = fs::read_to_string(abs).map_err(|e| format!("Failed to read notebook: {e}"))?;
     load_str(&raw)
@@ -47,9 +47,9 @@ pub fn load_str(raw: &str) -> Result<Value, String> {
 }
 
 /// Validate a notebook JSON value with `nbformat`, serialize in Jupyter style
-/// (1-space indent, sorted keys, trailing newline), and write atomically (temp file + rename).
-pub fn save(abs: &Path, val: Value) -> Result<(), String> {
-    let raw = serde_json::to_string(&val).map_err(|e| format!("Invalid notebook JSON: {e}"))?;
+/// (1-space indent, sorted keys, trailing newline).
+pub fn to_text(val: &Value) -> Result<String, String> {
+    let raw = serde_json::to_string(val).map_err(|e| format!("Invalid notebook JSON: {e}"))?;
     let parsed = parse_notebook(&raw).map_err(|e| format!("Notebook validation failed: {e}"))?;
     let v4 = match parsed {
         Notebook::V4(nb) => nb,
@@ -62,41 +62,7 @@ pub fn save(abs: &Path, val: Value) -> Result<(), String> {
         }
         _ => return Err("Unsupported notebook format version".into()),
     };
-    let text = serialize_notebook(&Notebook::V4(v4))
-        .map_err(|e| format!("Failed to serialize notebook: {e}"))?;
-
-    let parent = abs
-        .parent()
-        .ok_or_else(|| "Notebook path has no parent directory".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {e}"))?;
-
-    let file_name = abs
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "notebook.ipynb".into());
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to write temporary notebook file: {e}"));
-    }
-
-    if let Err(e) = fs::rename(&tmp_path, abs) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to save notebook atomically: {e}"));
-    }
-    Ok(())
+    serialize_notebook(&Notebook::V4(v4)).map_err(|e| format!("Failed to serialize notebook: {e}"))
 }
 
 /// Extract searchable plain text from a notebook: markdown & code cell sources,
@@ -308,7 +274,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let nonce = SystemTime::now()
+        let nonce = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
@@ -449,7 +415,7 @@ mod tests {
         let dir = temp_dir("save-load");
         let path = dir.join("roundtrip.ipynb");
         let loaded = load_str(v4_notebook_json()).unwrap();
-        save(&path, loaded).expect("save should succeed");
+        fs::write(&path, to_text(&loaded).expect("save should succeed")).unwrap();
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.ends_with('\n'), "Jupyter style requires trailing newline");

@@ -12,12 +12,12 @@ use tauri_plugin_opener::OpenerExt;
 use crate::library::{self, check_name, move_path, unique_path};
 use crate::state::{to_rel, AppState, Loc};
 use notedeck_types::{
-    Backlink, BookInfo, CompileResult, Config, CustomTheme, DocxPreview, EmbedContent, EngineInfo, Entry,
+    Backlink, BookInfo, CompileResult, Config, CustomTheme, DiffLine, DocxPreview, EmbedContent, EngineInfo, Entry,
     ExportResult, FolderViewResult, GraphData, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
-    NbKernelChoice, NbKernelStartResult, Node, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
-    Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, WordStats,
+    NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
+    Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, indexer, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, theme, views, watcher};
+use crate::{convert, db, docx, embeds, fsutil, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -81,7 +81,8 @@ pub fn activate_root(app: &AppHandle, root: &Root) {
     let app2 = app.clone();
     let id = root.id;
     indexer::run_in_background(move || {
-        indexer::index_root(&path, &db);
+        let adjacent = app2.state::<AppState>().adjacent_sidecars();
+        indexer::index_root(&path, &db, adjacent);
         let _ = app2.emit("index-done", id);
     });
 }
@@ -298,12 +299,10 @@ pub fn add_root(app: AppHandle, state: State<AppState>, path: String) -> R<Root>
 pub async fn add_remote_root(app: AppHandle, spec: String, password: Option<String>) -> R<Root> {
     let spec = crate::remote::RemoteSpec::parse(&spec)
         .ok_or("Write the location as user@host:/path/to/folder or ssh://user@host:port/path")?;
-    let cache = app.state::<AppState>().cache_dir.clone();
-    let probe = spec.clone();
+    let lib = app.state::<AppState>().probe(spec.clone());
     let pw = password.clone();
     blocking(move || {
         // A throwaway library object just to check the connection and the folder.
-        let lib = crate::remote::RemoteLib::new(0, probe, &cache);
         lib.set_password(pw);
         lib.base().map(|_| ())
     })
@@ -375,12 +374,20 @@ pub fn open_file_path(app: AppHandle, state: State<AppState>, path: String) -> R
     Ok((root, file_name))
 }
 
+/// `forget`: also delete what NoteDeck keeps on this computer about an SSH library's files
+/// (tags, companion notes, highlights), by moving it to the system trash.
 #[tauri::command]
-pub fn remove_root(state: State<AppState>, cache: State<Arc<sheets::SheetCache>>, id: u32) -> R<()> {
+pub fn remove_root(state: State<AppState>, cache: State<Arc<sheets::SheetCache>>, id: u32, forget: bool) -> R<()> {
     cache.clear(); // its books may belong to this library
+    let _ = state.meta_root(id); // makes the library known, so `drop_root` can say where its data is
+    let kept = state.drop_root(id);
     lock(&state.config).roots.retain(|r| r.id != id);
-    state.drop_root(id);
-    state.save_config()
+    state.save_config()?;
+    match kept.filter(|_| forget) {
+        Some(dir) if dir.exists() => trash::delete(&dir)
+            .map_err(|err| format!("The library was removed, but its notes could not be deleted from {}: {err}", dir.display())),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
@@ -402,19 +409,72 @@ pub async fn list_tree(state: State<'_, AppState>, root: u32) -> R<Vec<Node>> {
 }
 
 #[tauri::command]
-pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R<String> {
+pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R<TextFile> {
     let loc = state.loc(root)?;
     blocking(move || {
         let bytes = loc.read(&path)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        let version = fsutil::version(&bytes);
+        Ok(match String::from_utf8(bytes) {
+            Ok(text) => TextFile { text, version, editable: true },
+            Err(e) => TextFile { text: String::from_utf8_lossy(e.as_bytes()).into_owned(), version, editable: false },
+        })
     })
     .await
 }
 
 #[tauri::command]
-pub async fn write_text(state: State<'_, AppState>, root: u32, path: String, content: String) -> R<()> {
+pub async fn write_text(
+    state: State<'_, AppState>,
+    root: u32,
+    path: String,
+    content: String,
+    expected: String,
+) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || loc.write(&path, content.as_bytes())).await
+    blocking(move || loc.save_text(&path, &content, Some(&expected))).await
+}
+
+/// Version of the file as stored now; `None` when it is gone.
+#[tauri::command]
+pub async fn file_version(state: State<'_, AppState>, root: u32, path: String) -> R<Option<String>> {
+    let loc = state.loc(root)?;
+    blocking(move || Ok(loc.read_opt(&path)?.map(|b| fsutil::version(&b)))).await
+}
+
+/// How the text in the editor differs from the stored file.
+#[tauri::command]
+pub async fn diff_with_disk(state: State<'_, AppState>, root: u32, path: String, mine: String) -> R<Vec<DiffLine>> {
+    let loc = state.loc(root)?;
+    blocking(move || {
+        let stored = loc.read_opt(&path)?.unwrap_or_default();
+        Ok(fsutil::diff_lines(&String::from_utf8_lossy(&stored), &mine))
+    })
+    .await
+}
+
+/// A free name next to `path` for the user's version after a conflict.
+#[tauri::command]
+pub async fn copy_name(state: State<'_, AppState>, root: u32, path: String) -> R<String> {
+    let loc = state.loc(root)?;
+    blocking(move || {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
+        let name = format!("{stem} (my copy){ext}");
+        match &loc {
+            Loc::Remote(lib) => lib.unique_rel(dir, &name),
+            Loc::Local(root) => {
+                let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
+                to_rel(root, &free).ok_or_else(|| "Invalid path".into())
+            }
+        }
+    })
+    .await
+}
+
+/// A message about something that went wrong while starting (told once).
+#[tauri::command]
+pub fn startup_notice(state: State<AppState>) -> Option<String> {
+    lock(&state.notice).take()
 }
 
 #[tauri::command]
@@ -442,7 +502,7 @@ pub async fn write_bytes(state: State<'_, AppState>, request: Request<'_>) -> R<
         .into_owned();
     let loc = state.loc(root)?;
     let owned = data.to_vec();
-    blocking(move || loc.write(&path, &owned)).await
+    blocking(move || loc.save(&path, &owned, None).map(|_| ())).await
 }
 
 fn join_rel(dir: &str, name: &str) -> String {
@@ -488,10 +548,11 @@ fn create_note_sync(state: &AppState, root: u32, parent: String, name: String, k
     }
     let dir = state.resolve(root, &parent)?;
     let target = dir.join(&file_name);
-    if target.exists() {
-        return Err(format!("“{file_name}” already exists"));
-    }
-    fs::write(&target, content).map_err(e)?;
+    // create_new: never replace a file that appeared since the name was chosen.
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists { format!("“{file_name}” already exists") } else { err.to_string() }
+    })?;
+    std::io::Write::write_all(&mut f, content.as_bytes()).map_err(e)?;
     Ok(to_rel(&state.root_path(root)?, &target).unwrap_or_default())
 }
 
@@ -597,26 +658,31 @@ fn trash_entry_sync(state: &AppState, root: u32, path: String) -> R<()> {
     if path.is_empty() {
         return Err("Cannot delete library root".into());
     }
-    match state.loc(root)? {
-        Loc::Remote(lib) => lib.trash(&path)?,
-        Loc::Local(_) => {
-            let abs = state.resolve(root, &path)?;
-            trash::delete(&abs).map_err(|err| format!("Could not move to trash: {err}"))?;
-        }
-    }
     let root_path = state.meta_root(root)?;
     let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
     let db = state.db(root)?;
-    let conn = lock(&db);
-    let _ = db::remove_meta(&conn, &path);
+    // The file can come back from the trash, so what the user wrote about it is only set aside.
+    let items = match state.loc(root)? {
+        Loc::Remote(lib) => {
+            let items = keep::before_trash(&lock(&db), &path, |p| lib.stamp(p))?;
+            lib.trash(&path)?;
+            items
+        }
+        Loc::Local(local) => {
+            let abs = state.resolve(root, &path)?;
+            let items = keep::before_trash(&lock(&db), &path, |p| keep::local_stamp(&local, p))?;
+            trash::delete(&abs).map_err(|err| format!("Could not move to trash: {err}"))?;
+            items
+        }
+    };
+    let mut conn = lock(&db);
     let _ = db::remove_index(&conn, &path);
-    meta_sync::remove_sidecar(&root_path, &path, adjacent);
-    let _ = meta_sync::sync_meta_json(&root_path, &conn);
-    Ok(())
+    keep::after_trash(&mut conn, &root_path, &path, &items, adjacent)
 }
 
 #[tauri::command]
 pub async fn import_files(
+    app: AppHandle,
     state: State<'_, AppState>,
     root: u32,
     dest_dir: String,
@@ -630,9 +696,19 @@ pub async fn import_files(
                 let src = PathBuf::from(&f);
                 let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
                 let dst = lib.unique_rel(dest_dir.trim_matches('/'), &name)?;
-                upload_tree(&lib, &src, &dst).map_err(|err| format!("{f}: {err}"))?;
+                let plan = plan_upload(&src).map_err(|err| format!("Nothing was uploaded. {err}"))?;
+                upload(&lib, &plan, &dst).map_err(|err| {
+                    format!("{f}: {err}. The original is untouched; part of it may already be on the server as “{dst}”.")
+                })?;
                 if mode == "move" {
-                    let _ = if src.is_dir() { fs::remove_dir_all(&src) } else { fs::remove_file(&src) };
+                    let data = leaving_library(&app, root, &src);
+                    if plan_upload(&src).as_ref() != Ok(&plan) {
+                        return Err(format!("“{name}” changed while it was uploaded, so the original was kept. The server has a copy as “{dst}”."));
+                    }
+                    trash::delete(&src).map_err(|err| {
+                        format!("“{name}” was uploaded, but the original could not be moved to the trash and is still there: {err}")
+                    })?;
+                    enter_library(&app, data, root, &dst)?;
                 }
                 out.push(dst);
             }
@@ -680,6 +756,7 @@ pub async fn import_files(
             }
 
             let dst = unique_path(&dir, &name_str);
+            let data = if mode == "move" { leaving_library(&app, root, &src) } else { None };
             let res = if mode == "move" {
                 move_path(&src, &dst)
             } else {
@@ -687,6 +764,7 @@ pub async fn import_files(
             };
             res.map_err(|err| format!("{f}: {err}"))?;
             if let Some(rel) = to_rel(&canon_root, &dst).or_else(|| to_rel(&root_path, &dst)) {
+                enter_library(&app, data, root, &rel)?;
                 out.push(rel);
             }
         }
@@ -695,23 +773,112 @@ pub async fn import_files(
     .await
 }
 
-/// Copy a local file or folder to the server (hidden entries inside folders skipped).
-fn upload_tree(lib: &crate::remote::RemoteLib, src: &std::path::Path, dst: &str) -> R<()> {
-    if src.is_dir() {
-        lib.mkdir(dst)?;
-        for entry in fs::read_dir(src).map_err(e)? {
-            let entry = entry.map_err(e)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if library::is_hidden(&name) {
-                continue;
-            }
-            upload_tree(lib, &entry.path(), &format!("{dst}/{name}"))?;
+/// What the user attached to a file or folder that is about to move to another library.
+struct Leaving {
+    root: u32,
+    rel: String,
+    items: Vec<(String, keep::FileData)>,
+}
+
+fn leaving_library(app: &AppHandle, dest: u32, src: &Path) -> Option<Leaving> {
+    let state = app.state::<AppState>();
+    let abs = fs::canonicalize(src).ok()?;
+    let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
+    let (root, rel) = find_containing_root(&local, &abs)?;
+    let db = state.db(root.id).ok()?;
+    let items = keep::collect(&lock(&db), &rel).ok()?;
+    Some(Leaving { root: root.id, rel, items })
+}
+
+/// Attach it to the file's new place, then drop it from the old library.
+fn enter_library(app: &AppHandle, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
+    let Some(from) = data.filter(|d| !d.items.is_empty()) else { return Ok(()) };
+    let state = app.state::<AppState>();
+    let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_sidecars() && !state.is_remote(id))) };
+    // One database at a time: two moves in opposite directions must not wait for each other.
+    {
+        let (db, meta_root, adjacent) = settings(dest)?;
+        let mut conn = lock(&db);
+        for (path, data) in &from.items {
+            let path = format!("{new_rel}{}", &path[from.rel.len()..]);
+            keep::put(&mut conn, &path, data)?;
+            meta_sync::sync_file_sidecar(&meta_root, &conn, &path, adjacent)?;
         }
-        Ok(())
-    } else {
-        let data = fs::read(src).map_err(e)?;
-        lib.create(dst, &data)
+        meta_sync::sync_meta_json(&meta_root, &conn)?;
     }
+    let (db, meta_root, adjacent) = settings(from.root)?;
+    let conn = lock(&db);
+    keep::remove(&conn, &meta_root, &from.rel, adjacent)
+}
+
+/// One file or folder of an upload. Comparing two plans shows whether the source changed.
+#[derive(Debug, PartialEq)]
+struct UploadItem {
+    src: PathBuf,
+    /// Below the uploaded entry: "" for itself, else "/sub/file".
+    rel: String,
+    is_dir: bool,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Everything in a local file or folder, hidden entries (`.git`, `.env`) included. Refuses
+/// what can't be uploaded as it is, and names it, instead of leaving it out.
+fn plan_upload(src: &Path) -> R<Vec<UploadItem>> {
+    let mut items = Vec::new();
+    let mut bad = Vec::new();
+    for entry in walkdir::WalkDir::new(src).follow_links(false).sort_by_file_name() {
+        let entry = entry.map_err(e)?;
+        let path = entry.path();
+        // A link to a file is uploaded as that file. One to a folder could lead anywhere.
+        let meta = fs::metadata(path).ok().filter(|m| m.is_file() || (m.is_dir() && !entry.path_is_symlink()));
+        let rel: Option<String> = path.strip_prefix(src).ok().and_then(|r| {
+            r.components().map(|c| c.as_os_str().to_str().map(|s| format!("/{s}"))).collect()
+        });
+        match (meta, rel) {
+            (Some(m), Some(rel)) if crate::remote::rel_parts(&rel).is_ok() => items.push(UploadItem {
+                src: path.to_path_buf(),
+                rel,
+                is_dir: m.is_dir(),
+                size: if m.is_dir() { 0 } else { m.len() },
+                modified: m.modified().ok(),
+            }),
+            _ => bad.push(path.display().to_string()),
+        }
+    }
+    if bad.is_empty() {
+        return Ok(items);
+    }
+    let more = if bad.len() > 5 { format!(" and {} more", bad.len() - 5) } else { String::new() };
+    bad.truncate(5);
+    Err(format!("These can't be sent to the server (links to folders, special files or unusual names): {}{more}", bad.join(", ")))
+}
+
+/// Copy a planned file or folder to the server, then check that all of it arrived.
+fn upload(lib: &crate::remote::RemoteLib, plan: &[UploadItem], dst: &str) -> R<()> {
+    for item in plan {
+        let to = format!("{dst}{}", item.rel);
+        if item.is_dir {
+            lib.mkdir(&to)?;
+            continue;
+        }
+        #[cfg(unix)]
+        let perms = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&item.src).ok().map(|m| m.permissions().mode() & 0o777)
+        };
+        #[cfg(not(unix))]
+        let perms = None;
+        lib.create_with(&to, &fs::read(&item.src).map_err(e)?, perms)?;
+    }
+    for item in plan {
+        let to = format!("{dst}{}", item.rel);
+        let there = lib.stat(&to)?.is_some_and(|a| a.is_dir() == item.is_dir && (item.is_dir || a.size == Some(item.size)));
+        if !there {
+            return Err(format!("“{to}” did not arrive complete on the server"));
+        }
+    }
+    Ok(())
 }
 
 /// Open with the system's default app. For SSH libraries this opens a fetched copy
@@ -825,7 +992,13 @@ pub async fn sheet_info(
 ) -> R<BookInfo> {
     let loc = state.loc(root)?;
     let cache = cache.inner().clone();
-    blocking_heavy(move || Ok(cache.get(&loc.local_file(&path)?)?.info())).await
+    blocking_heavy(move || {
+        let abs = loc.local_file(&path)?;
+        // Before parsing: a change in between then shows up as a conflict instead of getting lost.
+        let version = fsutil::version(&fs::read(&abs).map_err(e)?);
+        Ok(BookInfo { version, ..cache.get(&abs)?.info() })
+    })
+    .await
 }
 
 /// Non-empty cells of one rectangle of a sheet (row-major).
@@ -875,15 +1048,24 @@ pub async fn write_sheet(
     root: u32,
     path: String,
     edits: Vec<SheetEdit>,
-) -> R<()> {
+    expected: String,
+    copy_to: Option<String>,
+) -> R<String> {
     let loc = state.loc(root)?;
     let cache = cache.inner().clone();
     blocking_heavy(move || {
-        let abs = loc.local_file(&path)?;
-        let res = sheets::write_sheet(&abs, &edits).and_then(|_| loc.commit(&path, &abs));
-        // Drop the parsed copy even on failure: the file may be half written.
-        cache.invalidate(&abs);
-        res
+        let stored = loc.read(&path)?;
+        let edited = sheets::apply_edits(Path::new(&path), &stored, &edits)?;
+        // The user's cells in a new file next to it (after a conflict).
+        if let Some(copy) = copy_to {
+            return loc.save(&copy, &edited, Some(""));
+        }
+        fsutil::check_version(&stored, &edited, Some(&expected))?;
+        let version = loc.save(&path, &edited, Some(&fsutil::version(&stored)))?;
+        if let Loc::Local(root) = &loc {
+            cache.invalidate(&crate::state::safe_join(root, &path)?);
+        }
+        Ok(version)
     })
     .await
 }
@@ -1097,7 +1279,7 @@ pub async fn latex_export(state: State<'_, AppState>, root: u32, main: String, j
             if exists && !overwrite {
                 return Ok((exists, false));
             }
-            lib.write(&rel, &fs::read(pdf).map_err(e)?)?;
+            lib.save(&rel, &fs::read(pdf).map_err(e)?, None)?;
             Ok((exists, true))
         })
         .await?;
@@ -1478,11 +1660,12 @@ fn update_note_property_sync(state: &AppState, root: u32, path: String, key: Str
     if let Some(lib) = state.remote(root) {
         // Edit the fetched copy, then send Markdown files (frontmatter) back.
         let local = lib.stage(&path)?;
+        let before = fsutil::version(&fs::read(&local).map_err(e)?);
         let db = state.db(root)?;
         let conn = lock(&db);
         views::update_note_property(&conn, &lib.files_dir(), &path, &key, &value, false)?;
         if library::kind_of(&local) == "markdown" {
-            lib.upload(&path, &local)?;
+            lib.save(&path, &fs::read(&local).map_err(e)?, Some(&before))?;
         }
         return Ok(());
     }
@@ -1638,9 +1821,10 @@ pub async fn refresh_latex_tables(
         Loc::Remote(lib) => blocking(move || {
             // Work on fetched copies of the whole library's spreadsheets, then send the .tex back.
             lib.stage_dir("", 64 * 1024 * 1024, 512 * 1024 * 1024)?;
+            let before = fsutil::version(&fs::read(lib.stage(&path)?).map_err(e)?);
             let res = sheets::refresh_latex_tables(&lib.files_dir(), &path)?;
             if res.updated_count > 0 {
-                lib.write(&path, res.content.as_bytes())?;
+                lib.save(&path, res.content.as_bytes(), Some(&before))?;
             }
             Ok(res)
         })
@@ -1651,9 +1835,14 @@ pub async fn refresh_latex_tables(
 // ------------------------------------------------------------------ Jupyter notebooks
 
 #[tauri::command]
-pub async fn nb_read(state: State<'_, AppState>, root: u32, path: String) -> R<serde_json::Value> {
+pub async fn nb_read(state: State<'_, AppState>, root: u32, path: String) -> R<NotebookFile> {
     let loc = state.loc(root)?;
-    blocking(move || notebook::load(&loc.local_file(&path)?)).await
+    blocking(move || {
+        let bytes = loc.read(&path)?;
+        let version = fsutil::version(&bytes);
+        Ok(NotebookFile { notebook: notebook::load_str(&fsutil::utf8(bytes)?)?, version })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1662,20 +1851,10 @@ pub async fn nb_write(
     root: u32,
     path: String,
     notebook: serde_json::Value,
-) -> R<()> {
+    expected: String,
+) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || {
-        let abs = match &loc {
-            Loc::Remote(lib) => lib.staged_path(&path)?,
-            Loc::Local(_) => loc.local_file(&path)?,
-        };
-        if let Some(p) = abs.parent() {
-            fs::create_dir_all(p).map_err(e)?;
-        }
-        notebook::save(&abs, notebook)?;
-        loc.commit(&path, &abs)
-    })
-    .await
+    blocking(move || loc.save(&path, notebook::to_text(&notebook)?.as_bytes(), Some(&expected))).await
 }
 
 #[tauri::command]
@@ -1884,7 +2063,7 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
                 let _ = meta_sync::restore_from_sidecars(&path, &mut conn, adjacent);
             }
         }
-        indexer::index_root(&path, &db);
+        indexer::index_root(&path, &db, adjacent);
         let _ = app.emit("index-done", root);
     });
     Ok(())
@@ -1893,6 +2072,30 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_plan_has_hidden_files_and_names_what_it_cannot_send() {
+        let dir = fsutil::tests::temp_dir("plan");
+        let src = dir.join("proj");
+        fs::create_dir_all(src.join(".git/hooks")).unwrap();
+        fs::write(src.join(".git/config"), "[core]").unwrap();
+        fs::write(src.join(".env"), "KEY=1").unwrap();
+        fs::write(src.join("a.md"), "hello").unwrap();
+        let plan = plan_upload(&src).unwrap();
+        let rels: Vec<&str> = plan.iter().map(|i| i.rel.as_str()).collect();
+        assert_eq!(rels, ["", "/.env", "/.git", "/.git/config", "/.git/hooks", "/a.md"]);
+        assert_eq!(plan_upload(&src).unwrap(), plan);
+
+        // Written to during the upload: the plans differ, so the original is not trashed.
+        fs::write(src.join("a.md"), "hello again").unwrap();
+        assert_ne!(plan_upload(&src).unwrap(), plan);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, src.join("loop")).unwrap();
+            assert!(plan_upload(&src).unwrap_err().contains("loop"));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn hit(root: u32, path: &str, source: &'static str, score: f64) -> db::Hit {
         db::Hit {

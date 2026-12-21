@@ -287,6 +287,7 @@ pub fn Home() -> impl IntoView {
                     <h1>"Welcome to NoteDeck"</h1>
                     <p class="muted">"Pick the folder where you keep your notes. Its subfolders become your categories, and NoteDeck renders HTML, Markdown, PDF, Word, Excel, PowerPoint and code files locally."</p>
                     <button class="btn primary big" id="welcome-add" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}" Choose your notes folder"</button>
+                    <button class="btn" id="welcome-ssh" on:click=move |_| store.show_ssh_panel()>{icon_view("server", "")}" Open a folder over SSH\u{2026}"</button>
                     <p class="muted small">"Tip: you can also drag a folder onto this window."</p>
                 </div>
             }

@@ -18,13 +18,14 @@ use std::sync::{Arc, Mutex};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{NbEnvStatus, NbEvent, NbKernelChoice, NbKernelStartResult, NbSetupEvent};
+use notedeck_types::{NbEnvStatus, NbEvent, NbKernelChoice, NbKernelStartResult, NbSetupEvent, NotebookFile};
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlIFrameElement, HtmlSelectElement, HtmlTextAreaElement, MessageEvent};
 
 use super::common::{dir_url, next_token, note_bridge_url, preview_url, DomFinder, IFRAME_BRIDGE_STYLE, SANDBOX};
+use super::disk::{Disk, DiskApi};
 use super::text_util::{drop_preview, markdown_css, render_md, set_preview, Local};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
@@ -391,6 +392,7 @@ impl CellState {
 struct NbState {
     ctx: ViewerCtx,
     path: RefCell<String>,
+    disk: Rc<Disk>,
     doc: RefCell<Value>,
     cells: RwSignal<Vec<CellState>>,
     next_uid: Cell<u64>,
@@ -461,15 +463,22 @@ impl NbState {
     }
 
     async fn save(self: Rc<Self>) -> Result<bool, String> {
+        let _turn = self.disk.turn().await;
         let path = self.path.borrow().clone();
         let notebook = self.serialize_notebook();
-        invoke_unit(
-            "nb_write",
-            &json!({ "root": self.ctx.root, "path": path, "notebook": notebook }),
-        )
-        .await?;
-        (self.ctx.on_dirty)(false);
+        let args = |expected: String| {
+            let args = json!({ "root": self.ctx.root, "path": path, "notebook": notebook, "expected": expected });
+            async move { invoke::<_, String>("nb_write", &args).await }
+        };
+        self.disk.save(&path, args).await?;
+        // Something typed or printed while the file was being written still needs saving.
+        (self.ctx.on_dirty)(self.serialize_notebook() != notebook);
         Ok(true)
+    }
+
+    async fn save_copy(self: Rc<Self>, to: String) -> Result<(), String> {
+        let args = json!({ "root": self.ctx.root, "path": to, "notebook": self.serialize_notebook(), "expected": "" });
+        invoke::<_, String>("nb_write", &args).await.map(|_| ())
     }
 
     fn find_cell(&self, uid: u64) -> Option<CellState> {
@@ -1715,12 +1724,12 @@ fn SetupCard(nb: Rc<NbState>) -> impl IntoView {
 
 #[component]
 pub fn NotebookViewer(ctx: ViewerCtx) -> impl IntoView {
-    let loaded: RwSignal<Option<Result<(Value, String), String>>> = RwSignal::new(None);
+    let loaded: RwSignal<Option<Result<(NotebookFile, String), String>>> = RwSignal::new(None);
     {
         let ctx = ctx.clone();
         spawn_local(async move {
             let css = markdown_css().await.unwrap_or_default();
-            let nb = invoke::<_, Value>("nb_read", &json!({ "root": ctx.root, "path": ctx.path })).await;
+            let nb = invoke::<_, NotebookFile>("nb_read", &json!({ "root": ctx.root, "path": ctx.path })).await;
             loaded.try_set(Some(nb.map(|v| (v, css))));
         });
     }
@@ -1738,15 +1747,15 @@ pub fn NotebookViewer(ctx: ViewerCtx) -> impl IntoView {
             }
             .into_any()
         }
-        Some(Ok((doc, md_css))) => view! {
-            <NotebookBody ctx=ctx_sv.get_value() doc=doc md_css=md_css/>
+        Some(Ok((file, md_css))) => view! {
+            <NotebookBody ctx=ctx_sv.get_value() doc=file.notebook version=file.version md_css=md_css/>
         }
         .into_any(),
     }
 }
 
 #[component]
-fn NotebookBody(ctx: ViewerCtx, doc: Value, md_css: String) -> impl IntoView {
+fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> impl IntoView {
     let initial_cells_val = doc.get("cells").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut cell_states = Vec::with_capacity(initial_cells_val.len());
     let mut uid = 0u64;
@@ -1762,6 +1771,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, md_css: String) -> impl IntoView {
 
     let nb = Rc::new(NbState {
         path: RefCell::new(ctx.path.clone()),
+        disk: Disk::new(ctx.root, version, false),
         doc: RefCell::new(doc),
         cells: RwSignal::new(cell_states),
         next_uid: Cell::new(uid),
@@ -1809,7 +1819,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, md_css: String) -> impl IntoView {
             let me = nb_save.clone();
             Box::pin(async move { me.save().await })
         });
-        let nb_path = nb.clone();
+        let (nb_path, nb_idle, nb_copy) = (nb.clone(), nb.clone(), nb.clone());
         let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| {
             *nb_path.path.borrow_mut() = p;
         });
@@ -1821,6 +1831,13 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, md_css: String) -> impl IntoView {
             jump_to_heading: None,
             set_path: Some(set_path),
             goto_line: None,
+            disk: Some(DiskApi {
+                disk: nb.disk.clone(),
+                mine: None,
+                reload: None,
+                can_remount: Rc::new(move || nb_idle.kernel_id.borrow().is_none()),
+                save_copy: Rc::new(move |to| Box::pin(nb_copy.clone().save_copy(to))),
+            }),
         });
     }
 
