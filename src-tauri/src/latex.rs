@@ -7,7 +7,8 @@
 //! into the library except by an explicit "Export PDF".
 //!
 //! Engines: the bundled Tectonic sidecar (`notedeck-tectonic`) or an installed
-//! pdflatex / xelatex / lualatex. Shell escape is never enabled.
+//! pdflatex / xelatex / lualatex. Shell escape is never enabled, and on Linux the programs can
+//! only write to the build directory and their own caches (`confine`).
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -512,9 +513,13 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
 /// Whether Tectonic has downloaded packages before: NoteDeck's own marker from
 /// an earlier successful compile, or Tectonic's cache folder (name varies by version/OS).
 fn tectonic_cache_exists(cache_dir: &Path) -> bool {
-    if cache_dir.join("latex").join(TECTONIC_MARKER).is_file() || std::env::var_os("TECTONIC_CACHE_DIR").is_some() {
-        return true;
-    }
+    cache_dir.join("latex").join(TECTONIC_MARKER).is_file()
+        || std::env::var_os("TECTONIC_CACHE_DIR").is_some()
+        || tectonic_cache_dirs().iter().any(|d| d.is_dir())
+}
+
+/// Where Tectonic may keep its downloads, the usual place first.
+fn tectonic_cache_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
@@ -533,7 +538,18 @@ fn tectonic_cache_exists(cache_dir: &Path) -> bool {
         dirs.push(base.join("tectonic"));
         dirs.push(base.join("Tectonic"));
     }
-    dirs.iter().any(|d| d.is_dir())
+    dirs
+}
+
+/// The folder Tectonic is told to use. It must exist before the program is confined to it.
+fn tectonic_cache() -> Option<PathBuf> {
+    let dirs = tectonic_cache_dirs();
+    let dir = std::env::var_os("TECTONIC_CACHE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs.iter().find(|d| d.is_dir()).cloned())
+        .or_else(|| dirs.first().cloned())?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 const TECTONIC_MARKER: &str = "tectonic.ok";
@@ -677,8 +693,37 @@ fn path_list(dir: &Path) -> std::ffi::OsString {
     s
 }
 
+/// Opening a document compiles it, so it must not be able to change the user's files: let `cmd`
+/// write only to the build folder, a folder for temporary files and its own `caches`.
+fn confine_to(mut cmd: Command, build: &Path, caches: &[PathBuf]) -> Result<Command, RunError> {
+    let failed = |e: std::io::Error| RunError::Spawn(format!("cannot protect your files from the document ({e})"));
+    let tmp = build.parent().unwrap_or(build).join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(failed)?;
+    cmd.env("TMPDIR", &tmp);
+    let dirs: Vec<PathBuf> = [build.to_path_buf(), tmp].into_iter().chain(caches.iter().cloned()).collect();
+    crate::confine::writable_only(&mut cmd, &dirs).map_err(failed)?;
+    Ok(cmd)
+}
+
+/// Where an installed TeX keeps generated fonts and font databases (and MiKTeX its packages).
+fn tex_caches() -> &'static [PathBuf] {
+    static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        let mut dirs = Vec::new();
+        if let Some(out) = find_program("kpsewhich").and_then(|k| Command::new(k).args(["-var-value", "TEXMFVAR"]).output().ok()) {
+            let var = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            // LuaTeX makes this folder on first use; it could not any more.
+            if var.is_absolute() && std::fs::create_dir_all(&var).is_ok() {
+                dirs.push(var);
+            }
+        }
+        dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".miktex")).filter(|d| d.is_dir()));
+        dirs
+    })
+}
+
 /// A TeX-family command whose inputs are searched in `src_dir`, run in `cwd`.
-fn tex_cmd(bin: &Path, cwd: &Path, src_dir: &Path, build: &Path) -> Command {
+fn tex_cmd(bin: &Path, cwd: &Path, src_dir: &Path, build: &Path) -> Result<Command, RunError> {
     let mut cmd = Command::new(bin);
     // Writes: "p" keeps output inside the build dir (TEXMFOUTPUT). Reads keep TeX
     // Live's default ("a"): "p" breaks \input{../shared} and "r" refuses any path
@@ -694,7 +739,7 @@ fn tex_cmd(bin: &Path, cwd: &Path, src_dir: &Path, build: &Path) -> Command {
         .env("BSTINPUTS", path_list(src_dir))
         // The build folder first: it holds the unsaved text of an included file being edited.
         .env("TEXINPUTS", search_list(&[build, src_dir]));
-    cmd
+    confine_to(cmd, build, tex_caches())
 }
 
 fn run_tex(
@@ -708,7 +753,7 @@ fn run_tex(
 ) -> Result<(bool, String), RunError> {
     let timeout = Duration::from_secs(60);
     let pass = || -> Result<(bool, String), RunError> {
-        let mut cmd = tex_cmd(bin, src_dir, src_dir, build);
+        let mut cmd = tex_cmd(bin, src_dir, src_dir, build)?;
         cmd.args(["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-synctex=1", "-no-shell-escape"])
             .arg(format!("-output-directory={}", build.display()))
             .arg(build_tex);
@@ -734,7 +779,7 @@ fn run_tex(
     if stale && bcf.is_file() {
         match find_program("biber") {
             Some(biber) => {
-                let mut cmd = tex_cmd(&biber, build, src_dir, build);
+                let mut cmd = tex_cmd(&biber, build, src_dir, build)?;
                 cmd.arg("--input-directory").arg(src_dir).arg(stem);
                 let out = run(cmd, cancelled, timeout)?;
                 if !out.success {
@@ -746,7 +791,7 @@ fn run_tex(
         }
     } else if stale {
         let bibtex = find_program("bibtex").ok_or(RunError::Spawn("bibtex not found".into()))?;
-        let mut cmd = tex_cmd(&bibtex, build, src_dir, build);
+        let mut cmd = tex_cmd(&bibtex, build, src_dir, build)?;
         cmd.arg(stem);
         let out = run(cmd, cancelled, timeout)?;
         if !out.success {
@@ -854,6 +899,11 @@ fn run_tectonic(
         .arg("-Z")
         .arg(format!("search-path={}", src_dir.display()))
         .arg(build_tex);
+    let cache = tectonic_cache();
+    if let Some(dir) = &cache {
+        cmd.env("TECTONIC_CACHE_DIR", dir);
+    }
+    let cmd = confine_to(cmd, build, cache.as_slice())?;
     // Generous: a document may pull packages Tectonic hasn't downloaded yet.
     // A newer compile still cancels this one immediately.
     let timeout = Duration::from_secs(if first_run { 900 } else { 300 });
@@ -1483,6 +1533,42 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             assert!(r.ok, "{engine} {kind}: {:#?}", r.diagnostics);
             assert!(r.diagnostics.iter().all(|d| d.severity != "error"), "{engine} {kind}: {:#?}", r.diagnostics);
         }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_document_cannot_change_files_outside_the_build_folder() {
+        let base = std::env::temp_dir().join(format!("nd-latex-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("lib")).unwrap();
+        let lib = base.join("lib").canonicalize().unwrap();
+        let (new, keep) = (lib.join("new.txt"), lib.join("keep.txt"));
+        let jobs = LatexJobs::default();
+        let mut engines = vec![];
+        if find_program("lualatex").is_some() {
+            engines.push("lualatex");
+        }
+        if std::env::var_os("NOTEDECK_TECTONIC").is_some() && find_tectonic().is_some() {
+            engines.push("tectonic");
+        }
+        for engine in engines {
+            std::fs::write(&keep, "mine").unwrap();
+            let run = |body: &str| {
+                let doc = format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\nx\n\\end{{document}}\n");
+                compile(&jobs, CompileRequest { library_root: &lib, rel: "main.tex", content: &doc, full: false, engine_setting: engine, cache_dir: &base.join("cache") }).unwrap()
+            };
+            let attack = if engine == "tectonic" {
+                format!("\\newwrite\\w\\immediate\\openout\\w={}\\immediate\\write\\w{{x}}\\immediate\\closeout\\w", new.display())
+            } else {
+                format!("\\directlua{{os.remove(\"{}\") os.rename(\"{}\", \"{}\")}}", keep.display(), keep.display(), new.display())
+            };
+            run(&attack);
+            assert!(!new.exists(), "{engine} wrote outside the build folder");
+            assert_eq!(std::fs::read_to_string(&keep).unwrap(), "mine", "{engine}");
+            let r = run("");
+            assert!(r.ok, "{engine} still compiles: {:#?}", r.diagnostics);
         }
         let _ = std::fs::remove_dir_all(&base);
     }
