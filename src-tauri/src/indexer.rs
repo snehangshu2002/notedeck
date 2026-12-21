@@ -243,14 +243,16 @@ pub fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
+    // With the last place each one ends: after it, looking for the end is pointless (and slow).
+    let skipped = ["script", "style", "head"].map(|tag| (tag, lower.rfind(&format!("</{tag}"))));
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            for skip in ["script", "style", "head"] {
+            for (skip, last_end) in skipped {
                 let after = lower.as_bytes().get(i + 1 + skip.len()).copied().unwrap_or(b'>');
                 if lower[i + 1..].starts_with(skip) && !after.is_ascii_alphanumeric() {
                     let end_tag = format!("</{skip}");
-                    if let Some(end) = lower[i..].find(&end_tag) {
+                    if let Some(end) = last_end.filter(|last| i <= *last).and_then(|_| lower[i..].find(&end_tag)) {
                         i += end;
                     }
                     break;
@@ -762,6 +764,29 @@ fn parse_wikilink_inner(src_path: &str, inner: &str, kind: &str) -> Option<LinkR
     })
 }
 
+/// Where the closing marks `]]` and `-->` are last found in a line. Looking for one beyond that
+/// would read the rest of the line again for every opening mark: hours, for a long line of `[`.
+pub(crate) struct LastMarks {
+    link: Option<usize>,
+    comment: Option<usize>,
+}
+
+impl LastMarks {
+    pub(crate) fn of(line: &str) -> Self {
+        LastMarks { link: line.rfind("]]"), comment: line.rfind("-->") }
+    }
+
+    /// Distance from `from` to the next `]]`.
+    pub(crate) fn link_end(&self, line: &str, from: usize) -> Option<usize> {
+        self.link.filter(|last| from <= *last).and_then(|_| line[from..].find("]]"))
+    }
+
+    /// Distance from `from` to the next `-->`.
+    pub(crate) fn comment_end(&self, line: &str, from: usize) -> Option<usize> {
+        self.comment.filter(|last| from <= *last).and_then(|_| line[from..].find("-->"))
+    }
+}
+
 /// Extract `[[wikilinks]]`, `![[embeds]]`, and inline `#tags` from Markdown body text.
 /// Skips fenced code blocks, inline code spans, ATX headings, URLs, HTML entities, and hex colors.
 pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkRow>, Vec<String>) {
@@ -788,6 +813,7 @@ pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkR
         }
 
         let is_heading = is_md_heading_start(line);
+        let marks = LastMarks::of(line);
         let chars: Vec<(usize, char)> = line.char_indices().collect();
         let mut i = 0usize;
 
@@ -823,7 +849,7 @@ pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkR
 
             // Skip inline HTML comments `<!-- ... -->`.
             if ch == '<' && line[byte_pos..].starts_with("<!--") {
-                if let Some(end_off) = line[byte_pos + 4..].find("-->") {
+                if let Some(end_off) = marks.comment_end(line, byte_pos + 4) {
                     let target_byte = byte_pos + 4 + end_off + 3;
                     while i < chars.len() && chars[i].0 < target_byte {
                         i += 1;
@@ -839,7 +865,7 @@ pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkR
                 && chars[i + 2].1 == '['
             {
                 let inner_start = chars[i + 2].0 + 1;
-                if let Some(close_off) = line[inner_start..].find("]]") {
+                if let Some(close_off) = marks.link_end(line, inner_start) {
                     let inner = &line[inner_start..inner_start + close_off];
                     if let Some(link) = parse_wikilink_inner(src_path, inner, "embed") {
                         links.push(link);
@@ -855,7 +881,7 @@ pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkR
             // Wikilink: [[...]]
             if ch == '[' && i + 1 < chars.len() && chars[i + 1].1 == '[' {
                 let inner_start = chars[i + 1].0 + 1;
-                if let Some(close_off) = line[inner_start..].find("]]") {
+                if let Some(close_off) = marks.link_end(line, inner_start) {
                     let inner = &line[inner_start..inner_start + close_off];
                     if let Some(link) = parse_wikilink_inner(src_path, inner, "wikilink") {
                         links.push(link);
@@ -972,13 +998,18 @@ fn skip_tex_ws(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// Longest argument of a command looked at, so that unclosed ones aren't read to the end of the
+/// file each time.
+const MAX_TEX_ARG: usize = 8 * 1024;
+
 fn skip_tex_bracket_arg(bytes: &[u8], mut i: usize) -> usize {
     i = skip_tex_ws(bytes, i);
     if i >= bytes.len() || bytes[i] != b'[' {
         return i;
     }
     let mut depth = 0usize;
-    while i < bytes.len() {
+    let end = bytes.len().min(i + MAX_TEX_ARG);
+    while i < end {
         match bytes[i] {
             b'\\' => i += 2,
             b'[' => {
@@ -1007,7 +1038,8 @@ fn read_tex_brace_arg(s: &str, mut i: usize) -> Option<(String, usize)> {
     let start = i + 1;
     let mut depth = 1usize;
     i = start;
-    while i < bytes.len() {
+    let end = bytes.len().min(start + MAX_TEX_ARG);
+    while i < end {
         match bytes[i] {
             b'\\' => i += 2,
             b'{' => {
@@ -1298,6 +1330,21 @@ mod tests {
         parse_frontmatter(&format!("---\na: {}\n---\nB", "[".repeat(100_000)));
         parse_frontmatter(&format!("---\na: {}{}\n---\nB", "[".repeat(200_000), "]".repeat(200_000)));
         parse_frontmatter(&format!("---\n{}x\n---\nB", "- ".repeat(200_000)));
+    }
+
+    #[test]
+    fn unclosed_marks_do_not_make_scans_quadratic() {
+        let start = std::time::Instant::now();
+        // Each took minutes when every opening mark searched the rest of the text.
+        extract_markdown_links_and_tags("a.md", &"[".repeat(1_000_000));
+        extract_markdown_links_and_tags("a.md", &"<!--".repeat(250_000));
+        strip_html(&"<script>".repeat(125_000));
+        extract_latex_links("a.tex", &"\\input{".repeat(20_000));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+
+        let (links, _) = extract_markdown_links_and_tags("a.md", "[[ [[a]] <!-- [[no]] --> ![[b]] [[c");
+        assert_eq!(links.iter().map(|l| l.raw_target.as_str()).collect::<Vec<_>>(), ["[[a", "b"]);
+        assert_eq!(strip_html("<script>x</script>a<style>b"), "a b");
     }
 
     #[test]

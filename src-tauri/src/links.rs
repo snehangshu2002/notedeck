@@ -427,6 +427,7 @@ fn rewrite_markdown_wikilinks(
             }
         }
 
+        let marks = indexer::LastMarks::of(line);
         let chars: Vec<(usize, char)> = line.char_indices().collect();
         let mut i = 0usize;
         while i < chars.len() {
@@ -464,7 +465,7 @@ fn rewrite_markdown_wikilinks(
 
             // Inline HTML comment: emit verbatim.
             if ch == '<' && line[byte_pos..].starts_with("<!--") {
-                if let Some(end_off) = line[byte_pos + 4..].find("-->") {
+                if let Some(end_off) = marks.comment_end(line, byte_pos + 4) {
                     let target_byte = byte_pos + 4 + end_off + 3;
                     out.push_str(&line[byte_pos..target_byte]);
                     while i < chars.len() && chars[i].0 < target_byte {
@@ -487,7 +488,7 @@ fn rewrite_markdown_wikilinks(
             if is_embed || is_link {
                 let open_prefix = if is_embed { "![[" } else { "[[" };
                 let inner_start = byte_pos + open_prefix.len();
-                if let Some(close_off) = line[inner_start..].find("]]") {
+                if let Some(close_off) = marks.link_end(line, inner_start) {
                     let inner = &line[inner_start..inner_start + close_off];
                     let target_byte = inner_start + close_off + 2;
                     let (before_alias, alias_part) = match inner.split_once('|') {
