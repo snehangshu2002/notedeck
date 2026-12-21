@@ -203,7 +203,8 @@ fn respond(
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "no-cache")
         .header(header::VARY, "Origin");
-    if mime.starts_with("text/html") {
+    // Everything a frame shows as a document that can run scripts: also XHTML, SVG and other XML.
+    if mime.starts_with("text/html") || mime.contains("xml") {
         builder = builder.header(header::CONTENT_SECURITY_POLICY, NOTE_CSP);
     }
     if let Some(o) = origin {
@@ -409,6 +410,11 @@ mod tests {
         let csp = resp.headers().get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
         assert_eq!(csp, NOTE_CSP);
         assert!(!csp.contains("ipc"));
+        for file in ["a.xhtml", "a.svg", "a.xml"] {
+            let mime = mime_guess::from_path(file).first_or_octet_stream();
+            let r = respond(StatusCode::OK, mime.essence_str(), vec![], None);
+            assert_eq!(r.headers()[header::CONTENT_SECURITY_POLICY], NOTE_CSP, "{file}");
+        }
         let plain = respond(StatusCode::OK, "image/png", vec![], None);
         assert!(plain.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
     }
