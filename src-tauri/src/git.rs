@@ -536,7 +536,14 @@ fn check_paths(paths: &[String]) -> R<()> {
     Ok(())
 }
 
+/// Pathspecs for exactly these paths. As they are, git takes `*`, `?` and `[` in a file name as
+/// wildcards, so discarding `a[1].md` would also discard `a1.md`.
+fn literal(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| format!(":(literal){p}")).collect()
+}
+
 fn diff(loc: &Loc, path: &str, staged: bool) -> R<String> {
+    let spec = format!(":(literal){path}");
     let overrides = if staged { Vec::new() } else { filter_overrides(loc)? };
     let diff_args = |extra: &[&'static str]| {
         let mut args = refs(&overrides);
@@ -546,10 +553,10 @@ fn diff(loc: &Loc, path: &str, staged: bool) -> R<String> {
         args
     };
     let mut args = diff_args(if staged { &["--cached"] } else { &[] });
-    args.extend(["--", path]);
+    args.extend(["--", &spec]);
     let mut out = run_ok(loc, Mode::ReadOnly, &args)?;
     if out.trim().is_empty() && !staged {
-        let untracked = run_ok(loc, Mode::ReadOnly, &["ls-files", "--others", "--exclude-standard", "--", path])?;
+        let untracked = run_ok(loc, Mode::ReadOnly, &["ls-files", "--others", "--exclude-standard", "--", &spec])?;
         if !untracked.trim().is_empty() {
             let mut args = diff_args(&["--no-index"]);
             args.extend(["--", "/dev/null", path]);
@@ -570,18 +577,20 @@ fn diff(loc: &Loc, path: &str, staged: bool) -> R<String> {
 
 /// Stage `paths`, or with none everything in the library.
 fn stage(loc: &Loc, paths: &[String]) -> R<()> {
+    let specs = literal(paths);
     let mut args = vec!["add", "-A", "--"];
     if paths.is_empty() {
         args.push(".");
         args.extend(OWN_EXCLUDES);
     } else {
-        args.extend(refs(paths));
+        args.extend(refs(&specs));
     }
     run_ok(loc, Mode::User, &args).map(drop)
 }
 
 fn unstage(loc: &Loc, paths: &[String]) -> R<()> {
-    let paths = if paths.is_empty() { vec!["."] } else { refs(paths) };
+    let specs = literal(paths);
+    let paths = if paths.is_empty() { vec!["."] } else { refs(&specs) };
     // With no commit yet there is no HEAD to restore from.
     let mut args = if rev(loc, "HEAD")?.is_some() {
         vec!["restore", "--staged", "--"]
@@ -589,6 +598,13 @@ fn unstage(loc: &Loc, paths: &[String]) -> R<()> {
         vec!["rm", "--cached", "-r", "-f", "-q", "--"]
     };
     args.extend(paths);
+    run_ok(loc, Mode::User, &args).map(drop)
+}
+
+fn discard(loc: &Loc, paths: &[String]) -> R<()> {
+    let specs = literal(paths);
+    let mut args = vec!["restore", "--"];
+    args.extend(refs(&specs));
     run_ok(loc, Mode::User, &args).map(drop)
 }
 
@@ -658,9 +674,7 @@ pub async fn git_discard(app: AppHandle, root: u32, paths: Vec<String>) -> R<()>
         return Err("Choose the files to discard".into());
     }
     with_loc(app, root, move |app, loc| {
-        let mut args = vec!["restore", "--"];
-        args.extend(refs(&paths));
-        run_ok(loc, Mode::User, &args)?;
+        discard(loc, &paths)?;
         changed(app, root);
         Ok(())
     })
@@ -1404,6 +1418,32 @@ mod tests {
             unstage(&loc, &[".notedeck/index.db".into()]).unwrap();
             assert_eq!(staged(), [""; 0]);
         }
+    }
+
+    #[test]
+    fn a_file_name_is_never_a_wildcard() {
+        let t = Tmp::new();
+        let (a, odd) = (t.0.join("a"), "sub/n[1].md".to_string());
+        repo(&a);
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        for f in [odd.as_str(), "sub/n1.md"] {
+            save(&a, f, "one\n");
+            write(&a, f, "two\n");
+        }
+        let loc = Loc::Local(a.join("sub"));
+        let name = ["n[1].md".to_string()];
+        let staged = || git(&a, &["diff", "--cached", "--name-only"]).trim().to_string();
+        assert!(!diff(&loc, &name[0], false).unwrap().contains("n1.md"));
+        stage(&loc, &name).unwrap();
+        assert_eq!(staged(), odd);
+        git(&a, &["add", "-A"]);
+        unstage(&loc, &name).unwrap();
+        assert_eq!(staged(), "sub/n1.md");
+        git(&a, &["reset", "-q"]);
+        discard(&loc, &name).unwrap();
+        assert_eq!((read(&a, &odd).as_str(), read(&a, "sub/n1.md").as_str()), ("one\n", "two\n"));
+        write(&a, "sub/new[2].md", "x\n");
+        assert!(diff(&loc, "new[2].md", false).unwrap().contains("+x"), "untracked files show too");
     }
 
     #[test]
