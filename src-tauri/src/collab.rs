@@ -82,19 +82,10 @@ fn fnv_bytes(data: &[u8]) -> u64 {
     h
 }
 
-fn fnv(s: &str) -> u64 {
-    fnv_bytes(s.as_bytes())
-}
-
-/// Socket path on the server: inside the library when short enough (so only people who can
-/// open the library can join), else in /tmp.
+/// Socket path on the server: inside the library, whose permissions decide who can join. The
+/// relay copes with paths too long for a socket.
 fn socket_path(base: &str) -> String {
-    let p = format!("{}/{RELAY_DIR}/relay.sock", base.trim_end_matches('/'));
-    if p.len() < 100 {
-        p
-    } else {
-        format!("/tmp/notedeck-collab-{:016x}.sock", fnv(base))
-    }
+    format!("{}/{RELAY_DIR}/relay.sock", base.trim_end_matches('/'))
 }
 
 /// The relay binary for a server CPU as `uname -m` names it.
@@ -311,11 +302,9 @@ mod tests {
     }
 
     #[test]
-    fn socket_path_stays_short() {
-        assert_eq!(socket_path("/srv/notes"), "/srv/notes/.notedeck/collab/relay.sock");
+    fn the_socket_is_in_the_library() {
+        assert_eq!(socket_path("/srv/notes/"), "/srv/notes/.notedeck/collab/relay.sock");
         let long = format!("/home/user/{}", "x".repeat(120));
-        let p = socket_path(&long);
-        assert!(p.starts_with("/tmp/notedeck-collab-") && p.len() < 100);
-        assert_eq!(p, socket_path(&long));
+        assert!(socket_path(&long).starts_with(&long), "never in /tmp, where anyone can join");
     }
 }

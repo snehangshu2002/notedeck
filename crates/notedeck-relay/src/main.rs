@@ -7,6 +7,9 @@
 //! file) to the other clients in the room. The editors merge the edits themselves (Yjs), so
 //! the relay keeps no document state. It exits after 10 idle minutes.
 //!
+//! SOCK is `<library>/.notedeck/collab/relay.sock`. Whoever may write to the library folder may
+//! join, and nobody else: joining means editing the files others have open.
+//!
 //! Lines are JSON:
 //!   client -> relay: {"t":"join","room":R} {"t":"leave","room":R} {"t":"msg","room":R,"data":D}
 //!   relay -> client: {"t":"joined","room":R,"peers":N,"id":C} {"t":"msg","room":R,"from":C,"data":D}
@@ -14,9 +17,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
@@ -25,6 +29,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 const IDLE_EXIT: Duration = Duration::from_secs(600);
+/// `open` flag on Linux (the only system the relay is built for besides tests).
+const O_NOFOLLOW: i32 = if cfg!(target_os = "linux") {
+    if cfg!(target_arch = "aarch64") { 0o100000 } else { 0o400000 }
+} else {
+    0x100
+};
 /// Longest accepted line (a big document's first sync can be large).
 const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -137,16 +147,49 @@ fn handle(hub: Arc<Mutex<Hub>>, stream: UnixStream) {
     }
 }
 
+/// Permissions of the socket and lock file, as (mode, group): the group and others get access if
+/// they can write to the library, the folder that holds `.notedeck/collab`.
+fn access_like_library(collab_dir: &Path) -> (u32, Option<u32>) {
+    let library = if collab_dir.ends_with(".notedeck/collab") { collab_dir.ancestors().nth(2) } else { Some(collab_dir) };
+    let Some(m) = library.and_then(|d| std::fs::metadata(d).ok()) else { return (0o600, None) };
+    let may = |shift: u32| m.mode() >> shift & 0o3 == 0o3; // write and search
+    (0o600 | if may(3) { 0o060 } else { 0 } | if may(0) { 0o006 } else { 0 }, Some(m.gid()))
+}
+
+fn share(path: &Path, (mode, group): (u32, Option<u32>)) {
+    let owned = group.is_some_and(|g| std::fs::metadata(path).is_ok_and(|m| m.gid() == g) || std::os::unix::fs::chown(path, None, Some(g)).is_ok());
+    // Access for a group other than the library's would let the wrong people in.
+    let mode = if owned { mode } else { mode & !0o060 };
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+/// Go to the socket's folder and return its name there: a Unix socket path holds about 100
+/// bytes, less than many library paths.
+fn enter_dir(sock: &str) -> Option<(std::path::PathBuf, String)> {
+    let path = Path::new(sock);
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    std::env::set_current_dir(&dir).ok()?;
+    Some((dir, path.file_name()?.to_str()?.to_string()))
+}
+
 fn serve(sock: &str) -> i32 {
+    let Some((dir, name)) = enter_dir(sock) else { return 1 };
+    run_relay(&dir, &name)
+}
+
+fn run_relay(dir: &Path, name: &str) -> i32 {
+    let sock = name;
+    let access = access_like_library(dir);
     // One relay per socket: whoever holds the lock owns it.
     let lock_path = format!("{sock}.lock");
-    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path) else {
+    let opened = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).custom_flags(O_NOFOLLOW).open(&lock_path);
+    let Ok(lock) = opened else {
         return 1;
     };
     if lock.try_lock().is_err() {
         return 0; // another relay is running
     }
-    let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o666));
+    share(Path::new(&lock_path), access);
     let _ = std::fs::remove_file(sock);
     let listener = match UnixListener::bind(sock) {
         Ok(l) => l,
@@ -155,8 +198,7 @@ fn serve(sock: &str) -> i32 {
             return 1;
         }
     };
-    // Everyone who can open the library folder may join.
-    let _ = std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o666));
+    share(Path::new(sock), access);
 
     let hub = Arc::new(Mutex::new(Hub { idle_since: Some(Instant::now()), ..Default::default() }));
     {
@@ -180,12 +222,21 @@ fn serve(sock: &str) -> i32 {
 }
 
 fn connect(sock: &str) -> i32 {
+    let Some((_, name)) = enter_dir(sock) else {
+        eprintln!("cannot open the folder of {sock}");
+        return 1;
+    };
     let mut stream = None;
     for attempt in 0..60 {
-        match UnixStream::connect(sock) {
+        match UnixStream::connect(&name) {
             Ok(s) => {
                 stream = Some(s);
                 break;
+            }
+            // The relay may be about to set the permissions; after that it is final.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt > 5 => {
+                eprintln!("live co-editing needs write access to the library folder");
+                return 1;
             }
             Err(_) => {
                 if attempt == 0 {
@@ -278,7 +329,7 @@ mod tests {
     fn relays_messages_within_a_room() {
         let sock = temp_sock("room");
         let s2 = sock.clone();
-        std::thread::spawn(move || serve(&s2));
+        std::thread::spawn(move || run_relay(Path::new("/tmp"), &s2));
         let mut a = (0..50)
             .find_map(|_| UnixStream::connect(&sock).ok().or_else(|| { std::thread::sleep(Duration::from_millis(20)); None }))
             .unwrap();
@@ -309,6 +360,25 @@ mod tests {
         let mut l = String::new();
         assert!(rc.read_line(&mut l).is_err() || l.is_empty());
         let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn only_those_who_may_write_to_the_library_can_join() {
+        let lib = std::env::temp_dir().join(format!("ndr-access-{}", std::process::id()));
+        let collab = lib.join(".notedeck/collab");
+        std::fs::create_dir_all(&collab).unwrap();
+        for (folder, want) in [(0o755, 0o600), (0o700, 0o600), (0o775, 0o660), (0o777, 0o666), (0o757, 0o606)] {
+            std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(folder)).unwrap();
+            let access = access_like_library(&collab);
+            assert_eq!(access.0, want, "{folder:o}");
+            let f = collab.join("f");
+            std::fs::write(&f, "").unwrap();
+            share(&f, access);
+            assert_eq!(std::fs::metadata(&f).unwrap().mode() & 0o777, want);
+            share(&f, (access.0, None));
+            assert_eq!(std::fs::metadata(&f).unwrap().mode() & 0o070, 0, "not the library's group");
+        }
+        std::fs::remove_dir_all(&lib).unwrap();
     }
 
     #[test]
