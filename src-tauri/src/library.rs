@@ -237,6 +237,22 @@ pub fn check_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// Whether two paths that both exist are one entry, written with different upper and lower case.
+/// Only so on file systems that ignore case: elsewhere `note.md` and `Note.md` are two files.
+pub fn is_same_entry(a: &Path, b: &Path) -> bool {
+    if a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| p.symlink_metadata().map(|m| (m.dev(), m.ino())).ok();
+        id(a).is_some() && id(a) == id(b)
+    }
+    #[cfg(not(unix))]
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
 /// Return `dir/name`, or `dir/name (2).ext` etc. if it already exists.
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
@@ -456,6 +472,19 @@ Write here. Inline math: $e^{{i\pi}} + 1 = 0$.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_that_differ_in_case_are_different_files() {
+        let dir = crate::fsutil::tests::temp_dir("case");
+        let (a, b) = (dir.join("note.md"), dir.join("Note.md"));
+        fs::write(&a, "a").unwrap();
+        assert!(!is_same_entry(&a, &b), "the other doesn't exist");
+        fs::write(&b, "b").unwrap();
+        assert!(!is_same_entry(&a, &b), "a rename would destroy one of them");
+        assert!(is_same_entry(&a, &a));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn latex_files_have_their_own_kind() {

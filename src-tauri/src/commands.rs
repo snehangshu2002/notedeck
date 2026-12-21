@@ -589,7 +589,7 @@ fn rename_entry_sync(state: &AppState, root: u32, path: String, new_name: String
     if dst == src {
         return Ok(RenameResult { path, updated_links: 0 });
     }
-    if dst.exists() && !dst.to_string_lossy().eq_ignore_ascii_case(&src.to_string_lossy()) {
+    if dst.symlink_metadata().is_ok() && !library::is_same_entry(&src, &dst) {
         return Err(format!("“{name}” already exists"));
     }
     let is_dir = src.is_dir();
