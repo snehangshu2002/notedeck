@@ -756,6 +756,7 @@ pub async fn import_files(
                 continue;
             }
 
+            library::check_not_into_itself(&src, &dir)?;
             let dst = unique_path(&dir, &name_str);
             let data = if mode == "move" { leaving_library(&app, root, &src) } else { None };
             let res = if mode == "move" {

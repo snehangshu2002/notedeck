@@ -271,6 +271,14 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     unreachable!()
 }
 
+/// Copying or moving a folder into itself would never end.
+pub fn check_not_into_itself(src: &Path, dest_dir: &Path) -> Result<(), String> {
+    match (src.canonicalize(), dest_dir.canonicalize()) {
+        (Ok(s), Ok(d)) if s.is_dir() && d.starts_with(&s) => Err("Cannot copy or move a folder into itself".into()),
+        _ => Ok(()),
+    }
+}
+
 pub fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
         fs::create_dir_all(dst)?;
@@ -474,6 +482,20 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_cannot_go_into_itself() {
+        let dir = crate::fsutil::tests::temp_dir("into-itself");
+        fs::create_dir_all(dir.join("a/sub")).unwrap();
+        fs::create_dir_all(dir.join("ab")).unwrap();
+        fs::write(dir.join("a/f"), "x").unwrap();
+        for dest in ["a", "a/sub", "ab/../a/sub"] {
+            assert!(check_not_into_itself(&dir.join("a"), &dir.join(dest)).is_err(), "{dest}");
+        }
+        assert!(check_not_into_itself(&dir.join("a"), &dir.join("ab")).is_ok());
+        assert!(check_not_into_itself(&dir.join("a/f"), &dir.join("a")).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn names_that_differ_in_case_are_different_files() {
         let dir = crate::fsutil::tests::temp_dir("case");
