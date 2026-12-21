@@ -17,6 +17,7 @@ mod markdown;
 mod mem;
 mod meta_sync;
 mod notebook;
+mod pdftext;
 mod protocol;
 mod pyenv;
 mod remote;
@@ -52,6 +53,7 @@ fn askpass_main() {
 
 fn main() {
     askpass_main();
+    pdftext::helper_main();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

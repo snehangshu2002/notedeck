@@ -15,6 +15,7 @@ use crate::library::{is_skipped, kind_of, stamp};
 use crate::keep;
 use crate::mem;
 use crate::meta_sync;
+use crate::pdftext;
 use crate::state::{to_rel, Db};
 
 const MAX_TEXT: usize = 2_000_000; // chars stored per file
@@ -120,8 +121,13 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
         "latex" => (Vec::new(), extract_latex_links(&rel, &raw_text), Vec::new()),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let body = if is_text { truncate(raw_text) } else { extract_text(abs) };
-    let file_meta = extract_file_meta(&rel, abs);
+    let (body, file_meta) = if kind == "pdf" {
+        // One read for both.
+        let (text, page_count) = read_pdf(abs);
+        (truncate(text), FileMeta { path: rel.clone(), ext: "pdf".into(), page_count, sheet_names: None, slide_count: None })
+    } else {
+        (if is_text { truncate(raw_text) } else { extract_text(abs) }, extract_file_meta(&rel, abs))
+    };
     let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
     let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -173,9 +179,7 @@ pub fn locate_terms(path: &Path, terms: &[String]) -> (Option<u32>, Option<u32>)
     match kind_of(path) {
         "markdown" | "text" | "latex" => (None, first(read_string(path).lines(), terms)),
         "pdf" => {
-            let p = path.to_path_buf();
-            let pages = std::panic::catch_unwind(move || pdf_extract::extract_text_by_pages(&p).unwrap_or_default())
-                .unwrap_or_default();
+            let pages = pdftext::read(path).pages;
             (first(pages.iter().map(String::as_str), terms), None)
         }
         _ => (None, None),
@@ -186,7 +190,7 @@ pub fn extract_text(path: &Path) -> String {
     let text = match kind_of(path) {
         "markdown" | "text" | "latex" => read_string(path),
         "html" => strip_html(&read_string(path)),
-        "pdf" => pdf_text(path),
+        "pdf" => read_pdf(path).0,
         "notebook" => crate::notebook::extract_text(path),
         "docx" => zip_xml_text(path, is_docx_text_part),
         "pptx" => zip_xml_text(path, is_pptx_text_part),
@@ -296,15 +300,13 @@ fn collapse_ws(s: &str) -> String {
     out.trim_end().to_string()
 }
 
-fn pdf_text(path: &Path) -> String {
+/// Text and page count of a PDF.
+fn read_pdf(path: &Path) -> (String, Option<i64>) {
     if larger_than(path, MAX_PDF_BYTES) {
-        return String::new();
+        return (String::new(), None);
     }
-    let p = path.to_path_buf();
-    // pdf-extract can panic on unusual files; never let that take down the app.
-    std::panic::catch_unwind(move || pdf_extract::extract_text(&p).unwrap_or_default())
-        .map(|s| collapse_ws(&s))
-        .unwrap_or_default()
+    let pdf = pdftext::read(path);
+    (collapse_ws(&pdf.pages.join("\n")), pdf.page_count)
 }
 
 /// Concatenate the text of XML parts inside an Office (zip) document.
@@ -422,7 +424,7 @@ pub fn extract_file_meta(rel: &str, abs: &Path) -> FileMeta {
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let (page_count, sheet_names, slide_count) = match ext.as_str() {
-        "pdf" => (pdf_page_count(abs), None, None),
+        "pdf" => (read_pdf(abs).1, None, None),
         "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "tsv" => (None, sheet_names_json(abs, &ext), None),
         "pptx" => (None, None, pptx_slide_count(abs)),
         _ => (None, None, None),
@@ -434,20 +436,6 @@ pub fn extract_file_meta(rel: &str, abs: &Path) -> FileMeta {
         sheet_names,
         slide_count,
     }
-}
-
-fn pdf_page_count(path: &Path) -> Option<i64> {
-    if larger_than(path, MAX_PDF_BYTES) {
-        return None;
-    }
-    let p = path.to_path_buf();
-    std::panic::catch_unwind(move || {
-        lopdf::Document::load(&p)
-            .ok()
-            .map(|doc| doc.get_pages().len() as i64)
-    })
-    .ok()
-    .flatten()
 }
 
 fn sheet_names_json(path: &Path, ext: &str) -> Option<String> {

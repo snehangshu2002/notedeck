@@ -19,8 +19,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 walkdir = "2"
 notify-debouncer-mini = "0.4"
 comrak = { version = "0.29", default-features = false }
-pdf-extract = "0.7"
-lopdf = "0.34"
+pdf-extract = "0.12"
+lopdf = "0.42"
 yaml-rust = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
