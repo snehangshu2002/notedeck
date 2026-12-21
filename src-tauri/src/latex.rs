@@ -154,7 +154,7 @@ pub fn parse_magic(src: &str) -> Magic {
         let rest = rest.trim_start_matches('%').trim();
         let Some(rest) = rest.strip_prefix('!') else { continue };
         let rest = rest.trim();
-        let rest = if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("tex") { &rest[3..] } else { continue };
+        let Some(rest) = rest.get(..3).filter(|t| t.eq_ignore_ascii_case("tex")).map(|_| &rest[3..]) else { continue };
         let Some((key, value)) = rest.split_once('=') else { continue };
         let key = key.trim().to_lowercase();
         let value = value.trim().to_string();
@@ -1224,6 +1224,12 @@ mod tests {
 
     /// Editing an included file compiles the main file that includes it, with the unsaved
     /// text of the edited file; a later compile doesn't keep using that unsaved copy.
+    #[test]
+    fn parses_magic_comments_after_accented_ones() {
+        let m = parse_magic("%! éé\n% !ñ = x\n%!TEX root = main.tex\n");
+        assert_eq!(m.root.as_deref(), Some("main.tex"));
+    }
+
     #[test]
     fn included_file_compiles_its_main_file_with_unsaved_text() {
         if find_program("pdflatex").is_none() {
