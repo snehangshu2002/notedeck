@@ -5,6 +5,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# The build runs other people's code (crates, actions): it gets a token that can only read.
+permissions:
+  contents: read
+
 jobs:
   build:
     strategy:
@@ -24,11 +28,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Actions of third parties are pinned to a commit: a tag can be moved to other code.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           # musl: the co-editing relay, a static Linux binary that both installers embed.
           targets: wasm32-unknown-unknown, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             src-tauri
@@ -38,7 +44,7 @@ jobs:
       # it compiles from source only if no prebuilt binary exists for the runner).
       # Trunk builds the Leptos/WASM UI; tauri.conf.json's beforeBuildCommand runs it.
       - name: Install Tauri CLI and Trunk
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: tauri-cli@2.13.1,trunk@0.22.2
 
