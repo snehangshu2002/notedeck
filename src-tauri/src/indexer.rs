@@ -8,7 +8,8 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 
 use walkdir::WalkDir;
-use yaml_rust::{Yaml, YamlLoader};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::db::{self, FileMeta, LinkRow, PropRow};
 use crate::library::{is_skipped, kind_of, stamp};
@@ -587,6 +588,43 @@ fn collect_frontmatter_tags(val: &Yaml, out: &mut Vec<String>) {
     }
 }
 
+/// Whether YAML is safe to load. The loader copies what an alias stands for, so a few lines can
+/// become gigabytes, and it handles nested values recursively, so deep ones overflow the stack.
+fn yaml_is_tame(src: &str) -> bool {
+    const MAX_EXPANDED: usize = 16 * 1024 * 1024;
+    const MAX_DEPTH: usize = 100;
+    const NODE: usize = 32;
+    let mut parser = Parser::new_from_str(src);
+    let mut anchors: HashMap<usize, usize> = HashMap::new();
+    // Anchor and size of each open list or map; the first entry is the whole text.
+    let mut open = vec![(0, 0usize)];
+    loop {
+        let Ok((event, _)) = parser.next_token() else { return false };
+        let (anchor, size) = match event {
+            Event::Scalar(text, _, anchor, _) => (anchor, NODE + text.len()),
+            Event::Alias(id) => (0, anchors.get(&id).copied().unwrap_or(NODE)),
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                open.push((anchor, NODE));
+                if open.len() > MAX_DEPTH {
+                    return false;
+                }
+                continue;
+            }
+            Event::SequenceEnd | Event::MappingEnd => open.pop().unwrap_or_default(),
+            Event::StreamEnd => return true,
+            _ => continue,
+        };
+        if anchor > 0 {
+            anchors.insert(anchor, size);
+        }
+        let Some(parent) = open.last_mut() else { return false };
+        parent.1 = parent.1.saturating_add(size);
+        if parent.1 > MAX_EXPANDED {
+            return false;
+        }
+    }
+}
+
 /// Split leading YAML frontmatter (`--- ... ---`) from a Markdown document.
 /// Returns `(props, frontmatter_tags, body_after_frontmatter)`.
 pub fn parse_frontmatter(text: &str) -> (Vec<PropRow>, Vec<String>, &str) {
@@ -622,6 +660,9 @@ pub fn parse_frontmatter(text: &str) -> (Vec<PropRow>, Vec<String>, &str) {
 
     let yaml_src = &after_open[..yaml_end];
     let body = &after_open[body_start..];
+    if !yaml_is_tame(yaml_src) {
+        return (Vec::new(), Vec::new(), body);
+    }
     let docs = match YamlLoader::load_from_str(yaml_src) {
         Ok(d) => d,
         Err(_) => return (Vec::new(), Vec::new(), body),
@@ -1232,6 +1273,24 @@ mod tests {
             w.finish().unwrap();
         }
         buf
+    }
+
+    #[test]
+    fn frontmatter_aliases_work_but_cannot_explode() {
+        let (props, _, body) = parse_frontmatter("---\na: &x [1, 2]\nb: *x\n---\nB");
+        assert_eq!((props[1].value.as_str(), body), ("[1,2]", "B"));
+
+        let mut bomb = String::from("---\na0: &a0 [x,x,x,x,x,x,x,x,x]\n");
+        for i in 1..12 {
+            bomb += &format!("a{i}: &a{i} [{}]\n", vec![format!("*a{}", i - 1); 9].join(","));
+        }
+        bomb += "---\nB";
+        let (props, tags, body) = parse_frontmatter(&bomb);
+        assert_eq!((props.len(), tags.len(), body), (0, 0, "B"));
+        // Deep nesting must not overflow the stack either.
+        parse_frontmatter(&format!("---\na: {}\n---\nB", "[".repeat(100_000)));
+        parse_frontmatter(&format!("---\na: {}{}\n---\nB", "[".repeat(200_000), "]".repeat(200_000)));
+        parse_frontmatter(&format!("---\n{}x\n---\nB", "- ".repeat(200_000)));
     }
 
     #[test]
