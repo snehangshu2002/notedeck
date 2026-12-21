@@ -584,7 +584,7 @@ fn rename_entry_sync(state: &AppState, root: u32, path: String, new_name: String
         lib.rename(&path, &new_rel)?;
         return remote_renamed(state, root, &path, &new_rel);
     }
-    let src = state.resolve(root, &path)?;
+    let src = state.resolve_entry(root, &path)?;
     let dst = src.parent().ok_or("Cannot rename library root")?.join(&name);
     if dst == src {
         return Ok(RenameResult { path, updated_links: 0 });
@@ -629,7 +629,7 @@ fn move_entry_sync(state: &AppState, root: u32, path: String, dest_dir: String) 
         lib.rename(&path, &dst)?;
         return remote_renamed(state, root, &path, &dst);
     }
-    let src = state.resolve(root, &path)?;
+    let src = state.resolve_entry(root, &path)?;
     let dir = state.resolve(root, &dest_dir)?;
     let name = src.file_name().ok_or("bad path")?.to_string_lossy().into_owned();
     let is_dir = src.is_dir();
@@ -669,7 +669,7 @@ fn trash_entry_sync(state: &AppState, root: u32, path: String) -> R<()> {
             items
         }
         Loc::Local(local) => {
-            let abs = state.resolve(root, &path)?;
+            let abs = state.resolve_entry(root, &path)?;
             let items = keep::before_trash(&lock(&db), &path, |p| keep::local_stamp(&local, p))?;
             trash::delete(&abs).map_err(|err| format!("Could not move to trash: {err}"))?;
             items
@@ -727,7 +727,8 @@ pub async fn import_files(
             let src = PathBuf::from(&f);
             let Some(name) = src.file_name() else { continue };
             let name_str = name.to_string_lossy();
-            let canon_src = fs::canonicalize(&src).ok();
+            // A link is moved as a link, so only its folder is resolved.
+            let canon_src = src.parent().and_then(|p| fs::canonicalize(p).ok()).map(|p| p.join(name));
             let inside_root = canon_src
                 .as_ref()
                 .map(|c| c.starts_with(&canon_root))

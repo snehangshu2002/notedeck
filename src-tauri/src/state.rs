@@ -134,6 +134,12 @@ impl AppState {
         safe_join(&root, rel)
     }
 
+    /// Like `resolve`, but a link as the last part stays that link: for renaming, moving and
+    /// deleting, which must act on the entry the user sees and not on what it points to.
+    pub fn resolve_entry(&self, id: u32, rel: &str) -> Result<PathBuf, String> {
+        entry_path(&self.root_path(id)?, rel)
+    }
+
     pub fn adjacent_sidecars(&self) -> bool {
         self.config.lock().unwrap_or_else(|e| e.into_inner()).adjacent_sidecars
     }
@@ -295,6 +301,17 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// Path of the entry `rel` in `root`, not following it if it is a link. Never `root` itself.
+fn entry_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim_matches('/');
+    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(n)), None) => Ok(safe_join(root, dir)?.join(n)),
+        _ => Err("Invalid path".into()),
+    }
+}
+
 /// Convert an absolute path inside `root` into a '/'-separated relative path.
 pub fn to_rel(root: &Path, abs: &Path) -> Option<String> {
     let owned;
@@ -405,6 +422,14 @@ mod tests {
         assert_eq!(to_rel(&root_link, &ok), Some("ok.md".into()));
         let created = safe_join(&root_link, "sub/new.md").unwrap();
         assert_eq!(to_rel(&root_link, &created), Some("sub/new.md".into()));
+
+        // The entry itself, whatever it points to; never the library or something above it.
+        for link in ["escape-dir", "dangling-escape.txt"] {
+            assert_eq!(entry_path(&root, link).unwrap(), root.canonicalize().unwrap().join(link));
+        }
+        for bad in ["", "/", ".", "..", "sub/..", "escape-dir/secret.txt", "../lib"] {
+            assert!(entry_path(&root, bad).is_err(), "{bad}");
+        }
 
         // Safe intra-root symlink still allowed.
         symlink(root.join("ok.md"), root.join("alias.md")).unwrap();
