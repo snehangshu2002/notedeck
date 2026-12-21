@@ -271,7 +271,10 @@ pub fn has_ipykernel(python: &Path) -> bool {
         return true;
     }
 
+    // Not in the app's own current folder: Python would import an `ipykernel.py` lying there.
+    let folder = python.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("/"));
     let ok = Command::new(python)
+        .current_dir(folder)
         .args(["-c", "import ipykernel"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -301,6 +304,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[test]
+    fn ipykernel_is_not_looked_for_in_the_current_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = temp_dir("cwd").canonicalize().unwrap();
+        let python = bin.join("python");
+        fs::write(&python, "#!/bin/sh\ntest \"$(pwd -P)\" = \"$(dirname \"$0\")\"\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(has_ipykernel(&python));
+        let _ = fs::remove_dir_all(&bin);
+    }
+
     #[test]
     fn has_ipykernel_sees_a_later_install_and_tells_venvs_apart() {
         use std::os::unix::fs::{symlink, PermissionsExt};
