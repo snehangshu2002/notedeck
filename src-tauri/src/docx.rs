@@ -528,7 +528,7 @@ impl Numbering {
         let levels = self.abstracts.get(abs)?;
         let starts: Vec<u32> = (0..9).map(|i| overrides.get(&i).copied().unwrap_or(levels[i].start)).collect();
         let c = self.counters.entry(num_id.to_string()).or_insert([0; 9]);
-        c[ilvl] = if c[ilvl] == 0 { starts[ilvl] } else { c[ilvl] + 1 };
+        c[ilvl] = if c[ilvl] == 0 { starts[ilvl] } else { c[ilvl].saturating_add(1) };
         for d in c.iter_mut().skip(ilvl + 1) {
             *d = 0;
         }
@@ -592,6 +592,9 @@ pub(crate) fn format_num(n: u32, fmt: &str) -> String {
 fn letters(n: u32) -> String {
     if n == 0 {
         return String::new();
+    }
+    if n > 780 {
+        return n.to_string(); // Word goes no further than 30 letters
     }
     // Word repeats the letter: a … z, aa … zz.
     let ch = (b'A' + ((n - 1) % 26) as u8) as char;
@@ -1383,6 +1386,12 @@ mod tests {
 
     fn li(num: u32, lvl: u32, text: &str) -> String {
         format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    }
+
+    #[test]
+    fn list_letters_stay_short() {
+        assert_eq!((letters(1).as_str(), letters(28).as_str(), letters(780).len()), ("A", "BB", 30));
+        assert_eq!(format_num(u32::MAX, "lowerLetter"), u32::MAX.to_string());
     }
 
     #[test]
