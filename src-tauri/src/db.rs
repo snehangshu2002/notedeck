@@ -1255,6 +1255,11 @@ pub fn paths_with_prop(conn: &Connection, key: &str, value: &str) -> rusqlite::R
 
 // ---------------------------------------------------------------- pdf_annotations
 
+/// The colour goes into a style attribute, and the database may have come with a shared library.
+fn annot_color(r: &rusqlite::Row) -> rusqlite::Result<String> {
+    Ok(crate::embeds::sanitize_annot_color(&r.get::<_, String>(6)?))
+}
+
 pub fn get_pdf_annotation_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<PdfAnnotation>> {
     conn.query_row(
         "SELECT id, path, page, rect_json, quote, comment, color, updated
@@ -1268,7 +1273,7 @@ pub fn get_pdf_annotation_by_id(conn: &Connection, id: &str) -> rusqlite::Result
                 rect_json: r.get(3)?,
                 quote: r.get(4)?,
                 comment: r.get(5)?,
-                color: r.get(6)?,
+                color: annot_color(r)?,
                 updated: r.get(7)?,
             })
         },
@@ -1289,7 +1294,7 @@ pub fn get_pdf_annotations(conn: &Connection, path: &str) -> rusqlite::Result<Ve
             rect_json: r.get(3)?,
             quote: r.get(4)?,
             comment: r.get(5)?,
-            color: r.get(6)?,
+            color: annot_color(r)?,
             updated: r.get(7)?,
         })
     })?;
@@ -1504,6 +1509,21 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn annotation_colours_are_only_colours() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let add = |id: &str, color: &str| {
+            let ann = PdfAnnotation { id: id.into(), path: "a.pdf".into(), page: 1, rect_json: "[]".into(), quote: String::new(), comment: String::new(), color: color.into(), updated: 0 };
+            upsert_pdf_annotation(&conn, &ann).unwrap();
+        };
+        add("1", "green");
+        add("2", "red;position:fixed;inset:0");
+        let got: Vec<String> = get_pdf_annotations(&conn, "a.pdf").unwrap().into_iter().map(|a| a.color).collect();
+        assert_eq!(got, ["green", "yellow"]);
+        assert_eq!(get_pdf_annotation_by_id(&conn, "2").unwrap().unwrap().color, "yellow");
     }
 
     #[test]
