@@ -16,6 +16,7 @@ pub struct VenvInfo {
     pub env_dir: PathBuf,
     pub python: PathBuf,
     pub label: String,
+    /// As far as its files show: see `venv_has_ipykernel`.
     pub has_ipykernel: bool,
 }
 
@@ -194,6 +195,22 @@ pub fn venv_python_path_for(env_dir: &Path, is_windows: bool) -> PathBuf {
     }
 }
 
+/// Whether a venv of the library seems to have ipykernel, from its files alone. Its Python may
+/// come with a shared or downloaded folder, so it must not run just because a notebook was
+/// opened; `has_ipykernel` asks it when the user runs a cell.
+fn venv_has_ipykernel(env_dir: &Path) -> bool {
+    let cfg = fs::read_to_string(env_dir.join("pyvenv.cfg")).unwrap_or_default();
+    let system_packages = cfg.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| {
+        k.trim().eq_ignore_ascii_case("include-system-site-packages") && v.trim().eq_ignore_ascii_case("true")
+    });
+    // Where those are is only known to the Python itself.
+    if system_packages || env_dir.join("Lib/site-packages/ipykernel").is_dir() {
+        return true;
+    }
+    let Ok(versions) = fs::read_dir(env_dir.join("lib")) else { return false };
+    versions.flatten().any(|v| v.path().join("site-packages/ipykernel").is_dir())
+}
+
 /// Walk upward from `notebook_dir` up to and including `library_root`, looking for
 /// `.venv`, `venv`, or `env` containing `pyvenv.cfg` and a Python executable.
 pub fn find_venv(notebook_dir: &Path, library_root: &Path) -> Option<VenvInfo> {
@@ -217,7 +234,7 @@ pub fn find_venv(notebook_dir: &Path, library_root: &Path) -> Option<VenvInfo> {
                         .map(|p| p.join(name))
                         .unwrap_or_else(|| PathBuf::from(name));
                     let label = rel_dir.to_string_lossy().replace('\\', "/");
-                    let has_ipykernel = has_ipykernel(&python);
+                    let has_ipykernel = venv_has_ipykernel(&candidate);
                     return Some(VenvInfo {
                         env_dir: candidate,
                         python,
@@ -235,7 +252,7 @@ pub fn find_venv(notebook_dir: &Path, library_root: &Path) -> Option<VenvInfo> {
     None
 }
 
-/// Check whether `python` can `import ipykernel`. Only a yes is cached: ipykernel can be installed
+/// Check whether `python` can `import ipykernel`, by running it. Only a yes is cached: ipykernel can be installed
 /// at any time without changing the executable. The key is the path as given, because the Pythons
 /// of different venvs are links to the same base interpreter.
 pub fn has_ipykernel(python: &Path) -> bool {

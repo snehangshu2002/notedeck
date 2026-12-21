@@ -413,7 +413,8 @@ async fn resolve_choice(
         if venv_py != py_path {
             return Err("Requested virtual environment does not match this notebook's project".into());
         }
-        if !venv.has_ipykernel {
+        // The user chose to run this Python, so now it can be asked.
+        if !notebook::has_ipykernel(&venv.python) {
             return Err("Project virtual environment does not have ipykernel installed".into());
         }
         return Ok(ResolvedSpec {
@@ -788,6 +789,32 @@ mod tests {
         // Unrelated shell message is ignored on IOPub.
         let req: JupyterMessage = KernelInfoRequest {}.into();
         assert!(map_iopub_message("k1", &req).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn listing_kernels_does_not_run_the_librarys_python() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::fsutil::tests::temp_dir("kernel-list");
+        let (nb, venv, ran) = (dir.join("n.ipynb"), dir.join("venv"), dir.join("ran"));
+        std::fs::write(&nb, "{}").unwrap();
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let python = venv.join("bin/python");
+        std::fs::write(&python, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let venvs = |choices: Vec<NbKernelChoice>| choices.into_iter().filter(|c| c.kind == "venv").collect::<Vec<_>>();
+
+        assert!(venvs(kernel_choices(&nb, &dir, &dir.join("cache")).await).is_empty(), "no ipykernel in it");
+        std::fs::create_dir_all(venv.join("lib/python3.12/site-packages/ipykernel")).unwrap();
+        let found = venvs(kernel_choices(&nb, &dir, &dir.join("cache")).await);
+        assert_eq!(found.len(), 1);
+        assert!(!ran.exists(), "opening a notebook must not run anything from the library");
+
+        // Running a cell does.
+        resolve_choice(&found[0].id, &nb, &dir, &dir.join("cache")).await.unwrap();
+        assert!(ran.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
