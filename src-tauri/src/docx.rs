@@ -30,6 +30,11 @@ pub(crate) const MAX_PART_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest image served from a document.
 pub const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+/// Deepest XML read. The tree is walked and freed recursively, so its depth is stack space, and a
+/// stack overflow ends the app. Real documents stay far below it.
+const MAX_XML_DEPTH: usize = 512;
+/// Most elements and texts in one XML part: a tree takes many times the memory of its XML.
+const MAX_XML_NODES: usize = 4_000_000;
 
 
 pub struct Rendered {
@@ -129,7 +134,12 @@ pub(crate) fn parse_xml(xml: &str) -> Result<El, String> {
             })
             .collect()
     };
+    let mut nodes = 0;
     loop {
+        nodes += 1;
+        if nodes > MAX_XML_NODES || stack.len() > MAX_XML_DEPTH {
+            return Err("The document is too complex to show".into());
+        }
         let ev = reader.read_event().map_err(|e| format!("Bad XML: {e}"))?;
         match ev {
             Event::Start(e) => {
@@ -1373,6 +1383,14 @@ mod tests {
 
     fn li(num: u32, lvl: u32, text: &str) -> String {
         format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    }
+
+    #[test]
+    fn deeply_nested_xml_is_refused() {
+        let nested = |n: usize| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+        assert!(parse_xml(&nested(400)).is_ok());
+        assert!(parse_xml(&nested(200_000)).is_err());
+        assert!(parse_xml(&"<a>".repeat(200_000)).is_err());
     }
 
     #[test]
