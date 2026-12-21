@@ -488,16 +488,14 @@ pub fn edit_markdown_frontmatter(text: &str, key: &str, value: &str) -> String {
 
         if !replaced && line_key_matches(line, key) {
             replaced = true;
-            // Skip any indented continuation / YAML list lines belonging to this key.
+            // Skip any indented continuation / YAML list lines belonging to this key, with the
+            // empty lines between them. Left behind, they would make the YAML invalid.
             let mut j = i + 1;
-            while j < raw_lines.len() {
-                let next_line = raw_lines[j].trim_end_matches(['\r', '\n']);
-                if next_line.starts_with(' ')
-                    || next_line.starts_with('\t')
-                    || (next_line.starts_with('-') && !next_line.contains(':'))
-                {
-                    j += 1;
-                } else {
+            for (k, next) in raw_lines.iter().enumerate().skip(i + 1) {
+                let next = next.trim_end_matches(['\r', '\n']);
+                if next.starts_with([' ', '\t']) || next == "-" || next.starts_with("- ") || next.starts_with("-\t") {
+                    j = k + 1;
+                } else if !next.is_empty() {
                     break;
                 }
             }
@@ -604,6 +602,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notedeck-views-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn replacing_a_property_takes_all_of_its_old_value() {
+        let src = "---\nlinks:\n- https://a.b\n- c: d\ntext: |\n  one\n\n  two\n\nz: 1\n---\nB\n";
+        let one = edit_markdown_frontmatter(src, "links", "new");
+        assert_eq!(one, "---\nlinks: new\ntext: |\n  one\n\n  two\n\nz: 1\n---\nB\n");
+        let two = edit_markdown_frontmatter(&one, "text", "x");
+        assert_eq!(two, "---\nlinks: new\ntext: x\n\nz: 1\n---\nB\n");
+        assert_eq!(edit_markdown_frontmatter(&two, "links", ""), "---\ntext: x\n\nz: 1\n---\nB\n");
+        assert_eq!(indexer::parse_frontmatter(&two).0.len(), 3);
     }
 
     #[test]
