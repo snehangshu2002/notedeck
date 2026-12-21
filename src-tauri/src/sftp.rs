@@ -58,6 +58,8 @@ const CHUNK: u32 = 32 * 1024;
 const PIPELINE: usize = 16;
 /// Largest file read or written in one call.
 pub const MAX_FILE: u64 = 512 * 1024 * 1024;
+/// Most entries of one folder.
+const MAX_DIR_ENTRIES: usize = 500_000;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -337,6 +339,17 @@ impl Drop for Sftp {
     }
 }
 
+/// Shorten collected error output to its last part.
+fn keep_end(s: &mut String) {
+    if s.len() > 8192 {
+        let mut cut = s.len() - 4096;
+        while !s.is_char_boundary(cut) {
+            cut += 1;
+        }
+        s.drain(..cut);
+    }
+}
+
 fn read_packet(r: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
@@ -371,10 +384,7 @@ impl Sftp {
                     }
                     let mut s = stderr.lock().unwrap_or_else(|e| e.into_inner());
                     s.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if s.len() > 8192 {
-                        let cut = s.len() - 4096;
-                        s.drain(..cut);
-                    }
+                    keep_end(&mut s);
                 }
             });
         }
@@ -584,6 +594,9 @@ impl Sftp {
                             out.push(DirEntry { name, attrs });
                         }
                     }
+                    if n == 0 || out.len() > MAX_DIR_ENTRIES {
+                        break Err(SftpError::Status(4, "The server's folder listing does not end".into()));
+                    }
                 }
                 FXP_STATUS => {
                     let mut r = Rd::new(&b);
@@ -634,6 +647,9 @@ impl Sftp {
                 match rt {
                     FXP_DATA => {
                         let data = Rd::new(&b).bytes()?;
+                        if data.is_empty() {
+                            return Err(SftpError::Connection("Malformed SFTP reply".into()));
+                        }
                         if o != out.len() as u64 {
                             gap = true;
                             continue;
@@ -832,6 +848,15 @@ pub fn explain_ssh_error(stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_output_is_cut_between_characters() {
+        for lead in 0..3 {
+            let mut s = format!("{}{}", "x".repeat(lead), "€".repeat(3000));
+            keep_end(&mut s);
+            assert!(s.len() <= 4096 && s.ends_with('€'));
+        }
+    }
 
     #[test]
     fn attrs_roundtrip_and_kinds() {
