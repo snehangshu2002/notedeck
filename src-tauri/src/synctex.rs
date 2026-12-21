@@ -39,10 +39,14 @@ pub struct Sync {
     recs: Vec<Rec>,
 }
 
+/// Largest SyncTeX file read, unpacked. The document has a hand in what is in it.
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 pub fn load(path: &Path) -> Result<Sync, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut text = String::new();
     flate2::read::GzDecoder::new(file)
+        .take(MAX_BYTES)
         .read_to_string(&mut text)
         .map_err(|e| format!("Bad SyncTeX file: {e}"))?;
     Ok(parse(&text))
