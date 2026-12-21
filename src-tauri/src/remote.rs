@@ -155,16 +155,25 @@ pub fn control_dir(cache_dir: &Path) -> Option<PathBuf> {
         if dir.as_os_str().len() + 42 > 100 {
             continue;
         }
-        if std::fs::create_dir_all(&dir).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-            }
+        if std::fs::create_dir_all(&dir).is_ok() && make_private(&dir) {
             return Some(dir);
         }
     }
     None
+}
+
+/// Close `dir` to other users. False if it is somebody else's folder, or a link.
+#[cfg(unix)]
+fn make_private(dir: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getuid has no preconditions.
+    let mine = |m: std::fs::Metadata| m.is_dir() && m.uid() == unsafe { libc::getuid() };
+    dir.symlink_metadata().is_ok_and(mine) && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn make_private(_dir: &Path) -> bool {
+    true
 }
 
 #[cfg(unix)]
@@ -731,6 +740,23 @@ pub fn name_matches(tree: &[Node], terms: &[String], limit: usize) -> Vec<crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn connection_sockets_go_only_into_an_own_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::fsutil::tests::temp_dir("control");
+        let (own, link) = (dir.join("own"), dir.join("link"));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(make_private(&own));
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        assert!(!make_private(&link));
+        // SAFETY: getuid has no preconditions.
+        assert!(unsafe { libc::getuid() } == 0 || !make_private(Path::new("/usr")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn copies_of_server_files_stay_in_their_folder() {
