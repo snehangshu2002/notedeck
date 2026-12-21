@@ -110,29 +110,10 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     }
     // Extract outside the lock: it can be slow for big PDFs.
     let kind = kind_of(abs);
-    let is_text = matches!(kind, "markdown" | "text" | "latex");
-    let raw_text = if is_text { read_string(abs) } else { String::new() };
-    let (props, links, inline_tags) = match kind {
-        "markdown" => {
-            let (props, fm_tags, md_body) = parse_frontmatter(&raw_text);
-            let (links, mut tags) = extract_markdown_links_and_tags(&rel, md_body);
-            for t in fm_tags {
-                if !tags.contains(&t) {
-                    tags.push(t);
-                }
-            }
-            (props, links, tags)
-        }
-        "latex" => (Vec::new(), extract_latex_links(&rel, &raw_text), Vec::new()),
-        _ => (Vec::new(), Vec::new(), Vec::new()),
-    };
-    let (body, file_meta) = if kind == "pdf" {
-        // One read for both.
-        let (text, page_count) = read_pdf(abs);
-        (truncate(text), FileMeta { path: rel.clone(), ext: "pdf".into(), page_count, sheet_names: None, slide_count: None })
-    } else {
-        (if is_text { truncate(raw_text) } else { extract_text(abs) }, extract_file_meta(&rel, abs))
-    };
+    // The parsers of other people's formats can panic. That file is then indexed by name only;
+    // the thread, which may be the one watching the library, must go on.
+    let content = std::panic::catch_unwind(|| read_content(&rel, abs, kind)).unwrap_or_else(|_| Content::named(&rel, abs));
+    let Content { props, links, inline_tags, body, file_meta } = content;
     let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
     let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -148,6 +129,53 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     if resolve_after {
         resolve_all_links(&mut conn);
     }
+}
+
+/// What the index stores about a file besides its name and stamp.
+struct Content {
+    props: Vec<PropRow>,
+    links: Vec<LinkRow>,
+    inline_tags: Vec<String>,
+    body: String,
+    file_meta: FileMeta,
+}
+
+impl Content {
+    /// For a file whose contents can't be read.
+    fn named(rel: &str, abs: &Path) -> Self {
+        let ext = abs.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let file_meta = FileMeta { path: rel.to_string(), ext, page_count: None, sheet_names: None, slide_count: None };
+        Content { props: Vec::new(), links: Vec::new(), inline_tags: Vec::new(), body: String::new(), file_meta }
+    }
+}
+
+fn read_content(rel: &str, abs: &Path, kind: &str) -> Content {
+    let is_text = matches!(kind, "markdown" | "text" | "latex");
+    #[cfg(test)]
+    assert!(!rel.ends_with("panics-in-tests.txt"));
+    let raw_text = if is_text { read_string(abs) } else { String::new() };
+    let (props, links, inline_tags) = match kind {
+        "markdown" => {
+            let (props, fm_tags, md_body) = parse_frontmatter(&raw_text);
+            let (links, mut tags) = extract_markdown_links_and_tags(rel, md_body);
+            for t in fm_tags {
+                if !tags.contains(&t) {
+                    tags.push(t);
+                }
+            }
+            (props, links, tags)
+        }
+        "latex" => (Vec::new(), extract_latex_links(rel, &raw_text), Vec::new()),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let (body, file_meta) = if kind == "pdf" {
+        // One read for both.
+        let (text, page_count) = read_pdf(abs);
+        (truncate(text), FileMeta { path: rel.to_string(), ext: "pdf".into(), page_count, sheet_names: None, slide_count: None })
+    } else {
+        (if is_text { truncate(raw_text) } else { extract_text(abs) }, extract_file_meta(rel, abs))
+    };
+    Content { props, links, inline_tags, body, file_meta }
 }
 
 fn is_docx_text_part(name: &str) -> bool {
@@ -1277,6 +1305,23 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parser_that_panics_does_not_stop_the_indexing() {
+        let root = crate::fsutil::tests::temp_dir("panic");
+        for f in ["a.txt", "panics-in-tests.txt", "z.txt"] {
+            fs::write(root.join(f), "words").unwrap();
+        }
+        let db: Db = std::sync::Arc::new(std::sync::Mutex::new(db::open(&root).unwrap()));
+        for f in ["a.txt", "panics-in-tests.txt", "z.txt"] {
+            index_file(&root, &db, &root.join(f)); // as the watcher does
+        }
+        let conn = db.lock().unwrap();
+        assert_eq!(db::all_indexed_paths(&conn).unwrap().len(), 3, "it is there by name");
+        assert_eq!(db::search(&conn, 1, "words", 9).unwrap().len(), 2);
+        drop(conn);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_full_scan_carries_notes_over_an_outside_rename() {
