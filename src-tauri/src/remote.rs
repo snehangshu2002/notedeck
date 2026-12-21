@@ -486,10 +486,7 @@ impl RemoteLib {
         if attrs.is_dir() {
             return Err("That is a folder".into());
         }
-        let mut local = self.files_dir();
-        for p in &parts {
-            local.push(p);
-        }
+        let local = local_copy(&self.files, &parts)?;
         let want = (attrs.mtime.unwrap_or(0) as i64, attrs.size.unwrap_or(0) as i64);
         if crate::library::stamp(&local) == Some(want) {
             return Ok(local);
@@ -525,22 +522,29 @@ impl RemoteLib {
             }
             self.stage(&n.path)?;
         }
-        let mut local = self.files_dir();
-        for p in rel_parts(dir)? {
-            local.push(p);
-        }
+        let local = self.staged_path(dir)?;
         std::fs::create_dir_all(&local).map_err(|e| e.to_string())?;
         Ok(local)
     }
 
     /// Local path of a fetched copy (it may not exist yet).
     pub fn staged_path(&self, rel: &str) -> Result<PathBuf, String> {
-        let mut local = self.files_dir();
-        for p in rel_parts(rel)? {
-            local.push(p);
-        }
-        Ok(local)
+        local_copy(&self.files, &rel_parts(rel)?)
     }
+}
+
+/// Where the copy of a server file goes. Its name comes from the server and may mean something
+/// else here: on Windows, adding `C:x` to a path replaces the path.
+fn local_copy(files: &Path, parts: &[&str]) -> Result<PathBuf, String> {
+    let mut local = files.to_path_buf();
+    for p in parts {
+        let mut c = Path::new(p).components();
+        match (c.next(), c.next()) {
+            (Some(std::path::Component::Normal(n)), None) => local.push(n),
+            _ => return Err(format!("“{p}” can't be stored on this computer")),
+        }
+    }
+    Ok(local)
 }
 
 fn scan_dir(c: &Sftp, base: &str, rel: &str, depth: usize, count: &mut usize) -> Result<Vec<Node>, SftpError> {
@@ -727,6 +731,18 @@ pub fn name_matches(tree: &[Node], terms: &[String], limit: usize) -> Vec<crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_of_server_files_stay_in_their_folder() {
+        let files = Path::new("/cache/files");
+        assert_eq!(local_copy(files, &["a", "b c.md"]).unwrap(), files.join("a").join("b c.md"));
+        for bad in ["..", "/etc", "a/b"] {
+            assert!(local_copy(files, &["a", bad]).is_err(), "{bad}");
+        }
+        for drive in ["C:x", "C:", "\\\\server"] {
+            assert_eq!(local_copy(files, &[drive]).is_err(), cfg!(windows), "{drive}");
+        }
+    }
 
     #[test]
     fn metadata_lives_in_the_data_folder_by_address_and_moves_there_once() {
