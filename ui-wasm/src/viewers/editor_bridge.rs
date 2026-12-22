@@ -52,6 +52,10 @@ extern "C" {
     fn set_cursor_line(this: &EditorCore, line: f64);
     #[wasm_bindgen(method)]
     fn format(this: &EditorCore, name: &str);
+    #[wasm_bindgen(method, js_name = beginInsert)]
+    fn begin_insert(this: &EditorCore, x: f64, y: f64) -> u32;
+    #[wasm_bindgen(method, js_name = finishInsert)]
+    fn finish_insert(this: &EditorCore, id: u32, links: js_sys::Array) -> bool;
     #[wasm_bindgen(method, js_name = setBaseUrl)]
     fn set_base_url(this: &EditorCore, url: &str);
     #[wasm_bindgen(method, js_name = openSearch)]
@@ -339,6 +343,20 @@ impl EditorHandle {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.format(name);
         }
+    }
+
+    /// Remember where pictures dropped at (x, y) go, following later edits; 0 when the text
+    /// cannot be changed.
+    pub fn begin_insert(&self, x: f64, y: f64) -> u32 {
+        self.0.core.borrow().as_ref().map(|c| c.begin_insert(x, y)).unwrap_or(0)
+    }
+
+    /// Insert picture links (none: give up) at the place of `begin_insert`, as one undo step.
+    /// False when nothing could be inserted.
+    pub fn finish_insert(&self, id: u32, links: &[String]) -> bool {
+        let list: js_sys::Array = links.iter().map(|l| JsValue::from_str(l)).collect();
+        let core = self.0.core.borrow();
+        core.as_ref().is_some_and(|c| c.finish_insert(id, list))
     }
 
     pub fn set_base_url(&self, url: &str) {

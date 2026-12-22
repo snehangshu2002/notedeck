@@ -2,13 +2,13 @@
 //! tasks and keep pasted pictures. Shared by the rendered view and the editor.
 
 use leptos::prelude::*;
-use notedeck_types::EmbedContent;
+use notedeck_types::{EmbedContent, ImageImport};
 use wasm_bindgen_futures::spawn_local;
 
 use super::text_util::{read_text, render_md};
 use crate::dialogs::{confirm_box, toast};
 use crate::state::Store;
-use crate::tauri::{invoke, invoke_unit, resolve_embed, resolve_link, write_bytes};
+use crate::tauri::{add_image, invoke, invoke_unit, resolve_embed, resolve_link};
 use crate::util::{base_name, esc, ext_of, file_url, parent_path, sleep, toast_err};
 
 /// `page=3` in `#page=3`.
@@ -244,7 +244,7 @@ pub fn flip_task(text: &str, line: usize, checked: bool) -> Option<String> {
     Some(format!("{}{}{}", &text[..at], if checked { 'x' } else { ' ' }, &text[at + was.len_utf8()..]))
 }
 
-/// Save a pasted picture in `assets/` next to the note; returns its path relative to the note.
+/// Store a pasted picture for `note`; returns the link destination, or '' when it failed.
 pub async fn save_pasted_image(root: u32, note: &str, ext: &str, bytes: &js_sys::Uint8Array) -> String {
     let d = js_sys::Date::new_0();
     let stem: String = base_name(note)
@@ -253,6 +253,7 @@ pub async fn save_pasted_image(root: u32, note: &str, ext: &str, bytes: &js_sys:
         .chars()
         .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
         .collect();
+    // The app adds " (2)" and so on when the name is taken.
     let name = format!(
         "{}-{:04}{:02}{:02}-{:02}{:02}{:02}.{ext}",
         stem.trim_matches('-'),
@@ -263,18 +264,28 @@ pub async fn save_pasted_image(root: u32, note: &str, ext: &str, bytes: &js_sys:
         d.get_minutes(),
         d.get_seconds()
     );
-    let parent = parent_path(note);
-    let dir = if parent.is_empty() { "assets".to_string() } else { format!("{parent}/assets") };
-    // Fails when the folder is already there, which is fine.
-    let _ = invoke::<_, String>("create_folder", &serde_json::json!({ "root": root, "parent": parent, "name": "assets" })).await;
-    match write_bytes(root, &format!("{dir}/{name}"), bytes).await {
-        Ok(()) => {
-            toast(format!("Picture saved in {dir}"), "info");
-            format!("assets/{name}")
-        }
+    match add_image(root, note, &name, bytes).await {
+        Ok(link) => link,
         Err(e) => {
             toast_err(format!("Cannot save the picture: {e}"));
             String::new()
+        }
+    }
+}
+
+/// Picture files dropped from the file manager: store them for `note`, report what failed and
+/// return the link destinations.
+pub async fn add_dropped_images(root: u32, note: &str, paths: Vec<String>) -> Vec<String> {
+    match invoke::<_, ImageImport>("add_image_files", &serde_json::json!({ "root": root, "note": note, "paths": paths })).await {
+        Ok(done) => {
+            for e in done.errors {
+                toast_err(e);
+            }
+            done.links
+        }
+        Err(e) => {
+            toast_err(format!("Cannot add the pictures: {e}"));
+            Vec::new()
         }
     }
 }

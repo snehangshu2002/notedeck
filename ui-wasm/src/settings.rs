@@ -265,6 +265,17 @@ fn EditorPage() -> impl IntoView {
                 },
             )}
         </SetRow>
+        <SetRow label="Pictures you paste or drop" hint="Where they are saved, next to the note they are added to.">
+            {choice_seg(
+                "Pictures you paste or drop",
+                &[("assets", "In an assets folder"), ("beside", "Beside the note")],
+                move || if store.config.with(|c| c.images_beside_note) { "beside".into() } else { "assets".into() },
+                move |v| {
+                    store.config.update(|c| c.images_beside_note = v == "beside");
+                    save(json!({"imagesBesideNote": v == "beside"}));
+                },
+            )}
+        </SetRow>
         <SetRow label="Save automatically" hint="Changes are saved 1.5 seconds after you stop typing. Otherwise press Ctrl+S.">
             {toggle("Save automatically", move || store.config.with(|c| c.autosave), move |on| {
                 store.config.update(|c| c.autosave = on);

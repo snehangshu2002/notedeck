@@ -25,6 +25,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  isolateHistory,
 } from '@codemirror/commands';
 import {
   HighlightStyle,
@@ -346,8 +347,16 @@ export function create(container, options = {}) {
   let cursorTimer = null;
   let revealTimer = null;
 
+  let destroyed = false;
+
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged) {
+      // Typing at the place itself goes after the pictures, and doesn't widen a selection.
+      for (const at of pending.values()) {
+        const empty = at.from === at.to;
+        at.from = update.changes.mapPos(at.from, empty ? -1 : 1);
+        at.to = empty ? at.from : Math.max(at.from, update.changes.mapPos(at.to, -1));
+      }
       const isExternal = update.transactions.some((tr) =>
         tr.annotation(externalChangeAnnotation)
       );
@@ -376,12 +385,55 @@ export function create(container, options = {}) {
     }
   });
 
-  async function pasteImage(view, file) {
-    const ext = file.type === 'image/jpeg' ? 'jpg' : file.type.slice(6);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    // The app saves the file and answers with its path relative to the note ('' when it failed).
-    const rel = await callbacks.onPasteImage(ext, bytes);
-    if (rel) view.dispatch(view.state.replaceSelection(`![](${encodeURI(rel)})`));
+  // Places where pictures are still being saved for, kept up to date while the text changes.
+  const pending = new Map();
+  let nextInsert = 1;
+
+  function beginInsert(from, to = from) {
+    if (view.state.readOnly) return 0;
+    const id = nextInsert++;
+    pending.set(id, { from, to, text: view.state.sliceDoc(from, to) });
+    return id;
+  }
+
+  /** Put links to `dests` (none: give up) at a place from `beginInsert`; false if it can't. */
+  function finishInsert(id, dests) {
+    const at = pending.get(id);
+    pending.delete(id);
+    if (!at || destroyed || view.state.readOnly) return false;
+    if (!dests.length) return true;
+    const insert = dests.map((d) => `![](${d})`).join('\n\n');
+    // Selected text is replaced only if it is still what was selected.
+    const from = view.state.sliceDoc(at.from, at.to) === at.text ? at.from : at.to;
+    const sel = view.state.selection.main;
+    const follow = sel.from === at.from && sel.to === at.to;
+    view.dispatch({
+      changes: { from, to: at.to, insert },
+      selection: follow ? { anchor: from + insert.length } : undefined,
+      scrollIntoView: follow,
+      userEvent: 'input.paste',
+      annotations: isolateHistory.of('full'),
+    });
+    return true;
+  }
+
+  async function pasteImages(view, files) {
+    const sel = view.state.selection.main;
+    const id = beginInsert(sel.from, sel.to);
+    if (!id) return;
+    const dests = [];
+    for (const file of files) {
+      const ext = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }[file.type] || file.type.slice(6);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        // The app saves the file and answers with the link to it ('' when it failed).
+        const dest = await callbacks.onPasteImage(ext, bytes);
+        if (dest) dests.push(dest);
+      } catch (e) {
+        console.warn('cannot paste the picture', e);
+      }
+    }
+    finishInsert(id, dests);
   }
 
   let quietScroll = 0; // don't report scrolling the app asked for
@@ -404,11 +456,11 @@ export function create(container, options = {}) {
     },
     paste(e, view) {
       if (!isMarkdown() || view.state.readOnly || !e.clipboardData) return false;
-      const file = [...e.clipboardData.files].find((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+      const files = [...e.clipboardData.files].filter((f) => /^image\/(png|jpeg|gif|webp|bmp|svg\+xml)$/.test(f.type));
       const text = e.clipboardData.getData('text/plain');
-      if (file && !text && typeof callbacks.onPasteImage === 'function') {
+      if (files.length && !text && typeof callbacks.onPasteImage === 'function') {
         e.preventDefault();
-        pasteImage(view, file);
+        pasteImages(view, files);
         return true;
       }
       // An address pasted over selected text makes that text a link.
@@ -596,7 +648,17 @@ export function create(container, options = {}) {
       view.focus();
     },
 
+    /** For dropped pictures: the place at (x, y), or the cursor when the point is outside. */
+    beginInsert(x, y) {
+      const box = view.dom.getBoundingClientRect();
+      const inside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      return beginInsert(inside ? view.posAtCoords({ x, y }, false) : view.state.selection.main.head);
+    },
+
+    finishInsert,
+
     destroy() {
+      destroyed = true;
       if (statsTimer) clearTimeout(statsTimer);
       if (revealTimer) clearTimeout(revealTimer);
       if (cursorTimer) clearTimeout(cursorTimer);

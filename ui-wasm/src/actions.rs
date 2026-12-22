@@ -658,6 +658,7 @@ impl Store {
         match res.filter(|r| r.path != path) {
             Some(res) => {
                 let np = res.path;
+                self.warn_links_kept(root, &np);
                 self.remap_expanded(root, path, &np);
                 let moved = self.remap_paths(root, path, root, &np);
                 self.load_tree(root).await;
@@ -699,6 +700,18 @@ impl Store {
         }
     }
 
+    /// SSH libraries don't have links updated after a rename or move: say so where it matters.
+    fn warn_links_kept(self, root: u32, path: &str) {
+        let name = base_name(path);
+        let linkable = !name.contains('.')
+            || [".md", ".markdown", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"]
+                .iter()
+                .any(|e| name.to_ascii_lowercase().ends_with(e));
+        if linkable && self.is_remote_root(root) {
+            toast("In SSH libraries, links in notes are not updated", "info");
+        }
+    }
+
     pub async fn move_entry(self, root: u32, path: &str, dest_dir: &str) {
         self.move_entry_undoable(root, path, dest_dir, true).await;
     }
@@ -712,6 +725,7 @@ impl Store {
         match invoke::<_, notedeck_types::RenameResult>("move_entry", &json!({"root": root, "path": path, "destDir": dest_dir})).await {
             Ok(res) => {
                 let np = res.path;
+                self.warn_links_kept(root, &np);
                 self.remap_expanded(root, path, &np);
                 self.remap_paths(root, path, root, &np);
                 self.expanded.update(|e| {

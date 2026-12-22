@@ -1024,6 +1024,7 @@ html[data-theme="dark"] .kind-markdown .note-frame { background: var(--bg); }
   color: var(--fg);
   user-select: text;
 }
+.notes-preview img { max-width: 100%; height: auto; }
 .notes-preview :first-child { margin-top: 0; }
 .notes-preview :last-child { margin-bottom: 0; }
 .notes-preview h1, .notes-preview h2, .notes-preview h3 { margin: 1em 0 0.4em; line-height: 1.25; }

@@ -118,6 +118,14 @@ export class EditorCore {
     this.handle?.format(name);
   }
 
+  beginInsert(x, y) {
+    return this.handle ? this.handle.beginInsert(x, y) : 0;
+  }
+
+  finishInsert(id, links) {
+    return this.handle ? this.handle.finishInsert(id, links) : false;
+  }
+
   setBaseUrl(url) {
     this.handle?.setBaseUrl(url);
   }
