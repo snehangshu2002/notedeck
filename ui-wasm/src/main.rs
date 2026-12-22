@@ -24,6 +24,7 @@ mod sidebar;
 mod ssh_panel;
 mod state;
 mod tabs;
+mod tasks;
 mod tauri;
 mod theme;
 mod toolbar;

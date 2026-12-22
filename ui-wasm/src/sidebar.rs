@@ -18,7 +18,7 @@ use crate::state::{key, Current, MainView, Store, Target};
 use crate::tauri::listen_here;
 use crate::util::{
     add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
-    kind_icon_static, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast_err,
+    icon, kind_icon_static, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast_err,
 };
 use crate::dialogs::{context_menu, CtxItem};
 use crate::folder_views::FolderMode;
@@ -145,6 +145,26 @@ pub fn ActivityRail() -> impl IntoView {
                 </button>
                 <button
                     class="rail-btn"
+                    class:active=move || matches!(store.main.get(), MainView::Tasks)
+                    id="rail-tasks"
+                    hidden=hidden("tasks")
+                    title="Tasks"
+                    aria-label="Tasks"
+                    on:click=move |_| spawn(async move { store.open_tasks().await })
+                    inner_html=icon("check", "")
+                ></button>
+                <button
+                    class="rail-btn"
+                    class:active=move || matches!(store.main.get(), MainView::Calendar)
+                    id="rail-calendar"
+                    hidden=hidden("calendar")
+                    title="Calendar"
+                    aria-label="Calendar"
+                    on:click=move |_| spawn(async move { store.open_calendar().await })
+                    inner_html=icon("clock", "")
+                ></button>
+                <button
+                    class="rail-btn"
                     id="rail-icons"
                     title="Show or hide sidebar icons"
                     aria-label="Show or hide sidebar icons"
@@ -193,6 +213,8 @@ const RAIL_ITEMS: &[(&str, &str)] = &[
     ("new-note", "New note"),
     ("folder-db", "Folder as a table"),
     ("graph", "Link graph"),
+    ("tasks", "Tasks"),
+    ("calendar", "Calendar"),
 ];
 
 /// Menu of the rail-icons button: tick an icon to show it, untick to hide it.

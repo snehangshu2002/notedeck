@@ -122,6 +122,14 @@ pub fn Toolbar() -> impl IntoView {
                         <NavGroup/>
                         <nav class="breadcrumb"><span class="crumb current">"Graph"</span></nav>
                     }.into_any(),
+                    (MainView::Tasks, _) => view! {
+                        <NavGroup/>
+                        <nav class="breadcrumb"><span class="crumb current">"Tasks"</span></nav>
+                    }.into_any(),
+                    (MainView::Calendar, _) => view! {
+                        <NavGroup/>
+                        <nav class="breadcrumb"><span class="crumb current">"Calendar"</span></nav>
+                    }.into_any(),
                     _ => view! {
                         <NavGroup/>
                         <nav class="breadcrumb"><span class="crumb current">"NoteDeck"</span></nav>

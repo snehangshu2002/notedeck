@@ -42,6 +42,8 @@ pub enum MainView {
     Folder,
     Tag(String),
     Graph,
+    Tasks,
+    Calendar,
     File(u64),
     Missing(String),
 }
@@ -137,6 +139,8 @@ pub struct Store {
     // folder view
     pub folder_sort: RwSignal<(SortCol, bool)>,
     pub folder_filter: RwSignal<String>,
+    /// Bumped whenever a library's index changed.
+    pub index_rev: RwSignal<u64>,
 
     // status bar
     pub words: RwSignal<Option<WordStats>>,
@@ -262,6 +266,7 @@ impl Store {
             navigating: StoredValue::new(false),
             folder_sort: RwSignal::new(crate::folder::sort_from_storage()),
             folder_filter: RwSignal::new(String::new()),
+            index_rev: RwSignal::new(0),
             words: RwSignal::new(None),
             find_open: RwSignal::new(false),
             find_query: RwSignal::new(String::new()),

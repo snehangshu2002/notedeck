@@ -10,6 +10,7 @@ use crate::dialogs::Overlays;
 use crate::findbar::{FindBar, OutlinePopover};
 use crate::folder::{FolderView, Home, Missing, TagView};
 use crate::graph::GraphView;
+use crate::tasks::{CalendarView, TasksView};
 use crate::notes::NotesDrawer;
 use crate::search::SearchOverlay;
 use crate::sidebar::{ActivityRail, DropOverlay, Sidebar};
@@ -31,6 +32,16 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
     Effect::new(move |_| body_class("zen", store.zen.get()));
+    // The backend leaves a file alone (ticking a task) while a window holds unsaved text for it.
+    Effect::new(move |_| {
+        let file = store.current.with(|c| match c {
+            Some(Current::Entry { root, path, is_dir: false, .. }) if store.dirty.get() => Some((*root, path.clone())),
+            _ => None,
+        });
+        spawn_local(async move {
+            let _ = crate::tauri::invoke_unit("set_unsaved", &serde_json::json!({ "file": file })).await;
+        });
+    });
     spawn_local(store.init());
 
     let words = move || {
@@ -211,6 +222,8 @@ fn Main() -> impl IntoView {
             MainView::Folder => view! { <FolderView/> }.into_any(),
             MainView::Tag(t) => view! { <TagView tag=t/> }.into_any(),
             MainView::Graph => view! { <GraphView/> }.into_any(),
+            MainView::Tasks => view! { <TasksView/> }.into_any(),
+            MainView::Calendar => view! { <CalendarView/> }.into_any(),
             MainView::Missing(_) => view! { <Missing/> }.into_any(),
             MainView::File(epoch) => match store.current.get_untracked() {
                 Some(Current::Entry { root, path, kind, .. }) => {
