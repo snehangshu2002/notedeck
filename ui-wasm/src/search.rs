@@ -79,6 +79,12 @@ fn toggle_chip(q: &str, tokens: &str) -> String {
     if out.is_empty() || (!on && tokens == "tag:") { out } else { format!("{out} ") }
 }
 
+/// Whether `q` says more than which words to find: filters, quotes, `OR`, `NOT`, `-word`.
+fn has_syntax(q: &str) -> bool {
+    q.contains([':', '"', '('])
+        || q.split_whitespace().any(|w| matches!(w, "OR" | "NOT" | "AND") || (w.len() > 1 && w.starts_with('-')))
+}
+
 /// The start of the tag being typed at the end of the query (`tag:wo`).
 fn tag_being_typed(q: &str) -> Option<String> {
     let last = q.rsplit(char::is_whitespace).next()?.to_lowercase();
@@ -345,6 +351,7 @@ impl Store {
             }
         }
         let hits: Vec<SearchResult> = hits.into_iter().filter(|h| !self.is_hidden_build_file(h.root, &h.path)).collect();
+        let (more, hits): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.source == "more");
         let (names, inside): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.source == "name");
         let to_row = |h: SearchResult| SearchRow {
             section: match (h.match_kind.as_str(), h.source.as_str()) {
@@ -369,7 +376,7 @@ impl Store {
         };
         out.extend(names.into_iter().map(to_row));
         let found = out.len();
-        let filtered = q.split_whitespace().any(|w| w.contains(':'));
+        let filtered = has_syntax(q);
         if !filtered && found < FUZZY_ROWS {
             let fuzzy = self.fuzzy_names(q, &out);
             out.extend(fuzzy);
@@ -379,6 +386,7 @@ impl Store {
         inside.sort_by_key(|r| match r.section { "In files" => 0, "Companion notes" => 1, _ => 2 });
         let commands = if filtered { Vec::new() } else { cmd_rows(q) };
         out.extend(inside);
+        out.extend(more.into_iter().map(|h| SearchRow { name: h.name, ..row("More", "more") }));
         out.extend(commands);
         out
     }
@@ -410,6 +418,9 @@ impl Store {
     pub fn pick_search(self, i: usize, to_edit: bool) {
         let Some(r) = self.search_results.with_untracked(|v| v.get(i).cloned()) else { return };
         let query = self.search_query.get_untracked();
+        if r.source == "more" {
+            return;
+        }
         if r.source == "tag" {
             let q = query.trim_end();
             let keep = q.rfind(char::is_whitespace).map_or("", |i| &q[..i + 1]);
@@ -541,6 +552,10 @@ pub fn SearchOverlay() -> impl IntoView {
             if r.section != last {
                 out.push(view! { <div class="sr-section">{r.section}</div> }.into_any());
                 last = r.section;
+            }
+            if r.source == "more" {
+                out.push(view! { <div class="sr-empty small">{r.name.clone()}". Add words or filters to narrow the search."</div> }.into_any());
+                continue;
             }
             if r.source == "cmd" || r.source == "tag" {
                 let tag = r.source == "tag";
