@@ -2,16 +2,13 @@
 //! nothing to lose, else let the user choose. A save never replaces a change nobody has seen.
 
 use leptos::prelude::*;
-use notedeck_types::{DiffLine, CONFLICT_PREFIX};
+use notedeck_types::{DiffLine, CONFLICT_PREFIX, HISTORY_PREVIEW_LINES};
 use serde_json::json;
 
 use crate::dialogs::{modal, toast, Btn, ModalSpec};
 use crate::state::{Current, Store};
 use crate::tauri::{invoke, invoke_unit};
 use crate::util::{base_name, esc};
-
-/// Longest comparison shown, in lines.
-const MAX_DIFF_LINES: usize = 2000;
 
 impl Store {
     fn open_file_path(self) -> Option<(u32, String)> {
@@ -85,7 +82,8 @@ impl Store {
                     let args = json!({ "root": root, "path": path, "mine": mine });
                     match invoke::<_, Vec<DiffLine>>("diff_with_disk", &args).await {
                         Ok(lines) => {
-                            diff = Some(diff_html(&lines));
+                            let legend = "Red lines are only on disk, green lines only in your version.";
+                            diff = Some(format!("<br><br>{}", diff_html(&lines, legend)));
                             continue;
                         }
                         Err(e) => Err(e),
@@ -169,12 +167,13 @@ impl Store {
     }
 }
 
-fn diff_html(lines: &[DiffLine]) -> String {
+/// A comparison as coloured lines under `legend` (HTML), for the conflict and history dialogs.
+pub(crate) fn diff_html(lines: &[DiffLine], legend: &str) -> String {
     if lines.is_empty() {
-        return "<br><br>Only line endings differ.".into();
+        return "Only line endings differ.".into();
     }
-    let mut out = String::from("<br><br>Red lines are only on disk, green lines only in your version.<span class=\"conflict-diff\">");
-    for l in lines.iter().take(MAX_DIFF_LINES) {
+    let mut out = format!("{legend}<span class=\"conflict-diff\">");
+    for l in lines.iter().take(HISTORY_PREVIEW_LINES) {
         let (class, text) = match l.tag {
             '-' => ("del", format!("- {}", esc(&l.text))),
             '+' => ("add", format!("+ {}", esc(&l.text))),
@@ -183,7 +182,7 @@ fn diff_html(lines: &[DiffLine]) -> String {
         };
         out.push_str(&format!("<span class=\"{class}\">{text}</span>"));
     }
-    if lines.len() > MAX_DIFF_LINES {
+    if lines.len() > HISTORY_PREVIEW_LINES {
         out.push_str("<span class=\"gap\">\u{22ef} more differences follow</span>");
     }
     out.push_str("</span>");

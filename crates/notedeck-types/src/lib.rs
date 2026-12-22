@@ -107,6 +107,24 @@ pub struct HistoryVersion {
     pub reason: String,
 }
 
+/// A version of a file (or companion note) next to what is there now.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct HistoryPreview {
+    /// Version of what is there now (`""`: no file). A restore sends it back as `expected`.
+    pub current: String,
+    /// What is there now is exactly this version.
+    pub same: bool,
+    /// The version as text; `None` when it has no text form. Long text is cut.
+    pub text: Option<String>,
+    pub cut: bool,
+    /// From the version to what is there now. Empty without a text form. One line more than
+    /// `HISTORY_PREVIEW_LINES` says that more differences follow.
+    pub diff: Vec<DiffLine>,
+}
+
+/// Longest preview or comparison of a version, in lines.
+pub const HISTORY_PREVIEW_LINES: usize = 2000;
+
 /// A main document chosen by hand in the LaTeX editor.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]

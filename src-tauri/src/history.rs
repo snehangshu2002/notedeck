@@ -91,6 +91,8 @@ struct Session {
     /// File id -> when this session last added a version of it.
     taken: HashMap<i64, i64>,
     told: bool,
+    /// Whether the user was told that a file is too large for the history.
+    told_big: bool,
     pruned: Option<i64>,
     /// Version id -> how many running operations made it: not to be pruned.
     held: HashMap<i64, usize>,
@@ -382,7 +384,13 @@ impl History {
     fn snapshot_part(&self, library: &str, rel: &str, part: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
         if limits.too_big(bytes.len()) {
             eprintln!("history: {rel}: larger than the whole size limit, not kept");
-            return Ordinary::default();
+            let notice = (!std::mem::replace(&mut self.session().told_big, true)).then(|| {
+                format!(
+                    "NoteDeck did not keep the previous version of {rel} in the history: it is larger than the \
+                     whole history size limit. You can raise the limit in Settings, under History."
+                )
+            });
+            return Ordinary { taken: None, notice };
         }
         match self.add(library, rel, part, bytes, "save", now, Kind::Ordinary) {
             Ok(taken) => Ordinary { taken, notice: None },
@@ -394,15 +402,15 @@ impl History {
     /// isn't possible, so that the caller can stop instead of destroying the only copy.
     #[cfg(test)]
     pub fn snapshot_forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits) -> Result<i64, String> {
-        self.forced(library, rel, bytes, reason, now, limits, Kind::Forced)
+        self.forced(library, rel, FILE, bytes, reason, now, limits, Kind::Forced)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits, kind: Kind) -> Result<i64, String> {
+    fn forced(&self, library: &str, rel: &str, part: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits, kind: Kind) -> Result<i64, String> {
         if limits.too_big(bytes.len()) {
             return Err(format!("{rel} is larger than the whole history size limit"));
         }
-        self.add(library, rel, FILE, bytes, reason, now, kind)?.ok_or_else(|| "No version was added".into())
+        self.add(library, rel, part, bytes, reason, now, kind)?.ok_or_else(|| "No version was added".into())
     }
 
     /// The versions of a file, newest first (in the order they were made, whatever the clock said).
@@ -411,7 +419,6 @@ impl History {
     }
 
     /// The versions of a file's companion note, newest first.
-    #[allow(dead_code)] // B4: the history of companion notes.
     pub fn list_note(&self, library: &str, rel: &str) -> Result<Vec<HistoryVersion>, String> {
         self.list_part(library, rel, NOTE)
     }
@@ -437,20 +444,53 @@ impl History {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
-    /// The content of a version, checked against its hash: never wrong bytes.
-    #[allow(dead_code)] // B4: preview, diff, restore and "Save as a copy".
+    /// The content of a version, checked against its hash: never wrong bytes. Whose version it
+    /// is, is not checked: only for tests.
+    #[cfg(test)]
     pub fn read(&self, version: i64) -> Result<Vec<u8>, String> {
-        let hash: String = self
+        let hash: Option<String> = self
             .open()?
             .query_row("SELECT hash FROM versions WHERE id = ?1", [version], |r| r.get(0))
             .optional()
-            .map_err(db_err)?
-            .ok_or("This version is no longer in the history")?;
+            .map_err(db_err)?;
+        self.blob(hash)
+    }
+
+    /// The content of a version of this file (`part` `""`) or of its companion note (`"note"`).
+    /// A version of anything else is refused.
+    pub fn read_of(&self, library: &str, rel: &str, part: &str, version: i64) -> Result<Vec<u8>, String> {
+        let rel = rel_key(rel)?;
+        let hash: Option<String> = self
+            .open()?
+            .query_row(
+                "SELECT v.hash FROM versions v JOIN files f ON f.id = v.file
+                 WHERE v.id = ?1 AND f.library = ?2 AND f.path = ?3 AND f.part = ?4 AND f.trashed IS NULL",
+                params![version, library, rel, part],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        self.blob(hash)
+    }
+
+    fn blob(&self, hash: Option<String>) -> Result<Vec<u8>, String> {
+        let hash = hash.ok_or("This version is no longer in the history")?;
         let bytes = fs::read(self.blob_path(&hash)).map_err(|e| format!("The content of this version can't be read: {e}"))?;
         if hash_of(&bytes) != hash {
             return Err("The content of this version is damaged".into());
         }
         Ok(bytes)
+    }
+
+    /// How much room the stored content takes, each content counted once.
+    pub fn usage(&self) -> Result<u64, String> {
+        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+            return Ok(0);
+        }
+        self.open()?
+            .query_row("SELECT COALESCE(SUM(size), 0) FROM (SELECT DISTINCT hash, size FROM versions)", [], |r| r.get::<_, i64>(0))
+            .map(|n| n as u64)
+            .map_err(db_err)
     }
 
     /// Move the history of a file, or of everything in a folder, to its new path, in the same
@@ -965,31 +1005,50 @@ impl Keeper {
 
     /// Keep `bytes` now, before something that must not happen if this fails.
     pub fn force(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Forced)
+        self.force_as(rel, FILE, bytes, reason, Kind::Forced)
     }
 
-    /// `force` for a file's companion note.
-    pub fn force_note(&self, rel: &str, old: &str, reason: &str) -> Result<(), String> {
-        let library = self.library.as_ref().map_err(Clone::clone)?;
-        if self.limits.too_big(old.len()) {
-            return Err(format!("{rel}: the note is larger than the whole history size limit"));
+    /// `force` for the companion note of a file.
+    pub fn force_note(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        self.force_as(rel, NOTE, bytes, reason, Kind::Forced)
+    }
+
+    /// The content of a version of the file, or with `note` of its companion note.
+    pub fn version_bytes(&self, rel: &str, note: bool, version: i64) -> Result<Vec<u8>, String> {
+        self.history.read_of(self.library.as_ref()?, rel, if note { NOTE } else { FILE }, version)
+    }
+
+    /// Put a version back. `expected` is the version of the file the user compared it with
+    /// (`""`: there was no file); if the file is something else by now, nothing happens
+    /// (`CONFLICT_PREFIX`). What is there is kept in the history first, or nothing is restored.
+    pub fn restore(&self, loc: &Loc, rel: &str, version: i64, expected: &str) -> Result<String, String> {
+        let bytes = self.version_bytes(rel, false, version)?;
+        let current = loc.read_opt(rel)?;
+        let now = current.as_deref().map(fsutil::version).unwrap_or_default();
+        if now != expected {
+            return Err(format!("{CONFLICT_PREFIX}{now}"));
         }
-        self.history.add(library, rel, NOTE, old.as_bytes(), reason, self.now, Kind::Forced).map(|_| ())
+        if let Some(current) = current {
+            self.force(rel, &current, "restore").map_err(|e| {
+                format!("The file as it is now could not be kept in the history, so nothing was restored. {}", e.reason())
+            })?;
+        }
+        loc.save(rel, &bytes, Some(expected))
     }
 
     /// `force` for something that is retried on a timer (auto-sync's pull): the same content
     /// for the same reason does not add a version each time.
     pub fn force_repeatable(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Repeatable)
+        self.force_as(rel, FILE, bytes, reason, Kind::Repeatable)
     }
 
     /// `force` for content of a file other than what is in it (what is staged), before the file
     /// itself: retried captures do not add it again.
     pub fn force_staged(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Staged)
+        self.force_as(rel, FILE, bytes, reason, Kind::Staged)
     }
 
-    fn force_as(&self, rel: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
+    fn force_as(&self, rel: &str, part: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
         let library = self.library.as_ref().map_err(|e| Unkept::Store(e.clone()))?;
         let hash = hash_of(bytes);
         let mut made = self.batch.made.lock().unwrap_or_else(|e| e.into_inner());
@@ -999,7 +1058,7 @@ impl Keeper {
                 "{rel}: together with the other files of this operation it is larger than the history size limit"
             )));
         }
-        let taken = self.history.forced(library, rel, bytes, reason, self.now, self.limits, kind).map_err(|e| {
+        let taken = self.history.forced(library, rel, part, bytes, reason, self.now, self.limits, kind).map_err(|e| {
             if self.limits.too_big(bytes.len()) {
                 Unkept::TooLarge(e)
             } else {
@@ -1296,9 +1355,26 @@ mod tests {
         let (_tmp, h) = store("big");
         let limits = Limits { days: 0, max_bytes: 3 };
         let got = h.snapshot(LIB, "a.md", b"four", NOW, limits);
-        assert!(got.taken.is_none() && got.notice.is_none());
+        assert!(got.taken.is_none() && got.notice.is_some_and(|n| n.contains("a.md")));
+        let again = h.snapshot(LIB, "b.md", b"four", NOW, limits);
+        assert!(again.notice.is_none(), "told once per session");
         assert!(h.snapshot_forced(LIB, "a.md", b"four", "test", NOW, limits).is_err());
         assert!(h.list(LIB, "a.md").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_or_missing_version_is_an_error_and_usage_counts_content_once() {
+        let (_tmp, h) = store("damaged");
+        assert_eq!(h.usage().unwrap(), 0);
+        let id = keep(&h, "a.md", "same", NOW);
+        keep(&h, "b.md", "same", NOW);
+        assert_eq!(h.usage().unwrap(), 4);
+        assert_eq!(h.read_of(LIB, "a.md", FILE, id).unwrap(), b"same");
+        fs::write(h.blob_path(&hash_of(b"same")), "other").unwrap();
+        assert!(h.read_of(LIB, "a.md", FILE, id).unwrap_err().contains("damaged"));
+        fs::remove_file(h.blob_path(&hash_of(b"same"))).unwrap();
+        assert!(h.read_of(LIB, "a.md", FILE, id).unwrap_err().contains("can't be read"));
+        assert!(h.read_of(LIB, "a.md", FILE, id + 99).unwrap_err().contains("no longer"));
     }
 
     #[test]

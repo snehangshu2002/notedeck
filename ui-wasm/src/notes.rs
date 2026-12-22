@@ -224,6 +224,11 @@ pub fn NotesDrawer() -> impl IntoView {
                     <button class="seg-btn" id="notes-mode-edit" title="Edit note" class:active=move || !store.notes_preview.get() on:click=move |_| set_preview(false)>{icon_view("edit", "")}</button>
                     <button class="seg-btn" id="notes-toggle-preview" title="Preview note" class:active=move || store.notes_preview.get() on:click=move |_| set_preview(!store.notes_preview.get_untracked())>{icon_view("eye", "")}</button>
                 </div>
+                <button class="icon-btn small" id="notes-history" title="Version history of this note" aria-label="Version history of this note" on:click=move |_| {
+                    if let Some((root, path)) = store.notes_target.get_untracked() {
+                        store.show_versions(root, path, true);
+                    }
+                }>{icon_view("clock", "")}</button>
                 <button class="icon-btn small" id="notes-close" title="Close notes (Alt+N)" on:click=move |_| store.toggle_notes(Some(false))>{icon_view("x", "")}</button>
             </div>
             <div class="notes-tabs" role="tablist" aria-label="Drawer sections">

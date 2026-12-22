@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use notedeck_types::{DiffLine, DraftContent, DraftInfo, DraftOutcome};
 use serde_json::json;
 
+use crate::conflict::diff_html;
 use crate::dialogs::{confirm_box, modal, Btn, ModalRow, ModalSpec};
 use crate::state::{Current, Store};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
@@ -18,7 +19,6 @@ use crate::util::{base_name, esc, fmt_when, spawn, timeout, toast_err};
 const AFTER_MS: f64 = 3000.0;
 /// ... and at least this often while typing goes on.
 const AT_LEAST_MS: f64 = 10_000.0;
-const MAX_DIFF_LINES: usize = 2000;
 
 /// The pending write of one kind of draft.
 #[derive(Default)]
@@ -335,7 +335,7 @@ fn row(d: &DraftInfo) -> ModalRow {
 async fn compare(info: &DraftInfo) {
     let mut spec = ModalSpec::new(base_name(&info.path));
     spec.message = match invoke::<_, Vec<DiffLine>>("draft_diff", &json!({ "id": info.id })).await {
-        Ok(lines) => diff_html(&lines),
+        Ok(lines) => diff_html(&lines, "Red lines are only in the file, green lines only in the draft."),
         Err(e) => esc(&e),
     };
     spec.buttons = vec![Btn::primary("Back", "back")];
@@ -354,26 +354,4 @@ async fn discard(info: &DraftInfo) -> bool {
             false
         }
     }
-}
-
-/// The look of the conflict dialog's comparison.
-fn diff_html(lines: &[DiffLine]) -> String {
-    if lines.is_empty() {
-        return "Only line endings differ.".into();
-    }
-    let mut out = String::from("Red lines are only in the file, green lines only in the draft.<span class=\"conflict-diff\">");
-    for l in lines.iter().take(MAX_DIFF_LINES) {
-        let (class, text) = match l.tag {
-            '-' => ("del", format!("- {}", esc(&l.text))),
-            '+' => ("add", format!("+ {}", esc(&l.text))),
-            '~' => ("gap", "\u{22ef}".to_string()),
-            _ => ("", format!("  {}", esc(&l.text))),
-        };
-        out.push_str(&format!("<span class=\"{class}\">{text}</span>"));
-    }
-    if lines.len() > MAX_DIFF_LINES {
-        out.push_str("<span class=\"gap\">\u{22ef} more differences follow</span>");
-    }
-    out.push_str("</span>");
-    out
 }

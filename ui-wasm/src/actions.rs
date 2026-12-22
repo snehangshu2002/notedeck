@@ -143,6 +143,8 @@ impl Store {
                 })
                 .hint("Alt+N"),
             );
+            let tt = t.clone();
+            items.push(CtxItem::new("Version history\u{2026}", "clock", move || self.show_versions(tt.root, tt.path.clone(), false)));
         }
         if t.is_dir {
             items.push(CtxItem::sep());

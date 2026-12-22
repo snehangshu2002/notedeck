@@ -17,6 +17,7 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("editor", "Editor", "edit"),
     ("latex", "LaTeX", "tex"),
     ("libraries", "Libraries", "library"),
+    ("history", "History", "clock"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
 
@@ -187,6 +188,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             Some("editor") => view! { <EditorPage/> }.into_any(),
                             Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
+                            Some("history") => view! { <HistoryPage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),
                         }}
                     </div>
@@ -312,6 +314,116 @@ fn LatexPage(engines: RwSignal<Vec<EngineInfo>>) -> impl IntoView {
         <SetRow label="Show build files" hint="Files such as .aux, .log and .synctex.gz next to a .tex file of the same name, in the file lists.">
             {toggle("Show build files", move || store.show_build.get(), move |on| store.set_show_build(on))}
         </SetRow>
+    }
+}
+
+/// Longest history and largest, as the backend clamps them.
+const MAX_HISTORY_DAYS: u32 = 3650;
+const MAX_HISTORY_MB: u32 = 1024 * 1024;
+
+/// The size limit as number and unit (MB per unit): GB only when it is a whole number of them.
+fn size_shown(mb: u32) -> (String, u32) {
+    if mb % 1024 == 0 { ((mb / 1024).to_string(), 1024) } else { (mb.to_string(), 1) }
+}
+
+/// The limits the fields stand for, or `None` when one is empty or out of range.
+fn typed_limits(days: &str, size: &str, unit: u32) -> Option<(u32, u32)> {
+    let days = days.trim().parse::<u32>().ok().filter(|d| *d <= MAX_HISTORY_DAYS)?;
+    let size = size.trim().parse::<f64>().ok().filter(|n| *n >= 0.0)?;
+    // Rounded up: a small size must not become 0, which means no limit.
+    let mb = (size * f64::from(unit)).ceil();
+    (mb <= f64::from(MAX_HISTORY_MB)).then_some((days, mb as u32))
+}
+
+/// Whether going from limit `old` to `new` removes versions (0: no limit).
+fn lower(new: u32, old: u32) -> bool {
+    new != 0 && (old == 0 || new < old)
+}
+
+/// The history limits change only with "Apply": lowering one deletes versions for good.
+#[component]
+fn HistoryPage() -> impl IntoView {
+    let store = use_store();
+    let usage = RwSignal::new(None::<u64>);
+    let measure = move || {
+        spawn(async move {
+            let used = invoke::<_, u64>("history_usage", &NoArgs {}).await.ok();
+            if usage.try_get_untracked().is_some() {
+                usage.set(used);
+            }
+        });
+    };
+    measure();
+    let saved = move || store.config.with_untracked(|c| (c.history_days, c.history_max_mb));
+    let (saved_days, saved_mb) = saved();
+    let (first_size, first_unit) = size_shown(saved_mb);
+    let days = RwSignal::new(saved_days.to_string());
+    let size = RwSignal::new(first_size);
+    let unit = RwSignal::new(first_unit);
+    let change_unit = move |ev: web_sys::Event| {
+        let to: u32 = event_target_value(&ev).parse().unwrap_or(1);
+        let from = unit.get_untracked();
+        let mb = saved().1;
+        // A number that was not typed stays the saved size in the new unit, or is left empty
+        // when that size is no whole number of GB. A typed number is what the user means.
+        let untouched = size.with_untracked(|s| typed_limits("0", s, from).is_some_and(|l| l.1 == mb));
+        if untouched {
+            size.set(if mb % to == 0 { (mb / to).to_string() } else { String::new() });
+        }
+        unit.set(to);
+    };
+    let typed = move || typed_limits(&days.get(), &size.get(), unit.get());
+    let unchanged = move || {
+        let now = store.config.with(|c| (c.history_days, c.history_max_mb));
+        typed().is_none_or(|t| t == now)
+    };
+    let busy = RwSignal::new(false);
+    let apply = move |_| {
+        let Some((new_days, new_mb)) = typed_limits(&days.get_untracked(), &size.get_untracked(), unit.get_untracked()) else { return };
+        let (old_days, old_mb) = saved();
+        busy.set(true);
+        spawn(async move {
+            let ask = "Older versions that are over the new limit are deleted now. This cannot be undone.";
+            if !(lower(new_days, old_days) || lower(new_mb, old_mb)) || confirm_box("Delete older versions?", ask, "Apply", true).await {
+                match invoke_unit("set_settings", &json!({"historyDays": new_days, "historyMaxMb": new_mb})).await {
+                    Ok(()) => {
+                        store.config.update(|c| {
+                            c.history_days = new_days;
+                            c.history_max_mb = new_mb;
+                        });
+                        // Versions are removed in the background: look again after that.
+                        timeout(1500, measure);
+                    }
+                    Err(e) => toast(format!("Could not save the setting: {e}"), "error"),
+                }
+            }
+            if busy.try_get_untracked().is_some() {
+                busy.set(false);
+            }
+        });
+    };
+    view! {
+        <p class="set-intro">"NoteDeck keeps earlier versions of the files it changes, outside your libraries. Open them with \"Version history\" in the menu of a file."</p>
+        <SetRow label="Keep versions for (days)" hint="0 keeps them whatever their age. Lowering this deletes older versions.">
+            <input type="number" class="set-number" id="history-days" min="0" max="3650" step="1" aria-label="Days to keep versions"
+                prop:value=days on:input=move |ev| days.set(event_target_value(&ev))/>
+        </SetRow>
+        <SetRow label="Largest total size" hint="0 is no limit. Lowering this deletes the oldest versions.">
+            <input type="number" class="set-number" id="history-size" min="0" step="any" aria-label="Largest total size of the history"
+                prop:value=size on:input=move |ev| size.set(event_target_value(&ev))/>
+            <select id="history-unit" aria-label="Unit" on:change=change_unit>
+                <option value="1" selected=move || unit.get() == 1>"MB"</option>
+                <option value="1024" selected=move || unit.get() == 1024>"GB"</option>
+            </select>
+        </SetRow>
+        <div class="set-actions">
+            <button class="btn small" id="history-apply" disabled=move || busy.get() || unchanged() on:click=apply>"Apply"</button>
+        </div>
+        <p class="set-intro" id="history-usage">{move || match usage.get() {
+            None => "Measuring the history\u{2026}".to_string(),
+            Some(0) => "The history is empty.".to_string(),
+            Some(n) => format!("The history uses {} now.", crate::util::fmt_size(n)),
+        }}</p>
     }
 }
 

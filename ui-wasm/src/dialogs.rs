@@ -236,6 +236,8 @@ struct Ui {
     menu: RwSignal<Option<MenuState>, LocalStorage>,
     /// Open section of the settings (`settings.rs`).
     settings: RwSignal<Option<&'static str>>,
+    /// What the version history dialog shows (`versions.rs`).
+    versions: RwSignal<Option<crate::versions::VersionsOf>>,
 }
 
 thread_local! {
@@ -253,6 +255,7 @@ pub fn init() {
             modal: RwSignal::new_local(None),
             menu: RwSignal::new_local(None),
             settings: RwSignal::new(None),
+            versions: RwSignal::new(None),
         });
     });
 }
@@ -263,6 +266,10 @@ fn ui() -> Ui {
 
 pub fn settings_signal() -> RwSignal<Option<&'static str>> {
     ui().settings
+}
+
+pub fn versions_signal() -> RwSignal<Option<crate::versions::VersionsOf>> {
+    ui().versions
 }
 
 // ------------------------------------------------------------------ toast
@@ -411,9 +418,9 @@ fn focus_first_field() {
     }
 }
 
-/// A dialog or the settings is open (the global shortcuts wait).
+/// A dialog, the version history or the settings is open (the global shortcuts wait).
 pub fn modal_open() -> bool {
-    ui().modal.get_untracked().is_some() || crate::settings::is_open()
+    ui().modal.get_untracked().is_some() || crate::versions::is_open() || crate::settings::is_open()
 }
 
 fn finish_modal(btn: Option<&Btn>) {
@@ -466,10 +473,13 @@ fn close_modal(state: ModalState, result: Option<ModalResult>) {
     }
 }
 
-/// Esc: cancel the open modal, else close the settings (called by the global key handler).
+/// Esc: cancel the open modal, else close the version history or the settings (called by the
+/// global key handler).
 pub fn cancel_modal() {
     if ui().modal.get_untracked().is_some() {
         finish_modal(None);
+    } else if crate::versions::is_open() {
+        crate::versions::close();
     } else {
         crate::settings::close();
     }
@@ -613,6 +623,7 @@ pub fn Overlays() -> impl IntoView {
     view! {
         <div id="modal-root">{move || u.modal.get().map(|m| view! { <ModalView state=m/> })}</div>
         <crate::settings::SettingsPanel/>
+        <crate::versions::VersionsPanel/>
         <div id="toast" role="status" class=move || u.toast_class.get()>
             <span>{move || u.toast_text.get()}</span>
             {move || u.toast_action.get().map(|(label, act)| view! {

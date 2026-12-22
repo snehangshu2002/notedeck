@@ -667,6 +667,9 @@ impl Store {
     }
 
     pub async fn open_entry(self, root: u32, path: &str, edit: Option<bool>) {
+        if crate::versions::restoring() {
+            return; // the open editor is about to be reloaded
+        }
         // Already open: clicking its row or tab again must not reload it.
         if self.is_current(root, path) && self.main.with_untracked(|m| matches!(m, MainView::File(_))) {
             let opening = js_sys::Date::now() - self.opened_ms.get_value() < 1000.0;

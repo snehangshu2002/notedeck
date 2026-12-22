@@ -377,8 +377,8 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
             return Ok(DraftOutcome::Changed { overwrite: true, copy: false });
         }
         if !old.is_empty() {
-            if let Err(e) = keeper.force_note(path, &old, "recovery") {
-                return kept(format!("The current note could not be kept in the history. {e}"));
+            if let Err(e) = keeper.force_note(path, old.as_bytes(), "recovery") {
+                return kept(format!("The current note could not be kept in the history. {}", e.reason()));
             }
         }
         commands::save_note_sync(notes.db, keeper, notes.meta_root, path, text, notes.adjacent)?;
@@ -390,7 +390,7 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
             Ok(b) => b,
             Err(e) => return kept(e),
         };
-        let copy = commands::free_copy_name(loc, path)?;
+        let copy = commands::free_name(loc, path, "my copy")?;
         return match loc.save(&copy, &bytes, Some("")) {
             Ok(_) => done(&copy),
             Err(e) => kept(e),

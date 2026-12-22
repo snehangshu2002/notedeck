@@ -72,6 +72,15 @@ struct Peer {
     seen: f64,
 }
 
+thread_local! {
+    /// (library, path) of the files other people have open.
+    static OPEN_BY_OTHERS: std::cell::RefCell<Vec<(u32, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn others_have_open(root: u32, path: &str) -> bool {
+    OPEN_BY_OTHERS.with_borrow(|l| l.iter().any(|(r, p)| *r == root && p == path))
+}
+
 fn now() -> f64 {
     js_sys::Date::now()
 }
@@ -205,6 +214,11 @@ pub fn Presence() -> impl IntoView {
         }
         cb.forget();
     }
+
+    Effect::new(move |_| {
+        let open = peers.with(|m| m.iter().filter_map(|((root, _), p)| Some((*root, p.beat.path.clone()?))).collect());
+        OPEN_BY_OTHERS.set(open);
+    });
 
     // Join SSH libraries as they appear; tell the others when the open file changes.
     Effect::new(move |_| {

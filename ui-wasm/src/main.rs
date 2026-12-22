@@ -29,6 +29,7 @@ mod tauri;
 mod theme;
 mod toolbar;
 mod util;
+mod versions;
 mod viewers;
 mod viewstate;
 
