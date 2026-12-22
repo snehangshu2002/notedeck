@@ -192,7 +192,15 @@ impl Store {
         let args = json!({ "root": of.root, "path": of.path, "version": version, "expected": expected, "part": of.part() });
         let restored = invoke_unit("history_restore", &args).await;
         if restored.is_ok() {
+            // A note's before the drawer reloads, which would set them aside.
+            if of.note {
+                self.draft_restored(of.root, &of.path, true).await;
+            }
             self.show_restored(of).await;
+            // Unless the editor kept its unsaved text.
+            if !of.note && !self.has_unsaved(of) {
+                self.draft_restored(of.root, &of.path, false).await;
+            }
         }
         self.saving_now.set_value(false);
         if restored.is_ok() && !of.note {

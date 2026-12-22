@@ -1041,6 +1041,6 @@ pub enum DraftOutcome {
     Done { root: u32, path: String },
     /// The file changed since the draft was started, and nothing was written.
     Changed { overwrite: bool, copy: bool },
-    /// Nothing was written and the draft is kept.
-    Kept { why: String },
+    /// Nothing was written and the draft is kept. `copy`: saving it as a copy still works.
+    Kept { why: String, copy: bool },
 }

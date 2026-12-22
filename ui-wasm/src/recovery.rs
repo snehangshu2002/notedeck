@@ -117,6 +117,9 @@ impl Store {
 
     async fn draft_write_now(self, seal: bool) {
         typing(|t| t.file.done());
+        if crate::versions::restoring() {
+            return self.draft_touch(); // the editor may still hold the old text
+        }
         if typing(|t| t.muted) {
             return;
         }
@@ -169,6 +172,8 @@ impl Store {
         async move {
             if let Some((root, path, rev)) = target {
                 clear(root, &path, "file", rev).await;
+                // Something may still be unsaved: a cell typed in while the save was running.
+                self.draft_touch();
             }
         }
     }
@@ -179,12 +184,44 @@ impl Store {
         self.draft_clear().await;
     }
 
+    /// A version from the history replaced what `of` had: this window's drafts of it are old.
+    pub async fn draft_restored(self, root: u32, path: &str, note: bool) {
+        typing(|t| {
+            if note {
+                t.note_text = None;
+                t.note.done();
+            } else {
+                t.file.done();
+                t.last = None;
+            }
+        });
+        clear(root, path, if note { "note" } else { "file" }, next_rev()).await;
+    }
+
+    /// The text of this window's drafts under `path` is in no editor any more: later saves
+    /// must not remove them.
+    pub async fn draft_detach(self, root: u32, path: &str, part: Option<&str>) {
+        let _ = invoke_unit("draft_detach", &json!({ "root": root, "path": path, "part": part })).await;
+    }
+
+    /// A note's save failed: store its latest text now.
+    pub async fn draft_note_failed(self, target: &(u32, String), body: String) {
+        let latest = typing(|t| {
+            t.note.done();
+            t.note_text.as_ref().filter(|(to, _)| to == target).map(|(_, b)| b.clone())
+        });
+        let _ = write(target.0, &target.1, "note", "note", "", &DraftContent::Text { text: latest.unwrap_or(body) }, false).await;
+    }
+
     pub fn draft_note_changed(self, target: (u32, String), body: String) {
         typing(|t| {
             t.note_text = Some((target, body));
             t.note.schedule(move || {
                 spawn(async move {
                     typing(|t| t.note.done());
+                    if crate::versions::restoring() {
+                        return;
+                    }
                     if let Some(((root, path), text)) = typing(|t| t.note_text.clone()) {
                         let _ = write(root, &path, "note", "note", "", &DraftContent::Text { text }, false).await;
                     }
@@ -264,7 +301,7 @@ impl Store {
         loop {
             let outcome = match invoke::<_, DraftOutcome>("draft_restore", &json!({ "id": info.id, "mode": mode })).await {
                 Ok(o) => o,
-                Err(e) => DraftOutcome::Kept { why: e },
+                Err(e) => DraftOutcome::Kept { why: e, copy: false },
             };
             match outcome {
                 DraftOutcome::Done { root, path } => {
@@ -308,12 +345,18 @@ impl Store {
                         _ => return false,
                     };
                 }
-                DraftOutcome::Kept { why } => {
+                DraftOutcome::Kept { why, copy } => {
                     let mut spec = ModalSpec::new("Not restored");
                     spec.message = format!("{}<br><br>The draft is kept.", esc(&why));
-                    spec.buttons = vec![Btn::primary("OK", "ok")];
-                    modal(spec).await;
-                    return false;
+                    spec.buttons = if copy {
+                        vec![Btn::cancel(), Btn::primary("Save as a copy", "copy")]
+                    } else {
+                        vec![Btn::primary("OK", "ok")]
+                    };
+                    if modal(spec).await.is_none_or(|r| r.button != "copy") {
+                        return false;
+                    }
+                    mode = "copy";
                 }
             }
         }
@@ -322,7 +365,8 @@ impl Store {
 
 fn row(d: &DraftInfo) -> ModalRow {
     if d.damaged {
-        return ModalRow { label: "A damaged draft".into(), hint: format!("It can't be read and is kept at {}", d.path), actions: Vec::new() };
+        let discard = Btn { danger: true, ..Btn::plain("Discard", &format!("discard:{}", d.id)) };
+        return ModalRow { label: "A damaged draft".into(), hint: format!("It can't be read and is kept at {}", d.path), actions: vec![discard] };
     }
     let action = |label: &str, what: &str| Btn::plain(label, &format!("{what}:{}", d.id));
     ModalRow {
@@ -343,7 +387,11 @@ async fn compare(info: &DraftInfo) {
 }
 
 async fn discard(info: &DraftInfo) -> bool {
-    let msg = format!("The unsaved changes to \u{201c}{}\u{201d} will be deleted. This cannot be undone.", base_name(&info.path));
+    let msg = if info.damaged {
+        format!("The damaged draft file \u{201c}{}\u{201d} will be deleted. This cannot be undone.", info.path)
+    } else {
+        format!("The unsaved changes to \u{201c}{}\u{201d} will be deleted. This cannot be undone.", base_name(&info.path))
+    };
     if !confirm_box("Discard draft?", &msg, "Discard", true).await {
         return false;
     }

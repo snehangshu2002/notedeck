@@ -35,6 +35,9 @@ pub struct Draft {
     pub root: String,
     pub library: String,
     pub path: String,
+    /// The window that wrote it.
+    #[serde(default)]
+    pub window: String,
     /// "file", or "note" for the file's companion note.
     pub part: String,
     pub time: i64,
@@ -164,9 +167,9 @@ impl Drafts {
 
     /// Store a window's draft, replacing its earlier one of the same file. `seal`: keep it under
     /// a name of its own, which later writes and clears leave alone.
-    pub fn write(&self, label: &str, draft: &Draft, seal: bool) -> Result<(), String> {
+    pub fn write(&self, draft: &Draft, seal: bool) -> Result<(), String> {
         let mut held = self.held();
-        let name = name_of(label, &draft.library, &draft.path, &draft.part);
+        let name = name_of(&draft.window, &draft.library, &draft.path, &draft.part);
         if !seal && held.cleared.get(&name).is_some_and(|c| draft.rev <= *c) {
             return Ok(());
         }
@@ -179,18 +182,43 @@ impl Drafts {
         remove_draft(&live)
     }
 
-    /// The content up to revision `rev` is saved or given up.
+    /// The content up to revision `rev` is saved or given up: the window's draft of the file
+    /// goes, and its sealed copies.
     pub fn clear(&self, label: &str, library: &str, path: &str, part: &str, rev: u64) -> Result<(), String> {
         let mut held = self.held();
         let name = name_of(label, library, path, part);
         let cleared = held.cleared.entry(name.clone()).or_default();
         *cleared = rev.max(*cleared);
         let Some(own) = held.own.clone() else { return Ok(()) };
-        let file = self.dir.join(own).join(format!("{name}.json"));
-        match read_draft(&file) {
-            Some(d) if d.rev > rev => Ok(()),
-            _ => remove_draft(&file),
+        let mut result = Ok(());
+        for file in files_in(&self.dir.join(own)) {
+            let of_name = file.file_stem().is_some_and(|s| {
+                let s = s.to_string_lossy();
+                s == name.as_str() || s.strip_prefix(&name).is_some_and(|r| r.starts_with('-'))
+            });
+            if of_name && !read_draft(&file).is_some_and(|d| d.rev > rev) {
+                result = remove_draft(&file).and(result);
+            }
         }
+        result
+    }
+
+    /// The editor no longer has the text of a window's drafts of `path` (or of what is in that
+    /// folder): from now on no clear of that window removes them. `part`: only of that part.
+    pub fn detach(&self, label: &str, root: &str, path: &str, part: Option<&str>) -> Result<(), String> {
+        let held = self.held();
+        let Some(own) = &held.own else { return Ok(()) };
+        let mut result = Ok(());
+        for file in files_in(&self.dir.join(own)) {
+            let Some(draft) = read_draft(&file).filter(|d| d.window == label && d.is_of_library(root) && part.is_none_or(|p| d.part == p)) else { continue };
+            if !draft.path.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
+                continue;
+            }
+            // Named for no window, so for no clear.
+            let target = file.with_file_name(format!("{}-{:x}.json", name_of("", &draft.library, &draft.path, &draft.part), nanos()));
+            result = fs::rename(&file, target).map_err(|e| e.to_string()).and(result);
+        }
+        result
     }
 
     /// Take over the sessions of processes that are gone.
@@ -276,7 +304,8 @@ impl Drafts {
     }
 
     /// A file or folder of library `from` was renamed or moved: its drafts (ours and those of
-    /// earlier runs) name the new place, sealed.
+    /// earlier runs) name the new place. Ours keep a name their window clears them by (a live
+    /// one its live name); those of earlier runs are sealed.
     pub fn moved(&self, from: &str, old: &str, to: &str, new: &str) -> Result<(), String> {
         let held = self.held();
         let library = library_key(to).unwrap_or_else(|_| to.to_string());
@@ -288,10 +317,23 @@ impl Drafts {
                     Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
                     _ => continue,
                 };
+                let ours = held.own.as_ref() == Some(session);
+                let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let old_name = name_of(&draft.window, &draft.library, &draft.path, &draft.part);
+                // Detached and earlier ones have another name, and stay out of reach of clears.
+                let (live, sealed) = (ours && stem == old_name, ours && stem.starts_with(&format!("{old_name}-")));
                 draft.path = format!("{new}{rest}");
                 draft.root = to.to_string();
                 draft.library = library.clone();
-                let target = file.with_file_name(format!("{}-{:x}.json", name_of("", &library, &draft.path, &draft.part), nanos()));
+                let window = if live || sealed { draft.window.as_str() } else { "" };
+                let name = name_of(window, &library, &draft.path, &draft.part);
+                let mut target = file.with_file_name(format!("{name}.json"));
+                if !live || target.exists() {
+                    target = file.with_file_name(format!("{name}-{:x}.json", nanos()));
+                }
+                if target == file {
+                    continue;
+                }
                 // The old one goes only once the new one is stored.
                 if let Err(e) = put(&target, &draft).and_then(|()| remove_draft(&file)) {
                     result = Err(e);
@@ -328,7 +370,7 @@ pub enum Mode {
 }
 
 fn kept(why: impl Into<String>) -> Result<DraftOutcome, String> {
-    Ok(DraftOutcome::Kept { why: why.into() })
+    Ok(DraftOutcome::Kept { why: why.into(), copy: false })
 }
 
 /// What the draft would store, over the content `current`.
@@ -414,7 +456,8 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
         return Ok(DraftOutcome::Changed { overwrite: !sheet, copy: true });
     }
     if let Err(e) = keeper.force(path, &current, "recovery") {
-        return kept(format!("The current file could not be kept in the history. {}", e.reason()));
+        let why = format!("The current file could not be kept in the history, so it was not replaced. {}", e.reason());
+        return Ok(DraftOutcome::Kept { why, copy: true });
     }
     let saved = match &draft.content {
         DraftContent::Sheet { edits } => commands::write_sheet_sync(loc, keeper, path, edits, &now, None),
@@ -508,8 +551,8 @@ pub async fn draft_write(
             },
             None => base,
         };
-        let draft = Draft { root: root_path, library, path, part, time: db::now(), rev, kind, base, content };
-        drafts.write(&label, &draft, seal)
+        let draft = Draft { window: label, root: root_path, library, path, part, time: db::now(), rev, kind, base, content };
+        drafts.write(&draft, seal)
     })
     .await
 }
@@ -524,6 +567,14 @@ pub async fn draft_clear(window: WebviewWindow, state: State<'_, AppState>, root
         drafts.clear(&label, &library, &path, &part, rev)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn draft_detach(window: WebviewWindow, state: State<'_, AppState>, root: u32, path: String, part: Option<String>) -> Result<(), String> {
+    let root_path = state.root_string(root)?;
+    let drafts = state.drafts.clone();
+    let label = window.label().to_string();
+    blocking(move || drafts.detach(&label, &root_path, &path, part.as_deref())).await
 }
 
 #[tauri::command]

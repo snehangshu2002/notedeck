@@ -14,6 +14,7 @@ fn draft(root: &str, path: &str, rev: u64, text: &str) -> Draft {
         library: root.into(),
         path: path.into(),
         part: "file".into(),
+        window: "main".into(),
         time: NOW,
         rev,
         kind: "text".into(),
@@ -48,13 +49,13 @@ fn after_crash(dir: &Path, write: impl FnOnce(&Drafts)) -> (Drafts, Vec<Listed>)
 fn write_replace_list_remove() {
     let dir = fsutil::tests::temp_dir("drafts");
     let (d, listed) = after_crash(&dir, |a| {
-        a.write("main", &draft("/a", "n.md", 1, "one"), false).unwrap();
-        a.write("main", &draft("/a", "n.md", 2, "two"), false).unwrap();
-        a.write("main", &draft("/b", "n.md", 3, "other library"), false).unwrap();
+        a.write(&draft("/a", "n.md", 1, "one"), false).unwrap();
+        a.write(&draft("/a", "n.md", 2, "two"), false).unwrap();
+        a.write(&draft("/b", "n.md", 3, "other library"), false).unwrap();
         let mut note = draft("/a", "n.md", 4, "note");
         note.part = NOTE.into();
-        a.write("main", &note, false).unwrap();
-        a.write("tab-1", &draft("/a", "n.md", 5, "other window"), false).unwrap();
+        a.write(&note, false).unwrap();
+        a.write(&Draft { window: "tab-1".into(), ..draft("/a", "n.md", 5, "other window") }, false).unwrap();
     });
     assert_eq!(texts(&listed), ["note", "other library", "other window", "two"]);
     for l in &listed {
@@ -68,32 +69,59 @@ fn write_replace_list_remove() {
 fn clearing_keeps_newer_text_and_ignores_late_writes() {
     let dir = fsutil::tests::temp_dir("drafts-clear");
     let (_d, listed) = after_crash(&dir, |a| {
-        a.write("main", &draft("/a", "kept.md", 5, "newer"), false).unwrap();
+        a.write(&draft("/a", "kept.md", 5, "newer"), false).unwrap();
         a.clear("main", "/a", "kept.md", "file", 4).unwrap();
-        a.write("main", &draft("/a", "gone.md", 6, "saved"), false).unwrap();
+        a.write(&draft("/a", "gone.md", 6, "saved"), false).unwrap();
         a.clear("main", "/a", "gone.md", "file", 7).unwrap();
-        a.write("main", &draft("/a", "gone.md", 6, "late"), false).unwrap();
+        a.write(&draft("/a", "gone.md", 6, "late"), false).unwrap();
     });
     assert_eq!(texts(&listed), ["newer"]);
 }
 
 #[test]
-fn a_sealed_draft_survives_later_writes_and_clears() {
+fn a_sealed_draft_survives_later_writes_and_goes_with_a_save() {
     let dir = fsutil::tests::temp_dir("drafts-seal");
     let (_d, listed) = after_crash(&dir, |a| {
-        a.write("main", &draft("/a", "n.md", 1, "typing"), false).unwrap();
-        a.write("main", &draft("/a", "n.md", 2, "trashed"), true).unwrap();
-        a.write("main", &draft("/a", "n.md", 3, "new file"), false).unwrap();
+        a.write(&draft("/a", "n.md", 1, "typing"), false).unwrap();
+        a.write(&draft("/a", "n.md", 2, "trashed"), true).unwrap();
+        a.detach("main", "/a", "n.md", Some(NOTE)).unwrap(); // not of this part
+        a.detach("main", "/a", "n.md", None).unwrap();
+        a.write(&draft("/a", "n.md", 2, "failed flush"), true).unwrap();
+        a.write(&draft("/a", "n.md", 3, "new file"), false).unwrap();
         a.clear("main", "/a", "n.md", "file", 4).unwrap();
     });
     assert_eq!(texts(&listed), ["trashed"]);
 }
 
 #[test]
+fn after_a_rename_a_save_or_discard_removes_the_draft() {
+    let dir = fsutil::tests::temp_dir("drafts-rename-clear");
+    let (_d, listed) = after_crash(&dir, |a| {
+        a.write(&draft("/a", "old.md", 1, "typed"), false).unwrap();
+        a.write(&draft("/a", "old.md", 2, "failed flush"), true).unwrap();
+        a.moved("/a", "old.md", "/a", "new.md").unwrap();
+        a.write(&draft("/a", "new.md", 3, "typed more"), false).unwrap();
+        a.clear("main", "/a", "new.md", "file", 4).unwrap();
+    });
+    assert!(listed.is_empty(), "{:?}", texts(&listed));
+}
+
+#[test]
+fn a_clear_leaves_what_is_newer_or_of_another_window() {
+    let dir = fsutil::tests::temp_dir("drafts-clear-sealed");
+    let (_d, listed) = after_crash(&dir, |a| {
+        a.write(&draft("/a", "n.md", 9, "sealed later"), true).unwrap();
+        a.write(&Draft { window: "tab-1".into(), ..draft("/a", "n.md", 1, "tab") }, true).unwrap();
+        a.clear("main", "/a", "n.md", "file", 5).unwrap();
+    });
+    assert_eq!(texts(&listed), ["sealed later", "tab"]);
+}
+
+#[test]
 fn a_running_app_keeps_its_drafts_to_itself() {
     let dir = fsutil::tests::temp_dir("drafts-live");
     let running = Drafts::new(dir.clone());
-    running.write("main", &draft("/a", "n.md", 1, "typing"), false).unwrap();
+    running.write(&draft("/a", "n.md", 1, "typing"), false).unwrap();
     let second = Drafts::new(dir.clone());
     assert!(second.list(NOW).is_empty());
     let id = format!("{}/x", running.held().own.clone().unwrap());
@@ -108,7 +136,7 @@ fn a_running_app_keeps_its_drafts_to_itself() {
 fn a_cut_off_write_and_a_damaged_draft() {
     let dir = fsutil::tests::temp_dir("drafts-damaged");
     let first = Drafts::new(dir.clone());
-    first.write("main", &draft("/a", "n.md", 1, "whole"), false).unwrap();
+    first.write(&draft("/a", "n.md", 1, "whole"), false).unwrap();
     let folder = dir.join(first.held().own.clone().unwrap());
     fs::write(folder.join(".nd-1-1.tmp"), "half").unwrap();
     fs::write(folder.join("broken.json"), "{\"root\":").unwrap();
@@ -120,6 +148,10 @@ fn a_cut_off_write_and_a_damaged_draft() {
     // Never removed by age.
     next.list(NOW + 200 * DAY);
     assert!(folder.join("broken.json").exists());
+    // The user can discard it.
+    let id = next.list(NOW).into_iter().find(|l| l.draft.is_none()).unwrap().id;
+    next.remove(&id).unwrap();
+    assert!(!folder.join("broken.json").exists());
 }
 
 #[cfg(unix)]
@@ -128,7 +160,7 @@ fn drafts_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let dir = fsutil::tests::temp_dir("drafts-private").join("drafts");
     let d = Drafts::new(dir.clone());
-    d.write("main", &draft("/a", "n.md", 1, "secret"), false).unwrap();
+    d.write(&draft("/a", "n.md", 1, "secret"), false).unwrap();
     let folder = dir.join(d.held().own.clone().unwrap());
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&dir), mode(&folder)), (0o700, 0o700));
@@ -141,7 +173,7 @@ fn drafts_are_private() {
 fn old_drafts_go_only_after_they_were_offered() {
     let dir = fsutil::tests::temp_dir("drafts-age");
     let first = Drafts::new(dir.clone());
-    first.write("main", &draft("/a", "n.md", 1, "old"), false).unwrap();
+    first.write(&draft("/a", "n.md", 1, "old"), false).unwrap();
     drop(first);
     let next = Drafts::new(dir);
     assert_eq!(next.list(NOW + 40 * DAY).len(), 1);
@@ -152,8 +184,8 @@ fn old_drafts_go_only_after_they_were_offered() {
 fn drafts_follow_a_rename_and_a_move() {
     let dir = fsutil::tests::temp_dir("drafts-moved");
     let (d, listed) = after_crash(&dir, |a| {
-        a.write("main", &draft("/a", "f/n.md", 1, "in folder"), false).unwrap();
-        a.write("main", &draft("/a", "fx.md", 2, "not in folder"), false).unwrap();
+        a.write(&draft("/a", "f/n.md", 1, "in folder"), false).unwrap();
+        a.write(&draft("/a", "fx.md", 2, "not in folder"), false).unwrap();
     });
     assert_eq!(listed.len(), 2);
     d.moved("/a", "f", "/b", "g").unwrap();
@@ -250,9 +282,11 @@ fn without_history_nothing_changes() {
     let kept = Kept::broken(&lib.dir);
     let d = lib.draft("n.md", text("typed"));
     for mode in [Mode::Restore, Mode::Anyway] {
-        assert!(matches!(lib.run(&kept, &d, mode), DraftOutcome::Kept { .. }));
+        assert!(matches!(lib.run(&kept, &d, mode), DraftOutcome::Kept { copy: true, .. }));
         assert_eq!(lib.file("n.md"), "disk");
     }
+    assert_eq!(lib.run(&kept, &d, Mode::Copy), done("n (my copy).md"));
+    assert_eq!(lib.file("n (my copy).md"), "typed");
 }
 
 #[test]

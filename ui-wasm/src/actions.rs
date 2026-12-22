@@ -797,6 +797,7 @@ impl Store {
             toast_err(e);
             return;
         }
+        self.draft_detach(root, path, None).await; // a new file of this name must not remove them
         let inside = |r: u32, p: &str| r == root && (p == path || p.starts_with(&format!("{path}/")));
         self.tabs.update(|t| t.retain(|x| !inside(x.root, &x.path)));
         self.persist_tabs();

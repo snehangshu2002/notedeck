@@ -75,6 +75,7 @@ impl Store {
                 }
             }
             Err(e) => {
+                self.draft_note_failed(&target, body).await;
                 self.notes_status.set("Save failed".into());
                 toast(format!("Couldn't save companion note: {e}"), "error");
             }
@@ -89,6 +90,11 @@ impl Store {
         let target = (root, path);
         self.notes_target.set(Some(target.clone()));
         if !self.notes_open.get_untracked() {
+            return;
+        }
+        // What the drawer had and could not save is not in the loaded text.
+        self.draft_detach(target.0, &target.1, Some("note")).await;
+        if self.notes_target.get_untracked().as_ref() != Some(&target) {
             return;
         }
         self.notes_dirty.set_value(false);
