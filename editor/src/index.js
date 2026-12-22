@@ -251,6 +251,8 @@ export function create(container, options = {}) {
     onStats: options.onStats || null,
     onStageHtml: options.onStageHtml || null,
     onReleaseHtml: options.onReleaseHtml || null,
+    onStageDiagram: options.onStageDiagram || null,
+    onDiagram: options.onDiagram || null,
     onScroll: options.onScroll || null,
     onEmbed: options.onEmbed || null,
     onPasteImage: options.onPasteImage || null,
@@ -468,6 +470,8 @@ export function create(container, options = {}) {
       createLivePreviewExtension(currentMode === 'live', () => ({
         onStageHtml: callbacks.onStageHtml,
         onReleaseHtml: callbacks.onReleaseHtml,
+        onStageDiagram: callbacks.onStageDiagram,
+        onDiagram: callbacks.onDiagram,
         onEmbed: callbacks.onEmbed,
         baseUrl,
       })),

@@ -712,6 +712,111 @@ class HtmlLiveWidget extends WidgetType {
   }
 }
 
+const DIAGRAM_MIN_HEIGHT = 80;
+const DIAGRAM_MAX_HEIGHT = 1200;
+const diagramHeights = new Map();
+
+/** A ```mermaid block, drawn in its own sandboxed frame (the host stages the page). The frame
+ *  has no access to the app: it only reports its height and asks for the Copy or save menu. */
+class MermaidWidget extends WidgetType {
+  constructor(source, getCallbacks) {
+    super();
+    this.source = source;
+    this.getCallbacks = getCallbacks;
+  }
+
+  // Not the position: typing above the block must not reload the frame.
+  eq(other) {
+    return other.source === this.source;
+  }
+
+  toDOM(view) {
+    const wrap = document.createElement('div');
+    wrap.className = 'nd-mermaid-widget';
+
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'nd-mermaid-edit';
+    edit.textContent = 'Edit';
+    edit.title = 'Edit the diagram source';
+    edit.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: view.posAtDOM(wrap) }, scrollIntoView: true });
+      view.focus();
+    });
+    wrap.appendChild(edit);
+
+    const iframe = document.createElement('iframe');
+    iframe.className = 'nd-mermaid-frame';
+    iframe.setAttribute('sandbox', 'allow-scripts');
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.title = 'Diagram';
+    iframe.style.height = `${diagramHeights.get(this.source) || 200}px`;
+    wrap.appendChild(iframe);
+
+    const host = view.dom.closest('[data-theme]');
+    const theme = () => (host && host.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
+    let token = null;
+    const release = [];
+    const onMessage = (e) => {
+      if (e.source !== iframe.contentWindow) return;
+      const d = e.data;
+      if (!d || d.nd !== true || d.token !== token) return;
+      if (d.type === 'size' && Number.isFinite(d.height)) {
+        const h = Math.max(DIAGRAM_MIN_HEIGHT, Math.min(DIAGRAM_MAX_HEIGHT, Math.ceil(d.height)));
+        iframe.style.height = `${h}px`;
+        if (diagramHeights.size > 200) diagramHeights.clear();
+        diagramHeights.set(this.source, h);
+        view.requestMeasure();
+      } else if (d.type === 'diagram' && typeof d.svg === 'string') {
+        const cb = this.getCallbacks().onDiagram;
+        if (cb) cb(d.svg);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    release.push(() => window.removeEventListener('message', onMessage));
+
+    if (host && typeof MutationObserver !== 'undefined') {
+      const watch = new MutationObserver(() => {
+        if (iframe.contentWindow && token) {
+          iframe.contentWindow.postMessage({ nd: true, token, type: 'theme', theme: theme() }, '*');
+        }
+      });
+      watch.observe(host, { attributes: true, attributeFilter: ['data-theme'] });
+      release.push(() => watch.disconnect());
+    }
+
+    wrap.__ndRelease = () => {
+      wrap.__ndGone = true;
+      release.forEach((f) => f());
+    };
+
+    const stage = this.getCallbacks().onStageDiagram;
+    Promise.resolve(stage(this.source, theme())).then((url) => {
+      if (!url) return;
+      const cbs = this.getCallbacks();
+      const drop = () => cbs.onReleaseHtml && cbs.onReleaseHtml(url);
+      if (wrap.__ndGone) {
+        drop();
+        return;
+      }
+      release.push(drop);
+      token = decodeURIComponent((url.split('__preview/')[1] || '').split('?')[0]);
+      iframe.src = url;
+    });
+    return wrap;
+  }
+
+  destroy(dom) {
+    if (dom.__ndRelease) dom.__ndRelease();
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class HorizontalRuleWidget extends WidgetType {
   eq() {
     return true;
@@ -803,6 +908,7 @@ function overlapsRange(ranges, from, to) {
 // ---------------------------------------------------------------------------
 
 function buildLiveDecorations(state, getHtmlLiveCallbacks) {
+  const getCallbacks = () => (getHtmlLiveCallbacks ? getHtmlLiveCallbacks() : {});
   const doc = state.doc;
   const decos = [];
   const blockReplaced = []; // { from, to } for multi-line replaced widgets
@@ -870,6 +976,27 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
               lineNo = endNo + 1;
               continue;
             }
+          }
+        }
+        // A ```mermaid block is drawn when the cursor is outside it.
+        if ((info === 'mermaid' || info.startsWith('mermaid ')) && getCallbacks().onStageDiagram) {
+          const close = new RegExp(`^\\s*${marker[0]}{${marker.length},}\\s*$`);
+          let endNo = lineNo + 1;
+          while (endNo <= doc.lines && !close.test(doc.line(endNo).text)) endNo++;
+          if (endNo <= doc.lines && !selectionTouches(state, line.from, doc.line(endNo).to)) {
+            const indent = /^\s*/.exec(text)[0].length;
+            const body = [];
+            for (let n = lineNo + 1; n < endNo; n++) {
+              const t = doc.line(n).text;
+              body.push(t.slice(Math.min(indent, t.length - t.trimStart().length)));
+            }
+            decos.push(
+              Decoration.replace({ widget: new MermaidWidget(body.join('\n'), getCallbacks), block: true })
+                .range(line.from, doc.line(endNo).to)
+            );
+            blockReplaced.push({ from: line.from, to: doc.line(endNo).to });
+            lineNo = endNo + 1;
+            continue;
           }
         }
         inFence = true;
