@@ -6,6 +6,8 @@
 //! as a string), and `Option`/default/skip attributes are unchanged. Types the UI only reads
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
+pub mod daily;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -83,6 +85,30 @@ pub struct Config {
     /// Version history: largest total size in MB (0: no size limit).
     #[serde(skip_serializing_if = "is_default_history_max_mb")]
     pub history_max_mb: u32,
+    /// Daily notes: the library they are in (0: the only one, else not chosen yet).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub daily_root: u32,
+    /// Folder of the daily notes in that library ("": its top folder).
+    #[serde(skip_serializing_if = "is_default_daily_folder")]
+    pub daily_folder: String,
+    /// File name of a daily note without `.md` (`daily::format_date`).
+    #[serde(skip_serializing_if = "is_default_daily_format")]
+    pub daily_format: String,
+    /// Template for a new daily note, a path in the templates library ("": none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub daily_template: String,
+    /// Library of the templates folder (0: the daily notes library).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub template_root: u32,
+    /// Folder whose files are templates.
+    #[serde(skip_serializing_if = "is_default_template_folder")]
+    pub template_folder: String,
+    /// Where quick capture writes: "daily" (today's note) or "inbox".
+    #[serde(skip_serializing_if = "is_default_capture_target")]
+    pub capture_target: String,
+    /// The inbox file, a path in the daily notes library.
+    #[serde(skip_serializing_if = "is_default_inbox_file")]
+    pub inbox_file: String,
 }
 
 const HISTORY_DAYS: u32 = 30;
@@ -94,6 +120,30 @@ fn is_default_history_days(days: &u32) -> bool {
 
 fn is_default_history_max_mb(mb: &u32) -> bool {
     *mb == HISTORY_MAX_MB
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_default_daily_folder(s: &str) -> bool {
+    s == "Daily"
+}
+
+fn is_default_daily_format(s: &str) -> bool {
+    s == "YYYY-MM-DD"
+}
+
+fn is_default_template_folder(s: &str) -> bool {
+    s == "Templates"
+}
+
+fn is_default_capture_target(s: &str) -> bool {
+    s == "daily"
+}
+
+fn is_default_inbox_file(s: &str) -> bool {
+    s == "Inbox.md"
 }
 
 /// One earlier version of a file.
@@ -137,6 +187,14 @@ impl Default for Config {
             latex_mains: Vec::new(),
             history_days: HISTORY_DAYS,
             history_max_mb: HISTORY_MAX_MB,
+            daily_root: 0,
+            daily_folder: "Daily".into(),
+            daily_format: "YYYY-MM-DD".into(),
+            daily_template: String::new(),
+            template_root: 0,
+            template_folder: "Templates".into(),
+            capture_target: "daily".into(),
+            inbox_file: "Inbox.md".into(),
         }
     }
 }
