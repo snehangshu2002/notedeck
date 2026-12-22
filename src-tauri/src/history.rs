@@ -18,13 +18,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use notedeck_types::{Config, HistoryVersion, CONFLICT_PREFIX};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 use crate::fsutil;
+use crate::keep::{self, Stamped};
 use crate::remote::{self, RemoteSpec};
 use crate::state::Loc;
 
@@ -35,6 +36,8 @@ const PRUNE_EVERY_SECS: i64 = 10 * 60;
 /// An unreferenced blob younger than this may still be waiting for its row.
 const ORPHAN_SECS: i64 = 60 * 60;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long an outside rename that was followed is remembered (see `History::rename`).
+const FOLLOWED_MEMORY: Duration = Duration::from_secs(60);
 const SCHEMA_VERSION: i64 = 1;
 /// `files.part`: the file itself, or its companion note.
 const FILE: &str = "";
@@ -91,6 +94,8 @@ struct Session {
     pruned: Option<i64>,
     /// Version id -> how many running operations made it: not to be pruned.
     held: HashMap<i64, usize>,
+    /// The outside renames followed lately: when, and old library, old path, new library, new path.
+    followed: Vec<(Instant, [String; 4])>,
 }
 
 pub struct History {
@@ -153,6 +158,47 @@ fn live_file(conn: &Connection, library: &str, path: &str, part: &str) -> Result
     )
     .optional()
     .map_err(db_err)
+}
+
+/// The live rows of a file, or of everything in a folder: (id, path, part).
+fn live_under(conn: &Connection, library: &str, path: &str) -> Result<Vec<(i64, String, String)>, String> {
+    let prefix = format!("{path}/");
+    // `substr`, not LIKE, so `_` and `%` in names mean only themselves. It counts characters.
+    let mut stmt = conn
+        .prepare("SELECT id, path, part FROM files WHERE library = ?1 AND trashed IS NULL AND (path = ?2 OR substr(path, 1, ?3) = ?4)")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![library, path, prefix.chars().count() as i64, prefix], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db_err)?;
+    rows.collect::<Result<_, _>>().map_err(db_err)
+}
+
+/// Give the rows `moving`, found under `old`, their new place. Whatever else is live there
+/// belongs to another file and is set aside, without a stamp: it never returns. Except a row
+/// that `arrived` (given its path) says belongs there, unless one of `moving` takes its place.
+fn move_rows(
+    tx: &Connection,
+    moving: &[(i64, String, String)],
+    old: &str,
+    library: &str,
+    new: &str,
+    now: i64,
+    arrived: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    for (id, path, part) in live_under(tx, library, new)? {
+        let taken = || moving.iter().any(|(_, from, p)| *p == part && from.get(old.len()..) == path.get(new.len()..));
+        if !moving.iter().any(|m| m.0 == id) && (!arrived(&path) || taken()) {
+            tx.execute("UPDATE files SET trashed = ?2 WHERE id = ?1", params![id, now]).map_err(db_err)?;
+        }
+    }
+    for (id, ..) in moving {
+        tx.execute(
+            "UPDATE files SET library = ?2, path = ?3 || substr(path, ?4) WHERE id = ?1",
+            params![id, library, new, old.chars().count() as i64 + 1],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 impl History {
@@ -310,14 +356,19 @@ impl History {
         Ok(Some(id))
     }
 
-    /// Log a failure; the first one of a session also comes back as a message for the user.
+    /// Log a failed snapshot; the first failure of a session also comes back as a message for
+    /// the user.
     fn failed(&self, what: &str, err: &str) -> Option<String> {
+        self.tell_once("Your file was saved, but NoteDeck could not keep its previous version in the history.", what, err)
+    }
+
+    fn tell_once(&self, message: &str, what: &str, err: &str) -> Option<String> {
         eprintln!("history: {what}: {err}");
         let mut session = self.session();
         if std::mem::replace(&mut session.told, true) {
             return None;
         }
-        Some(format!("Your file was saved, but NoteDeck could not keep its previous version in the history.\n\n{what}: {err}"))
+        Some(format!("{message}\n\n{what}: {err}"))
     }
 
     #[cfg(test)]
@@ -402,37 +453,153 @@ impl History {
         Ok(bytes)
     }
 
-    /// Move the history of a file, or of everything in a folder, to its new path, companion notes
-    /// included. Call it only
-    /// after the rename itself succeeded: whatever was at the destination is then gone, so its
-    /// history (for a folder, everything under it) is set aside as trashed, also when the
-    /// source has none.
-    #[allow(dead_code)] // B3: renames and moves.
-    pub fn rename(&self, library: &str, old: &str, new: &str, now: i64) -> Result<(), String> {
+    /// Move the history of a file, or of everything in a folder, to its new path, in the same
+    /// library or another, companion notes included. Call it only after the rename itself
+    /// succeeded: whatever was at the destination is then gone, so its history (for a folder,
+    /// everything under it) is set aside as trashed, also when the source has none.
+    pub fn rename(&self, old_library: &str, old: &str, new_library: &str, new: &str, now: i64) -> Result<(), String> {
         let (old, new) = (rel_key(old)?, rel_key(new)?);
-        if old == new || !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if (old_library == new_library && old == new) || !self.index_path().try_exists().map_err(|e| e.to_string())? {
             return Ok(());
         }
         let mut conn = self.open()?;
         let tx = immediate(&mut conn)?;
-        // `substr`, not LIKE, so `_` and `%` in names mean only themselves. It counts characters.
-        let under = |path: &str| -> Result<Vec<i64>, String> {
-            let prefix = format!("{path}/");
-            let mut stmt = tx
-                .prepare("SELECT id FROM files WHERE library = ?1 AND trashed IS NULL AND (path = ?2 OR substr(path, 1, ?3) = ?4)")
-                .map_err(db_err)?;
-            let rows = stmt.query_map(params![library, path, prefix.chars().count() as i64, prefix], |r| r.get(0)).map_err(db_err)?;
-            rows.collect::<Result<_, _>>().map_err(db_err)
+        let moving = live_under(&tx, old_library, &old)?;
+        // The watcher can see a rename made here before this runs: then some or all of the
+        // history is already at the destination, and must not be taken for another file's.
+        let followed = self.session().followed.clone();
+        let arrived = |path: &str| {
+            let below = path.get(new.len()..).unwrap_or_default();
+            let was = format!("{old}{below}");
+            followed.iter().any(|(t, m)| t.elapsed() < FOLLOWED_MEMORY && m.iter().eq([old_library, &was, new_library, path]))
         };
-        let moving = under(&old)?;
-        for id in under(&new)?.into_iter().filter(|id| !moving.contains(id)) {
-            tx.execute("UPDATE files SET trashed = ?2 WHERE id = ?1", params![id, now]).map_err(db_err)?;
+        move_rows(&tx, &moving, &old, new_library, &new, now, arrived)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Files another program renamed or moved (`keep::find_moves`). Unlike `rename`, a pair
+    /// whose old path has no history does nothing: the watcher reports a pair again for a
+    /// while, and the second time the history at the new path is the one just moved there.
+    pub fn follow(&self, library: &str, moves: &[(String, String)], exists: impl Fn(&str) -> bool, now: i64) -> Result<(), String> {
+        if moves.is_empty() || !self.index_path().try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
         }
-        for id in moving {
-            tx.execute("UPDATE files SET path = ?2 || substr(path, ?3) WHERE id = ?1", params![id, new, old.chars().count() as i64 + 1])
-                .map_err(db_err)?;
+        let mut conn = self.open()?;
+        let tx = immediate(&mut conn)?;
+        let at = Instant::now();
+        self.session().followed.retain(|(t, _)| t.elapsed() < FOLLOWED_MEMORY);
+        let done = (|| {
+            for (old, new) in moves {
+                let (old, new) = (rel_key(old)?, rel_key(new)?);
+                // The old name is in use again: not a rename (any more). A file system that
+                // ignores case finds a file under both names.
+                if old == new || !exists(&new) || (!old.eq_ignore_ascii_case(&new) && exists(&old)) {
+                    continue;
+                }
+                let moving = live_under(&tx, library, &old)?;
+                if !moving.is_empty() {
+                    move_rows(&tx, &moving, &old, library, &new, now, |_| false)?;
+                    // Before the commit: `rename` may run as soon as that is through.
+                    self.session().followed.push((at, [library.to_string(), old, library.to_string(), new]));
+                }
+            }
+            tx.commit().map_err(db_err)
+        })();
+        if done.is_err() {
+            self.session().followed.retain(|(t, _)| *t != at);
+        }
+        done
+    }
+
+    /// The history of a file, or of everything in a folder: (row, path). Call it before
+    /// trashing, then `set_aside`.
+    fn under(&self, library: &str, rel: &str) -> Result<Vec<(i64, String)>, String> {
+        let rel = rel_key(rel)?;
+        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+            return Ok(Vec::new());
+        }
+        Ok(live_under(&self.open()?, library, &rel)?.into_iter().map(|(id, path, _)| (id, path)).collect())
+    }
+
+    /// The files of these rows are in the trash. With the time and size a file had, its
+    /// history comes back when it does; without, it only waits to be pruned.
+    fn set_aside(&self, rows: &[(i64, Option<(i64, i64)>)], now: i64) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.open()?;
+        let tx = immediate(&mut conn)?;
+        for (id, stamp) in rows {
+            let (mtime, size) = stamp.unzip();
+            tx.execute(
+                "UPDATE files SET trashed = ?2, mtime = ?3, size = ?4 WHERE id = ?1 AND trashed IS NULL",
+                params![id, now, mtime, size],
+            )
+            .map_err(db_err)?;
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Make live again the history of files that are back at their path with the time and size
+    /// they had. All that match are one history from then on, together with what the path has
+    /// gathered in the meantime: versions are kept in the order they were made. Only what was
+    /// set aside before `before` counts, for a `stamp` that comes from an earlier listing.
+    pub fn restore_returned(&self, library: &str, stamp: impl Fn(&str) -> Option<(i64, i64, bool)>, before: i64) -> Result<(), String> {
+        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        let mut conn = self.open()?;
+        let aside: Vec<(i64, String, String, (i64, i64))> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, path, part, mtime, size FROM files
+                     WHERE library = ?1 AND trashed < ?2 AND mtime IS NOT NULL ORDER BY trashed DESC, id DESC",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![library, before], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, (r.get(3)?, r.get(4)?))))
+                .map_err(db_err)?;
+            rows.collect::<Result<_, _>>().map_err(db_err)?
+        };
+        let mut stamps: HashMap<&str, Option<(i64, i64, bool)>> = HashMap::new();
+        let back: Vec<_> = aside
+            .iter()
+            .filter(|(_, path, _, was)| {
+                stamps.entry(path).or_insert_with(|| stamp(path)).is_some_and(|(m, s, dir)| !dir && (m, s) == *was)
+            })
+            .collect();
+        if back.is_empty() {
+            return Ok(());
+        }
+        let tx = immediate(&mut conn)?;
+        let mut live = Vec::new();
+        for (id, path, part, _) in back {
+            // Another process may have been here first.
+            let waiting: bool = tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM files WHERE id = ?1 AND trashed IS NOT NULL)", [id], |r| r.get(0))
+                .map_err(db_err)?;
+            if !waiting {
+                continue;
+            }
+            match live_file(&tx, library, path, part)? {
+                Some(into) => {
+                    tx.execute("UPDATE versions SET file = ?2 WHERE file = ?1", [*id, into]).map_err(db_err)?;
+                    tx.execute("DELETE FROM files WHERE id = ?1", [id]).map_err(db_err)?;
+                    live.push(into);
+                }
+                None => {
+                    tx.execute("UPDATE files SET trashed = NULL, mtime = NULL, size = NULL WHERE id = ?1", [id]).map_err(db_err)?;
+                    live.push(*id);
+                }
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        // The returned content is new to this session: keep it before the next save.
+        let mut session = self.session();
+        for id in live {
+            session.taken.remove(&id);
+        }
+        Ok(())
     }
 
     /// Apply the limits, then delete content that no version uses. `keep` is a version that
@@ -632,6 +799,12 @@ impl Drop for Batch {
     }
 }
 
+/// What `Keeper::before_trash` found, for `Keeper::after_trash`.
+pub struct Aside {
+    rel: String,
+    rows: Result<Vec<(i64, Option<(i64, i64)>)>, String>,
+}
+
 /// The history as a writer of one library's files sees it: a command makes one and hands it to
 /// whatever writes. Clones share the message for the user, which the command shows afterwards.
 /// `rel` is always the library-relative path of the file that is written.
@@ -719,6 +892,75 @@ impl Keeper {
         if taken.is_some() && self.history.prune_due(self.now) {
             self.history.prune_in_background(self.now, self.limits, taken);
         }
+    }
+
+    /// After `old` was renamed or moved to `new` in this library: its history goes along.
+    /// Never fails, the file has already moved.
+    pub fn moved(&self, old: &str, new: &str) {
+        self.moved_between(&self.library, old, new);
+    }
+
+    /// `moved` for a file that came from the library at `from`.
+    pub fn moved_from(&self, from: &str, old: &str, new: &str) {
+        self.moved_between(&library_key(from), old, new);
+    }
+
+    fn moved_between(&self, from: &Result<String, String>, old: &str, new: &str) {
+        let done = match (from, &self.library) {
+            (Ok(from), Ok(to)) => self.history.rename(from, old, to, new, self.now),
+            (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+        };
+        self.unfollowed(new, done);
+    }
+
+    /// Before `rel` is trashed: its history, and that of what is in it, with the time and size
+    /// each file has now.
+    pub fn before_trash(&self, rel: &str, stamp: impl Fn(&str) -> Option<(i64, i64, bool)>) -> Aside {
+        let rows = self.library.clone().and_then(|library| self.history.under(&library, rel));
+        let mut stamps: HashMap<String, Option<(i64, i64)>> = HashMap::new();
+        let rows = rows.map(|rows| {
+            rows.into_iter()
+                .map(|(id, path)| {
+                    let now = || stamp(&path).filter(|s| !s.2).map(|(m, s, _)| (m, s));
+                    let found = *stamps.entry(path.clone()).or_insert_with(now);
+                    (id, found)
+                })
+                .collect()
+        });
+        Aside { rel: rel.to_string(), rows }
+    }
+
+    /// The trashing succeeded: set the history aside. Never fails.
+    pub fn after_trash(&self, aside: Aside) {
+        let done = aside.rows.and_then(|rows| self.history.set_aside(&rows, crate::db::now()));
+        self.unfollowed(&aside.rel, done);
+    }
+
+    fn unfollowed(&self, rel: &str, done: Result<(), String>) {
+        if let Err(e) = done {
+            let message = "Your file was changed as you asked, but NoteDeck could not update its version history.";
+            self.tell(self.history.tell_once(message, rel, &e));
+        }
+    }
+
+    /// For the watcher, the full index and the SSH listing: `gone` and `fresh` are what another
+    /// program removed and added. Renamed files take their history along, then returned files
+    /// get theirs back (see `restore_returned` for `before`). Failures are only logged.
+    pub fn outside_changes(&self, gone: &[Stamped], fresh: &[Stamped], stamp: impl Fn(&str) -> Option<(i64, i64, bool)>, before: i64) {
+        let log = |done: Result<(), String>| {
+            if let Err(e) = done {
+                eprintln!("history: cannot follow changed files: {e}");
+            }
+        };
+        let library = match &self.library {
+            Ok(library) => library,
+            Err(e) => return log(Err(e.clone())),
+        };
+        if !gone.is_empty() && !fresh.is_empty() {
+            let moves = keep::find_moves(gone, fresh);
+            log(self.history.follow(library, &moves, |p| stamp(p).is_some(), self.now));
+        }
+        log(self.history.restore_returned(library, &stamp, before));
     }
 
     /// Keep `bytes` now, before something that must not happen if this fails.
@@ -1062,7 +1304,7 @@ mod tests {
         // Left behind by a file that was deleted outside the app.
         keep(&h, "new_%/é.md", "stale", NOW);
 
-        h.rename(LIB, "a_b%", "new_%", NOW + 1).unwrap();
+        h.rename(LIB, "a_b%", LIB, "new_%", NOW + 1).unwrap();
         assert_eq!(contents(&h, LIB, "new_%/é.md"), ["inside"]);
         assert_eq!(contents(&h, LIB, "new_%/deep/two.md"), ["deeper"]);
         assert!(h.list(LIB, "a_b%/é.md").unwrap().is_empty());
@@ -1070,12 +1312,12 @@ mod tests {
         assert_eq!(contents(&h, LIB, "a_b%c.md"), ["sibling"]);
         assert_eq!(contents(&h, "/other", "a_b%/é.md"), ["other library"]);
 
-        h.rename(LIB, "a_b%c.md", "100%_done.md", NOW + 2).unwrap();
+        h.rename(LIB, "a_b%c.md", LIB, "100%_done.md", NOW + 2).unwrap();
         assert_eq!(contents(&h, LIB, "100%_done.md"), ["sibling"]);
-        h.rename(LIB, "100%_done.md", "100%_Done.md", NOW + 3).unwrap();
+        h.rename(LIB, "100%_done.md", LIB, "100%_Done.md", NOW + 3).unwrap();
         assert_eq!(contents(&h, LIB, "100%_Done.md"), ["sibling"]);
         // The same path to itself changes nothing.
-        h.rename(LIB, "100%_Done.md", "./100%_Done.md", NOW + 4).unwrap();
+        h.rename(LIB, "100%_Done.md", LIB, "./100%_Done.md", NOW + 4).unwrap();
         assert_eq!(contents(&h, LIB, "100%_Done.md"), ["sibling"]);
     }
 
@@ -1095,8 +1337,8 @@ mod tests {
         keep(&h, "dir/x.md", "gone x", NOW);
         keep(&h, "dir/deep/y.md", "gone y", NOW);
         keep(&h, "dirt.md", "neighbour", NOW);
-        h.rename(LIB, "fresh.md", "a.md", NOW + 1).unwrap();
-        h.rename(LIB, "other-dir", "dir", NOW + 1).unwrap();
+        h.rename(LIB, "fresh.md", LIB, "a.md", NOW + 1).unwrap();
+        h.rename(LIB, "other-dir", LIB, "dir", NOW + 1).unwrap();
         for path in ["a.md", "dir/x.md", "dir/deep/y.md"] {
             assert!(h.list(LIB, path).unwrap().is_empty(), "{path}");
         }
@@ -1308,9 +1550,127 @@ mod tests {
         };
         assert_eq!(contents(&h, &key, "a.md"), ["file text"]);
         assert_eq!(notes("a.md"), ["note text"]);
-        h.rename(&key, "a.md", "b.md", NOW + 1).unwrap();
+        h.rename(&key, "a.md", &key, "b.md", NOW + 1).unwrap();
         assert_eq!(contents(&h, &key, "b.md"), ["file text"]);
         assert_eq!(notes("b.md"), ["note text"]);
         assert!(h.list(&key, "a.md").unwrap().is_empty() && notes("a.md").is_empty());
+    }
+
+    fn stamps(files: &[(&str, i64, i64)]) -> Vec<Stamped> {
+        files.iter().map(|(p, m, s)| (p.to_string(), *m, *s)).collect()
+    }
+
+    #[test]
+    fn a_pair_seen_again_leaves_the_moved_history_alone() {
+        let (_tmp, h) = store("follow-again");
+        keep(&h, "a.md", "a v1", NOW);
+        let moves = [("a.md".to_string(), "b.md".to_string())];
+        let exists = |p: &str| p == "b.md";
+        h.follow(LIB, &moves, exists, NOW + 1).unwrap();
+        keep(&h, "b.md", "b v2", NOW + 2);
+        h.follow(LIB, &moves, exists, NOW + 3).unwrap();
+        // The app's own rename, when the watcher was quicker than it.
+        h.rename(LIB, "a.md", LIB, "b.md", NOW + 4).unwrap();
+        assert_eq!(contents(&h, LIB, "b.md"), ["b v2", "a v1"]);
+        // The old name in use again: not a rename.
+        keep(&h, "a.md", "another a", NOW + 5);
+        h.follow(LIB, &moves, |_| true, NOW + 6).unwrap();
+        assert_eq!(contents(&h, LIB, "a.md"), ["another a"]);
+        assert_eq!(contents(&h, LIB, "b.md"), ["b v2", "a v1"]);
+        // Onto history of its own: that was another file's.
+        keep(&h, "c.md", "c v1", NOW + 7);
+        h.follow(LIB, &[("c.md".into(), "b.md".into())], |p| p == "b.md", NOW + 8).unwrap();
+        assert_eq!(contents(&h, LIB, "b.md"), ["c v1"]);
+        assert_eq!(set_aside(&h, "b.md").len(), 2);
+    }
+
+    #[test]
+    fn a_listing_made_before_the_trashing_brings_nothing_back_and_aside_history_is_pruned() {
+        let (tmp, h) = store("follow-listing");
+        let root = tmp.0.to_string_lossy().into_owned();
+        let (keeper, key) = (Keeper::new(&h, &root, NONE, NOW), library_key(&root).unwrap());
+        keep(&h, "none.md", "unused", NOW);
+        h.rename(LIB, "none.md", &key, "a.md", NOW).unwrap();
+        let there = |_: &str| Some((7, 6, false));
+        keeper.after_trash(keeper.before_trash("a.md", there));
+        keeper.outside_changes(&[], &[], there, 0);
+        assert!(h.list(&key, "a.md").unwrap().is_empty());
+        keeper.outside_changes(&[], &[], there, i64::MAX);
+        assert_eq!(contents(&h, &key, "a.md"), ["unused"]);
+
+        // Without a stamp, as for a file that was already gone, it never returns.
+        keeper.after_trash(keeper.before_trash("a.md", |_| None));
+        keeper.outside_changes(&[], &[], there, i64::MAX);
+        assert!(h.list(&key, "a.md").unwrap().is_empty());
+
+        h.rename(&key, "a.md", &key, "x", NOW).unwrap();
+        keep(&h, "none.md", "of x", NOW);
+        h.rename(LIB, "none.md", &key, "x", NOW).unwrap();
+        let renamed = |p: &str| (p == "y").then_some((1, 1, false));
+        keeper.outside_changes(&stamps(&[("x", 1, 1)]), &stamps(&[("y", 1, 1)]), renamed, i64::MAX);
+        assert_eq!(contents(&h, &key, "y"), ["of x"]);
+        assert_eq!(set_aside(&h, "a.md"), ["unused"]);
+        h.prune(NOW + 100 * 86_400, Limits { days: 30, max_bytes: 0 }, None).unwrap();
+        assert!(set_aside(&h, "a.md").is_empty());
+    }
+
+    #[test]
+    fn a_folder_rename_keeps_what_the_watcher_already_followed() {
+        let (_tmp, h) = store("follow-folder");
+        keep(&h, "dir/x.md", "x v1", NOW);
+        keep(&h, "dir/y.md", "y v1", NOW);
+        keep(&h, "new/z.md", "gone z", NOW);
+        h.follow(LIB, &[("dir/x.md".into(), "new/x.md".into())], |p| p == "new/x.md", NOW + 1).unwrap();
+        h.rename(LIB, "dir", LIB, "new", NOW + 2).unwrap();
+        assert_eq!(contents(&h, LIB, "new/x.md"), ["x v1"]);
+        assert_eq!(contents(&h, LIB, "new/y.md"), ["y v1"]);
+        assert!(h.list(LIB, "new/z.md").unwrap().is_empty());
+        // All followed already.
+        h.rename(LIB, "dir", LIB, "new", NOW + 3).unwrap();
+        assert_eq!(contents(&h, LIB, "new/x.md"), ["x v1"]);
+
+        // The old name has history again: that one moves there, the followed one makes way.
+        keep(&h, "a.md", "first a", NOW + 4);
+        h.follow(LIB, &[("a.md".into(), "b.md".into())], |p| p == "b.md", NOW + 5).unwrap();
+        keep(&h, "a.md", "second a", NOW + 6);
+        h.rename(LIB, "a.md", LIB, "b.md", NOW + 7).unwrap();
+        assert_eq!(contents(&h, LIB, "b.md"), ["second a"]);
+        assert_eq!(set_aside(&h, "b.md"), ["first a"]);
+    }
+
+    #[test]
+    fn a_followed_pair_is_remembered_before_it_is_committed_and_not_if_that_fails() {
+        let (_tmp, h) = store("follow-memory");
+        keep(&h, "a.md", "a v1", NOW);
+        let moves = [("a.md".to_string(), "b.md".to_string()), ("c.md".to_string(), "d.md".to_string())];
+        // Asked about the second pair, the first is moved and not yet committed.
+        let remembered = std::cell::Cell::new(0);
+        let exists = |p: &str| {
+            if p == "d.md" {
+                remembered.set(h.session().followed.len());
+            }
+            p == "b.md" || p == "d.md"
+        };
+        h.follow(LIB, &moves, exists, NOW + 1).unwrap();
+        assert_eq!(remembered.get(), 1);
+
+        keep(&h, "e.md", "e v1", NOW + 2);
+        let bad = [("e.md".to_string(), "f.md".to_string()), ("..".to_string(), "g.md".to_string())];
+        assert!(h.follow(LIB, &bad, |p| p == "f.md", NOW + 3).is_err());
+        assert_eq!(contents(&h, LIB, "e.md"), ["e v1"]);
+        assert_eq!(h.session().followed.len(), 1);
+    }
+
+    #[test]
+    fn a_rename_that_cannot_be_followed_does_not_keep_files_from_returning() {
+        let (tmp, h) = store("follow-fails");
+        let root = tmp.0.to_string_lossy().into_owned();
+        let (keeper, key) = (Keeper::new(&h, &root, NONE, NOW), library_key(&root).unwrap());
+        keep(&h, "none.md", "unused", NOW);
+        h.rename(LIB, "none.md", &key, "a.md", NOW).unwrap();
+        let there = |p: &str| (p == "a.md").then_some((7, 6, false));
+        keeper.after_trash(keeper.before_trash("a.md", there));
+        keeper.outside_changes(&stamps(&[("..", 1, 1)]), &stamps(&[("y", 1, 1)]), there, i64::MAX);
+        assert_eq!(contents(&h, &key, "a.md"), ["unused"]);
     }
 }

@@ -9,6 +9,7 @@ use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db;
+use crate::history::Keeper;
 use crate::indexer;
 use crate::keep::{self, Stamped};
 use crate::library::{is_ignored_dir, is_skipped, stamp};
@@ -47,6 +48,34 @@ fn new_file(root: &Path, db: &Db, abs: &Path) -> Option<Stamped> {
     db::file_stamp(&conn, &rel).is_none().then_some((rel, mtime, size))
 }
 
+/// Files seen to go, or to appear, and when.
+type Seen = Vec<(Instant, Stamped)>;
+
+/// Carry what belongs to renamed and returned files.
+fn carry(root: &Path, db: &Db, adjacent: bool, history: Option<&Keeper>, gone: &mut Seen, fresh: &mut Seen) {
+    let list = |v: &Seen| v.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>();
+    let (went, came) = (list(gone), list(fresh));
+    let stamp = |p: &str| keep::local_stamp(root, p);
+    {
+        let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = keep::follow_moves(&mut conn, root, adjacent, &went, &came);
+        let _ = keep::restore_returned(&mut conn, root, adjacent, stamp);
+    }
+    // After the lock: the history store can be busy for seconds.
+    if let Some(keeper) = history {
+        keeper.outside_changes(&went, &came, stamp, i64::MAX);
+    }
+    // Done with the pairs just followed: left in the lists, their names would make the next
+    // rename of the same file look ambiguous. A new name that is gone again stays, as nothing
+    // could be followed to it.
+    for (old, new) in keep::find_moves(&went, &came) {
+        if stamp(&new).is_some() {
+            gone.retain(|(_, f)| f.0 != old);
+            fresh.retain(|(_, f)| f.0 != new);
+        }
+    }
+}
+
 pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<WatchHandle> {
     let root_cb = root.clone();
     // A rename arrives as one file gone and one new, not always in the same batch.
@@ -81,12 +110,8 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
         }
         if changed {
             let adjacent = app.state::<AppState>().adjacent_sidecars();
-            let list = |v: &[(Instant, Stamped)]| v.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>();
-            {
-                let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = keep::follow_moves(&mut conn, &root_cb, adjacent, &list(&gone), &list(&fresh));
-                let _ = keep::restore_returned(&mut conn, &root_cb, adjacent, |p| keep::local_stamp(&root_cb, p));
-            }
+            let history = crate::commands::keeper(&app.state::<AppState>(), root_id).ok();
+            carry(&root_cb, &db, adjacent, history.as_ref(), &mut gone, &mut fresh);
             let _ = app.emit("library-changed", root_id);
         }
     })
@@ -142,6 +167,58 @@ mod tests {
         assert!(skip("sub/node_modules/gone.js"), "deleted files in ignored folders are skipped too");
         assert!(!skip("build"));
         assert!(!skip("notes"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_later_batch_follows_a_renamed_file_on() {
+        let dir = temp_dir("chain");
+        for name in ["a.md", "plain.md", "one.md"] {
+            fs::write(dir.join(name), format!("text of {name}")).unwrap();
+        }
+        fs::write(dir.join("two.md"), "text of one.md").unwrap();
+        let kept = crate::history::testing::Kept::new(&dir);
+        for name in ["a.md", "plain.md", "one.md"] {
+            kept.keeper.force(name, format!("{name} v1").as_bytes(), "save").unwrap();
+        }
+        let db: Db = std::sync::Arc::new(std::sync::Mutex::new(db::open(&dir).unwrap()));
+        db::set_tags(&mut db.lock().unwrap(), "a.md", &["x".into()]).unwrap();
+        let tags = |p: &str| db::get_tags(&db.lock().unwrap(), p).unwrap().len();
+        let seen = |p: &str, s: (i64, i64)| (Instant::now(), (p.to_string(), s.0, s.1));
+        let stamp_of = |p: &str| stamp(&dir.join(p)).unwrap();
+        let (mut gone, mut fresh) = (Vec::new(), Vec::new());
+
+        // One rename per batch, with the lists kept in between as the watcher does.
+        let rename = |from: &str, to: &str, gone: &mut Seen, fresh: &mut Seen| {
+            let at = stamp_of(from);
+            fs::rename(dir.join(from), dir.join(to)).unwrap();
+            gone.push(seen(from, at));
+            fresh.push(seen(to, at));
+            carry(&dir, &db, false, Some(&kept.next_command()), gone, fresh);
+        };
+        rename("a.md", "b.md", &mut gone, &mut fresh);
+        rename("b.md", "c.md", &mut gone, &mut fresh);
+        assert_eq!(kept.of("c.md"), [b"a.md v1"]);
+        assert_eq!(tags("c.md"), 1);
+        rename("c.md", "a.md", &mut gone, &mut fresh);
+        rename("a.md", "d.md", &mut gone, &mut fresh);
+        assert_eq!(kept.of("d.md"), [b"a.md v1"]);
+        assert_eq!(tags("d.md"), 1);
+        // Also for a file without tags or notes, renamed there and back.
+        rename("plain.md", "other.md", &mut gone, &mut fresh);
+        rename("other.md", "plain.md", &mut gone, &mut fresh);
+        assert_eq!(kept.of("plain.md"), [b"plain.md v1"]);
+        assert!(gone.is_empty() && fresh.is_empty(), "followed pairs are done with");
+
+        // Two candidates: they stay, for a later batch to tell apart.
+        let at = stamp_of("one.md");
+        fs::rename(dir.join("one.md"), dir.join("e.md")).unwrap();
+        fs::rename(dir.join("two.md"), dir.join("f.md")).unwrap();
+        gone.push(seen("one.md", at));
+        fresh.extend([seen("e.md", at), seen("f.md", at)]);
+        carry(&dir, &db, false, Some(&kept.keeper), &mut gone, &mut fresh);
+        assert_eq!((gone.len(), fresh.len()), (1, 2));
+        assert_eq!(kept.of("one.md"), [b"one.md v1"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

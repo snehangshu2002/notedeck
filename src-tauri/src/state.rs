@@ -61,6 +61,23 @@ impl AppState {
         })
     }
 
+    /// A state with local libraries `roots` (ids from 1) and everything else under `dir`.
+    #[cfg(test)]
+    pub fn for_test(dir: &Path, roots: &[&Path]) -> Self {
+        let roots = (1..).zip(roots).map(|(id, p)| Root { id, path: p.to_string_lossy().into_owned(), name: format!("{id}") });
+        AppState {
+            config: Mutex::new(Config { roots: roots.collect(), ..Config::default() }),
+            config_path: dir.join("config.json"),
+            cache_dir: dir.join("cache"),
+            history: Arc::new(History::new(dir.join("data/history"))),
+            data_dir: dir.join("data"),
+            notice: Mutex::new(None),
+            dbs: Mutex::new(HashMap::new()),
+            watchers: Mutex::new(HashMap::new()),
+            remotes: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub fn save_config(&self) -> Result<(), String> {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;

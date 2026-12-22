@@ -12,12 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::fsutil;
+use crate::history::Keeper;
 use crate::library::{is_hidden, kind_of};
 use crate::sftp::{Attrs, Sftp, SftpError, SshTarget};
-use crate::state::Db;
+use crate::state::{AppState, Db};
 use notedeck_types::Node;
 
 /// How often an open SSH library is checked for changes made elsewhere.
@@ -635,6 +636,8 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
         let mut last: Option<HashMap<String, (i64, u64, bool)>> = None;
         let mut was_down = false;
         while !lib.stopped.load(Ordering::SeqCst) {
+            let scanned = crate::db::now();
+            let history = || crate::commands::keeper(&app.state::<AppState>(), lib.id).ok();
             match lib.scan() {
                 Ok(tree) => {
                     let snap = snapshot(&tree);
@@ -649,7 +652,7 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                                 }
                                 crate::remote::index_one(&lib, &db, &n.path);
                             }
-                            carry_data(&lib, &db, &HashMap::new(), &snap);
+                            carry_data(&lib, &db, &HashMap::new(), &snap, history().as_ref(), scanned);
                             prune_index(&db, &snap);
                             {
                                 let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -665,7 +668,7 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                                         index_one(&lib, &db, &n.path);
                                     }
                                 }
-                                carry_data(&lib, &db, prev, &snap);
+                                carry_data(&lib, &db, prev, &snap, history().as_ref(), scanned);
                                 prune_index(&db, &snap);
                                 let _ = app.emit("library-changed", lib.id);
                             }
@@ -694,14 +697,23 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
 
 type Snapshot = HashMap<String, (i64, u64, bool)>;
 
-/// Tags and notes follow files renamed on the server, or taken back out of `.notedeck/trash`.
-fn carry_data(lib: &RemoteLib, db: &Db, prev: &Snapshot, snap: &Snapshot) {
+/// Tags, notes and history follow files renamed on the server, or taken back out of
+/// `.notedeck/trash`. `scanned` is when the listing behind `snap` was started.
+fn carry_data(lib: &RemoteLib, db: &Db, prev: &Snapshot, snap: &Snapshot, history: Option<&Keeper>, scanned: i64) {
     let only_in = |a: &Snapshot, b: &Snapshot| -> Vec<crate::keep::Stamped> {
         a.iter().filter(|(p, v)| !v.2 && !b.contains_key(*p)).map(|(p, v)| (p.clone(), v.0, v.1 as i64)).collect()
     };
-    let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = crate::keep::follow_moves(&mut conn, &lib.local, false, &only_in(prev, snap), &only_in(snap, prev));
-    let _ = crate::keep::restore_returned(&mut conn, &lib.local, false, |p| snap.get(p).map(|v| (v.0, v.1 as i64, v.2)));
+    let (gone, fresh) = (only_in(prev, snap), only_in(snap, prev));
+    let stamp = |p: &str| snap.get(p).map(|v| (v.0, v.1 as i64, v.2));
+    {
+        let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::keep::follow_moves(&mut conn, &lib.local, false, &gone, &fresh);
+        let _ = crate::keep::restore_returned(&mut conn, &lib.local, false, stamp);
+    }
+    if let Some(keeper) = history {
+        // A file trashed after the listing was made is still in it.
+        keeper.outside_changes(&gone, &fresh, stamp, scanned);
+    }
 }
 
 /// Drop index rows of files that are gone from the server.

@@ -54,7 +54,9 @@ pub fn run_in_background(job: impl FnOnce() + Send + 'static) {
 
 /// Full scan: index new/changed files, drop deleted ones, and resolve link targets. Tags and
 /// notes follow files that were renamed outside, or put back from the trash, since the last scan.
-pub fn index_root(root: &Path, db: &Db, adjacent: bool) {
+///
+/// Returns the files that vanished and appeared since the last index, for the version history.
+pub fn index_root(root: &Path, db: &Db, adjacent: bool) -> (Vec<keep::Stamped>, Vec<keep::Stamped>) {
     let known: HashSet<String> = {
         let conn = db.lock().unwrap_or_else(|e| e.into_inner());
         db::all_indexed_paths(&conn).unwrap_or_default().into_iter().collect()
@@ -89,6 +91,7 @@ pub fn index_root(root: &Path, db: &Db, adjacent: bool) {
     let _ = keep::follow_moves(&mut conn, root, adjacent, &gone, &fresh);
     let _ = keep::restore_returned(&mut conn, root, adjacent, |p| keep::local_stamp(root, p));
     resolve_all_links(&mut conn);
+    (gone, fresh)
 }
 
 /// Index one file if it changed since it was last indexed (and re-resolve links).

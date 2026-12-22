@@ -84,9 +84,17 @@ pub fn activate_root(app: &AppHandle, root: &Root) {
     let id = root.id;
     indexer::run_in_background(move || {
         let adjacent = app2.state::<AppState>().adjacent_sidecars();
-        indexer::index_root(&path, &db, adjacent);
+        index_and_follow(&app2, id, &path, &db, adjacent);
         let _ = app2.emit("index-done", id);
     });
+}
+
+/// A full index of a local library, then the history of what changed since the last one.
+fn index_and_follow(app: &AppHandle, root: u32, path: &Path, db: &crate::state::Db, adjacent: bool) {
+    let (gone, fresh) = indexer::index_root(path, db, adjacent);
+    if let Ok(keeper) = keeper(&app.state::<AppState>(), root) {
+        keeper.outside_changes(&gone, &fresh, |p| keep::local_stamp(path, p), i64::MAX);
+    }
 }
 
 // ------------------------------------------------------------------ config
@@ -631,6 +639,7 @@ fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String,
             return Ok(RenameResult { path, updated_links: 0 });
         }
         lib.rename(&path, &new_rel)?;
+        keeper.moved(&path, &new_rel);
         return remote_renamed(state, root, &path, &new_rel);
     }
     let src = state.resolve_entry(root, &path)?;
@@ -642,9 +651,11 @@ fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String,
         return Err(format!("“{name}” already exists"));
     }
     let is_dir = src.is_dir();
-    fs::rename(&src, &dst).map_err(e)?;
     let root_path = state.root_path(root)?;
+    fs::rename(&src, &dst).map_err(e)?;
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
+    // Before the links are rewritten: that keeps versions under the new paths.
+    keeper.moved(&path, &new_rel);
     let adjacent = state.adjacent_sidecars();
     let db = state.db(root)?;
     let mut conn = lock(&db);
@@ -682,6 +693,7 @@ fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, d
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let dst = lib.unique_rel(dest_dir.trim_matches('/'), &name)?;
         lib.rename(&path, &dst)?;
+        keeper.moved(&path, &dst);
         return remote_renamed(state, root, &path, &dst);
     }
     let src = state.resolve_entry(root, &path)?;
@@ -689,9 +701,10 @@ fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, d
     let name = src.file_name().ok_or("bad path")?.to_string_lossy().into_owned();
     let is_dir = src.is_dir();
     let dst = unique_path(&dir, &name);
-    move_path(&src, &dst).map_err(e)?;
     let root_path = state.root_path(root)?;
+    move_path(&src, &dst).map_err(e)?;
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
+    keeper.moved(&path, &new_rel);
     let adjacent = state.adjacent_sidecars();
     let db = state.db(root)?;
     let mut conn = lock(&db);
@@ -706,10 +719,18 @@ fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, d
 
 #[tauri::command]
 pub async fn trash_entry(app: AppHandle, root: u32, path: String) -> R<()> {
-    blocking(move || trash_entry_sync(&app.state::<AppState>(), root, path)).await
+    let keeper = keeper(&app.state::<AppState>(), root)?;
+    blocking(move || {
+        let system_trash = |p: &Path| trash::delete(p).map_err(|err| format!("Could not move to trash: {err}"));
+        let trashed = trash_entry_sync(&app.state::<AppState>(), &keeper, root, path, system_trash);
+        tell_history(&app, &keeper);
+        trashed
+    })
+    .await
 }
 
-fn trash_entry_sync(state: &AppState, root: u32, path: String) -> R<()> {
+/// `system_trash` disposes of a local file or folder.
+fn trash_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, system_trash: impl Fn(&Path) -> R<()>) -> R<()> {
     if path.is_empty() {
         return Err("Cannot delete library root".into());
     }
@@ -720,13 +741,17 @@ fn trash_entry_sync(state: &AppState, root: u32, path: String) -> R<()> {
     let items = match state.loc(root)? {
         Loc::Remote(lib) => {
             let items = keep::before_trash(&lock(&db), &path, |p| lib.stamp(p))?;
+            let history = keeper.before_trash(&path, |p| lib.stamp(p));
             lib.trash(&path)?;
+            keeper.after_trash(history);
             items
         }
         Loc::Local(local) => {
             let abs = state.resolve_entry(root, &path)?;
             let items = keep::before_trash(&lock(&db), &path, |p| keep::local_stamp(&local, p))?;
-            trash::delete(&abs).map_err(|err| format!("Could not move to trash: {err}"))?;
+            let history = keeper.before_trash(&path, |p| keep::local_stamp(&local, p));
+            system_trash(&abs)?;
+            keeper.after_trash(history);
             items
         }
     };
@@ -736,98 +761,127 @@ fn trash_entry_sync(state: &AppState, root: u32, path: String) -> R<()> {
 }
 
 #[tauri::command]
-pub async fn import_files(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    root: u32,
-    dest_dir: String,
-    files: Vec<String>,
-    mode: String,
-) -> R<Vec<String>> {
-    if let Some(lib) = state.remote(root) {
-        return blocking(move || {
-            let mut out = Vec::new();
-            for f in files {
-                let src = PathBuf::from(&f);
-                let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                let dst = lib.unique_rel(dest_dir.trim_matches('/'), &name)?;
-                let plan = plan_upload(&src).map_err(|err| format!("Nothing was uploaded. {err}"))?;
-                upload(&lib, &plan, &dst).map_err(|err| {
-                    format!("{f}: {err}. The original is untouched; part of it may already be on the server as “{dst}”.")
-                })?;
-                if mode == "move" {
-                    let data = leaving_library(&app, root, &src);
-                    if plan_upload(&src).as_ref() != Ok(&plan) {
-                        return Err(format!("“{name}” changed while it was uploaded, so the original was kept. The server has a copy as “{dst}”."));
-                    }
-                    trash::delete(&src).map_err(|err| {
-                        format!("“{name}” was uploaded, but the original could not be moved to the trash and is still there: {err}")
-                    })?;
-                    enter_library(&app, data, root, &dst)?;
-                }
-                out.push(dst);
-            }
-            Ok(out)
-        })
-        .await;
-    }
-    let root_path = state.root_path(root)?;
-    let dir = state.resolve(root, &dest_dir)?;
-    let db = state.db(root)?;
-    let adjacent = state.adjacent_sidecars();
+pub async fn import_files(app: AppHandle, root: u32, dest_dir: String, files: Vec<String>, mode: String) -> R<Vec<String>> {
+    let keeper = keeper(&app.state::<AppState>(), root)?;
     blocking(move || {
-        let canon_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
-        let mut out = Vec::new();
-        for f in files {
-            let src = PathBuf::from(&f);
-            let Some(name) = src.file_name() else { continue };
-            let name_str = name.to_string_lossy();
-            // A link is moved as a link, so only its folder is resolved.
-            let canon_src = src.parent().and_then(|p| fs::canonicalize(p).ok()).map(|p| p.join(name));
-            let inside_root = canon_src
-                .as_ref()
-                .map(|c| c.starts_with(&canon_root))
-                .unwrap_or(false);
-
-            if inside_root && mode == "move" {
-                let canon = canon_src.unwrap();
-                let Some(old_rel) = to_rel(&canon_root, &canon) else {
-                    continue;
-                };
-                if old_rel.is_empty() || parent_rel(&old_rel) == dest_dir {
-                    continue;
-                }
-                if dest_dir == old_rel || dest_dir.starts_with(&format!("{old_rel}/")) {
-                    return Err("Cannot move a folder into itself".into());
-                }
-                let dst = unique_path(&dir, &name_str);
-                move_path(&canon, &dst).map_err(|err| format!("{f}: {err}"))?;
-                if let Some(new_rel) = to_rel(&canon_root, &dst) {
-                    let mut conn = lock(&db);
-                    db::rename_path(&mut conn, &old_rel, &new_rel).map_err(e)?;
-                    let _ = meta_sync::sync_after_rename(&root_path, &conn, &old_rel, &new_rel, adjacent);
-                    out.push(new_rel);
-                }
-                continue;
-            }
-
-            library::check_not_into_itself(&src, &dir)?;
-            let dst = unique_path(&dir, &name_str);
-            let data = if mode == "move" { leaving_library(&app, root, &src) } else { None };
-            let res = if mode == "move" {
-                move_path(&src, &dst)
-            } else {
-                library::copy_recursive(&src, &dst)
-            };
-            res.map_err(|err| format!("{f}: {err}"))?;
-            if let Some(rel) = to_rel(&canon_root, &dst).or_else(|| to_rel(&root_path, &dst)) {
-                enter_library(&app, data, root, &rel)?;
-                out.push(rel);
-            }
-        }
-        Ok(out)
+        let state = app.state::<AppState>();
+        let imported = match state.remote(root) {
+            Some(lib) => import_remote(&state, &keeper, &lib, root, &dest_dir, files, &mode),
+            None => import_local(&state, &keeper, root, &dest_dir, files, &mode),
+        };
+        tell_history(&app, &keeper);
+        imported
     })
     .await
+}
+
+/// Upload local files to an SSH library.
+fn import_remote(
+    state: &AppState,
+    keeper: &Keeper,
+    lib: &crate::remote::RemoteLib,
+    root: u32,
+    dest_dir: &str,
+    files: Vec<String>,
+    mode: &str,
+) -> R<Vec<String>> {
+    let mut out = Vec::new();
+    for f in files {
+        let src = PathBuf::from(&f);
+        let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let dst = lib.unique_rel(dest_dir.trim_matches('/'), &name)?;
+        let plan = plan_upload(&src).map_err(|err| format!("Nothing was uploaded. {err}"))?;
+        upload(lib, &plan, &dst).map_err(|err| {
+            format!("{f}: {err}. The original is untouched; part of it may already be on the server as “{dst}”.")
+        })?;
+        if mode == "move" {
+            let data = leaving_library(state, root, &src);
+            let history = history_source(state, root, &src);
+            if plan_upload(&src).as_ref() != Ok(&plan) {
+                return Err(format!("“{name}” changed while it was uploaded, so the original was kept. The server has a copy as “{dst}”."));
+            }
+            trash::delete(&src).map_err(|err| {
+                format!("“{name}” was uploaded, but the original could not be moved to the trash and is still there: {err}")
+            })?;
+            if let Some((from, rel)) = history {
+                keeper.moved_from(&from, &rel, &dst);
+            }
+            enter_library(state, data, root, &dst)?;
+        }
+        out.push(dst);
+    }
+    Ok(out)
+}
+
+/// Import into a local library: copy, or move from another folder or within the library.
+fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, files: Vec<String>, mode: &str) -> R<Vec<String>> {
+    let root_path = state.root_path(root)?;
+    let dir = state.resolve(root, dest_dir)?;
+    let db = state.db(root)?;
+    let adjacent = state.adjacent_sidecars();
+    let canon_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+    let mut out = Vec::new();
+    for f in files {
+        let src = PathBuf::from(&f);
+        let Some(name) = src.file_name() else { continue };
+        let name_str = name.to_string_lossy();
+        // A link is moved as a link, so only its folder is resolved.
+        let canon_src = src.parent().and_then(|p| fs::canonicalize(p).ok()).map(|p| p.join(name));
+        let inside_root = canon_src
+            .as_ref()
+            .map(|c| c.starts_with(&canon_root))
+            .unwrap_or(false);
+
+        if inside_root && mode == "move" {
+            let canon = canon_src.unwrap();
+            let Some(old_rel) = to_rel(&canon_root, &canon) else {
+                continue;
+            };
+            if old_rel.is_empty() || parent_rel(&old_rel) == dest_dir {
+                continue;
+            }
+            if dest_dir == old_rel || dest_dir.starts_with(&format!("{old_rel}/")) {
+                return Err("Cannot move a folder into itself".into());
+            }
+            let dst = unique_path(&dir, &name_str);
+            move_path(&canon, &dst).map_err(|err| format!("{f}: {err}"))?;
+            if let Some(new_rel) = to_rel(&canon_root, &dst) {
+                keeper.moved(&old_rel, &new_rel);
+                let mut conn = lock(&db);
+                db::rename_path(&mut conn, &old_rel, &new_rel).map_err(e)?;
+                let _ = meta_sync::sync_after_rename(&root_path, &conn, &old_rel, &new_rel, adjacent);
+                out.push(new_rel);
+            }
+            continue;
+        }
+
+        library::check_not_into_itself(&src, &dir)?;
+        let dst = unique_path(&dir, &name_str);
+        let data = if mode == "move" { leaving_library(state, root, &src) } else { None };
+        let history = if mode == "move" { history_source(state, root, &src) } else { None };
+        let res = if mode == "move" {
+            move_path(&src, &dst)
+        } else {
+            library::copy_recursive(&src, &dst)
+        };
+        res.map_err(|err| format!("{f}: {err}"))?;
+        if let Some(rel) = to_rel(&canon_root, &dst).or_else(|| to_rel(&root_path, &dst)) {
+            if let Some((from, old)) = history {
+                keeper.moved_from(&from, &old, &rel);
+            }
+            enter_library(state, data, root, &rel)?;
+            out.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// The local library other than `dest` that `src` is in, and its path there, for the history.
+/// Call it before the move. A link is moved as a link, so only its folder is resolved.
+fn history_source(state: &AppState, dest: u32, src: &Path) -> Option<(String, String)> {
+    let abs = fs::canonicalize(src.parent()?).ok()?.join(src.file_name()?);
+    let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
+    find_containing_root(&local, &abs).map(|(root, rel)| (root.path, rel))
 }
 
 /// What the user attached to a file or folder that is about to move to another library.
@@ -837,8 +891,7 @@ struct Leaving {
     items: Vec<(String, keep::FileData)>,
 }
 
-fn leaving_library(app: &AppHandle, dest: u32, src: &Path) -> Option<Leaving> {
-    let state = app.state::<AppState>();
+fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option<Leaving> {
     let abs = fs::canonicalize(src).ok()?;
     let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
     let (root, rel) = find_containing_root(&local, &abs)?;
@@ -848,9 +901,8 @@ fn leaving_library(app: &AppHandle, dest: u32, src: &Path) -> Option<Leaving> {
 }
 
 /// Attach it to the file's new place, then drop it from the old library.
-fn enter_library(app: &AppHandle, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
+fn enter_library(state: &AppState, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
     let Some(from) = data.filter(|d| !d.items.is_empty()) else { return Ok(()) };
-    let state = app.state::<AppState>();
     let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_sidecars() && !state.is_remote(id))) };
     // One database at a time: two moves in opposite directions must not wait for each other.
     {
@@ -2287,7 +2339,7 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
                 let _ = meta_sync::restore_from_sidecars(&path, &mut conn, adjacent);
             }
         }
-        indexer::index_root(&path, &db, adjacent);
+        index_and_follow(&app, root, &path, &db, adjacent);
         let _ = app.emit("index-done", root);
     });
     Ok(())
@@ -2501,5 +2553,285 @@ mod tests {
         assert!(broken.keeper.take_notice().is_some());
         assert_eq!(db::get_file_note(&lock(&db), "a.pdf").unwrap(), "three");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Libraries `lib` (and `other`) in a temporary folder, with a history store.
+    struct Bench {
+        dir: PathBuf,
+        state: AppState,
+        lib: PathBuf,
+        other: PathBuf,
+        bin: PathBuf,
+    }
+
+    impl Bench {
+        fn new(tag: &str) -> Bench {
+            let dir = fsutil::tests::temp_dir(tag).canonicalize().unwrap();
+            let (lib, other, bin) = (dir.join("lib"), dir.join("other"), dir.join("bin"));
+            for d in [&lib, &other, &bin] {
+                fs::create_dir_all(d).unwrap();
+            }
+            let state = AppState::for_test(&dir, &[&lib, &other]);
+            Bench { dir, state, lib, other, bin }
+        }
+
+        fn keeper(&self, root: u32) -> Keeper {
+            keeper(&self.state, root).unwrap()
+        }
+
+        fn key(&self, root: u32) -> String {
+            history::library_key(&self.state.root_string(root).unwrap()).unwrap()
+        }
+
+        /// Write a file, keeping `earlier` as a version of it, and index the library.
+        fn file(&self, root: u32, rel: &str, earlier: &str, now: &str) {
+            let abs = self.state.root_path(root).unwrap().join(rel);
+            fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            self.kept(root, rel, earlier);
+            fs::write(abs, now).unwrap();
+            self.index(root);
+        }
+
+        fn kept(&self, root: u32, rel: &str, content: &str) {
+            self.keeper(root).force(rel, content.as_bytes(), "save").unwrap();
+        }
+
+        fn index(&self, root: u32) -> (Vec<keep::Stamped>, Vec<keep::Stamped>) {
+            indexer::index_root(&self.state.root_path(root).unwrap(), &self.state.db(root).unwrap(), false)
+        }
+
+        /// A full index with what `index_and_follow` does after it.
+        fn reindex(&self, root: u32) {
+            let path = self.state.root_path(root).unwrap();
+            let (gone, fresh) = self.index(root);
+            self.keeper(root).outside_changes(&gone, &fresh, |p| keep::local_stamp(&path, p), i64::MAX);
+        }
+
+        /// The versions of a file, newest first.
+        fn of(&self, root: u32, rel: &str) -> Vec<String> {
+            let h = &self.state.history;
+            let list = h.list(&self.key(root), rel).unwrap();
+            list.iter().map(|v| String::from_utf8(h.read(v.id).unwrap()).unwrap()).collect()
+        }
+
+        fn note_of(&self, root: u32, rel: &str) -> usize {
+            self.state.history.list_note(&self.key(root), rel).unwrap().len()
+        }
+
+        fn trash(&self, root: u32, rel: &str) {
+            let bin = self.bin.clone();
+            let put = |p: &Path| fs::rename(p, bin.join(p.file_name().unwrap())).map_err(e);
+            trash_entry_sync(&self.state, &self.keeper(root), root, rel.into(), put).unwrap();
+        }
+
+        /// Take `name` back out of the stand-in trash.
+        fn back(&self, name: &str, rel: &str) {
+            fs::rename(self.bin.join(name), self.lib.join(rel)).unwrap();
+        }
+
+        fn import(&self, root: u32, src: PathBuf, mode: &str) -> Vec<String> {
+            let files = vec![src.to_string_lossy().into_owned()];
+            import_local(&self.state, &self.keeper(root), root, "", files, mode).unwrap()
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn history_follows_a_rename_and_a_move_and_the_links_versions_join_it() {
+        let b = Bench::new("follow-app");
+        b.file(1, "target.md", "target v1", "target");
+        b.file(1, "ref.md", "ref v1", "see [[target]] and [[./sub/x]]");
+        b.file(1, "sub/x.md", "x v1", "x");
+        b.file(1, "sub/y.md", "y v1", "see [[sub/x]]");
+        b.keeper(1).note_replaced("target.md", "an old note", "a new note");
+
+        rename_entry_sync(&b.state, &b.keeper(1), 1, "target.md".into(), "goal.md".into()).unwrap();
+        assert_eq!(b.of(1, "goal.md"), ["target v1"]);
+        assert_eq!(b.note_of(1, "goal.md"), 1);
+        assert!(b.of(1, "target.md").is_empty());
+        // The rewritten file has its earlier links in its history.
+        assert_eq!(b.of(1, "ref.md"), ["see [[target]] and [[./sub/x]]", "ref v1"]);
+
+        // Moved into a folder.
+        move_entry_sync(&b.state, &b.keeper(1), 1, "ref.md".into(), "sub".into()).unwrap();
+        assert_eq!(b.of(1, "sub/ref.md"), ["see [[target]] and [[./sub/x]]", "ref v1"]);
+
+        // A folder takes everything in it along. A moved note whose own links are rewritten
+        // gets that version under its new path, on top of the earlier ones.
+        rename_entry_sync(&b.state, &b.keeper(1), 1, "sub".into(), "area".into()).unwrap();
+        assert_eq!(b.of(1, "area/x.md").last().unwrap(), "x v1");
+        assert_eq!(b.of(1, "area/y.md"), ["see [[sub/x]]", "y v1"]);
+        assert_eq!(b.of(1, "area/ref.md").len(), 3);
+        fs::create_dir_all(b.lib.join("top")).unwrap();
+        move_entry_sync(&b.state, &b.keeper(1), 1, "area".into(), "top".into()).unwrap();
+        assert_eq!(b.of(1, "top/area/ref.md").len(), 3);
+        assert!(b.of(1, "area/ref.md").is_empty());
+
+        // Only the case.
+        rename_entry_sync(&b.state, &b.keeper(1), 1, "goal.md".into(), "Goal.md".into()).unwrap();
+        assert_eq!(b.of(1, "Goal.md"), ["target v1"]);
+        assert!(b.of(1, "goal.md").is_empty());
+
+        // Dragged in as an import within the library.
+        b.import(1, b.lib.join("top/area/x.md"), "move");
+        assert_eq!(b.of(1, "x.md").last().unwrap(), "x v1");
+    }
+
+    #[test]
+    fn history_goes_to_another_library_with_a_move_but_not_with_a_copy() {
+        let b = Bench::new("follow-across");
+        // The same path on both sides, with no tags or notes.
+        b.file(1, "a.md", "a v1", "a");
+        b.file(1, "dir/t.md", "t v1", "t");
+        db::set_tags(&lock(&b.state.db(1).unwrap()), "dir/t.md", &["x".into()]).unwrap();
+
+        assert_eq!(b.import(2, b.lib.join("a.md"), "copy"), ["a.md"]);
+        assert_eq!(b.of(1, "a.md"), ["a v1"]);
+        assert!(b.of(2, "a.md").is_empty());
+        fs::remove_file(b.other.join("a.md")).unwrap();
+
+        assert_eq!(b.import(2, b.lib.join("a.md"), "move"), ["a.md"]);
+        assert_eq!(b.of(2, "a.md"), ["a v1"]);
+        assert!(b.of(1, "a.md").is_empty());
+
+        assert_eq!(b.import(2, b.lib.join("dir"), "move"), ["dir"]);
+        assert_eq!(b.of(2, "dir/t.md"), ["t v1"]);
+        assert!(b.of(1, "dir/t.md").is_empty());
+        assert_eq!(db::get_tags(&lock(&b.state.db(2).unwrap()), "dir/t.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trashed_history_returns_with_the_same_file_only_and_nothing_is_lost() {
+        let b = Bench::new("follow-trash");
+        b.file(1, "dir/a.md", "a v1", "first a");
+        b.file(1, "b.md", "b v1", "b");
+        b.keeper(1).note_replaced("b.md", "an old note", "a new note");
+
+        // Trashing that fails sets nothing aside.
+        let refused = |_: &Path| Err("no trash".to_string());
+        assert!(trash_entry_sync(&b.state, &b.keeper(1), 1, "b.md".into(), refused).is_err());
+        assert_eq!(b.of(1, "b.md"), ["b v1"]);
+
+        b.trash(1, "dir");
+        b.trash(1, "b.md");
+        assert!(b.of(1, "dir/a.md").is_empty() && b.of(1, "b.md").is_empty());
+        assert_eq!(b.note_of(1, "b.md"), 0);
+
+        // Another size: another file. So is the same size at another time.
+        fs::write(b.lib.join("b.md"), "bigger").unwrap();
+        b.reindex(1);
+        assert!(b.of(1, "b.md").is_empty());
+        fs::write(b.lib.join("b.md"), "c").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+        fs::File::options().write(true).open(b.lib.join("b.md")).unwrap().set_modified(later).unwrap();
+        b.reindex(1);
+        assert!(b.of(1, "b.md").is_empty() && b.note_of(1, "b.md") == 0);
+
+        // The new one gathers history of its own, then the old one returns over it.
+        b.kept(1, "b.md", "new b v1");
+        b.keeper(1).note_replaced("b.md", "new note", "newer");
+        fs::remove_file(b.lib.join("b.md")).unwrap();
+        b.back("b.md", "b.md");
+        b.reindex(1);
+        assert_eq!(b.of(1, "b.md"), ["new b v1", "b v1"]);
+        assert_eq!(b.note_of(1, "b.md"), 2);
+
+        // The folder, returned while nothing was watching.
+        b.back("dir", "dir");
+        b.reindex(1);
+        assert_eq!(b.of(1, "dir/a.md"), ["a v1"]);
+        b.reindex(1);
+        assert_eq!(b.of(1, "dir/a.md"), ["a v1"]);
+    }
+
+    #[test]
+    fn two_files_trashed_under_one_name_each_get_their_own_history_back() {
+        let b = Bench::new("follow-twice");
+        b.file(1, "a.md", "one v1", "one");
+        b.trash(1, "a.md");
+        fs::rename(b.bin.join("a.md"), b.bin.join("one.md")).unwrap();
+        b.file(1, "a.md", "two v1", "two, longer");
+        assert_eq!(b.of(1, "a.md"), ["two v1"]);
+        b.trash(1, "a.md");
+        fs::rename(b.bin.join("a.md"), b.bin.join("two.md")).unwrap();
+
+        b.back("one.md", "a.md");
+        b.reindex(1);
+        assert_eq!(b.of(1, "a.md"), ["one v1"]);
+        b.trash(1, "a.md");
+        fs::rename(b.bin.join("a.md"), b.bin.join("one.md")).unwrap();
+        b.back("two.md", "a.md");
+        b.reindex(1);
+        assert_eq!(b.of(1, "a.md"), ["two v1"]);
+
+        // Both that look alike are joined: none is left behind.
+        let at = fs::metadata(b.lib.join("a.md")).unwrap().modified().unwrap();
+        b.trash(1, "a.md");
+        fs::write(b.lib.join("a.md"), "TWO, LONGER").unwrap();
+        fs::File::options().write(true).open(b.lib.join("a.md")).unwrap().set_modified(at).unwrap();
+        b.kept(1, "a.md", "twin v1");
+        b.trash(1, "a.md");
+        b.back("a.md", "a.md");
+        b.reindex(1);
+        assert_eq!(b.of(1, "a.md"), ["twin v1", "two v1"]);
+    }
+
+    #[test]
+    fn history_follows_another_program_and_stays_after_it_deletes() {
+        let b = Bench::new("follow-outside");
+        b.file(1, "a.md", "a v1", "content of a");
+        // Renamed while NoteDeck was closed, without any tags or notes.
+        fs::rename(b.lib.join("a.md"), b.lib.join("b.md")).unwrap();
+        b.reindex(1);
+        assert_eq!(b.of(1, "b.md"), ["a v1"]);
+        assert!(b.of(1, "a.md").is_empty());
+
+        // Deleted and written again, as a branch switch does.
+        fs::remove_file(b.lib.join("b.md")).unwrap();
+        b.reindex(1);
+        assert_eq!(b.of(1, "b.md"), ["a v1"]);
+        b.file(1, "b.md", "b v2", "written again");
+        assert_eq!(b.of(1, "b.md"), ["b v2", "a v1"]);
+
+        // Two candidates: no guess.
+        let at = fs::metadata(b.lib.join("b.md")).unwrap().modified().unwrap();
+        fs::remove_file(b.lib.join("b.md")).unwrap();
+        for name in ["c.md", "d.md"] {
+            fs::write(b.lib.join(name), "written again").unwrap();
+            fs::File::options().write(true).open(b.lib.join(name)).unwrap().set_modified(at).unwrap();
+        }
+        b.reindex(1);
+        assert_eq!(b.of(1, "b.md"), ["b v2", "a v1"]);
+        assert!(b.of(1, "c.md").is_empty() && b.of(1, "d.md").is_empty());
+    }
+
+    #[test]
+    fn a_broken_history_never_stops_a_change() {
+        let b = Bench::new("follow-broken");
+        b.file(1, "a.md", "a v1", "a");
+        fs::remove_dir_all(b.dir.join("data/history")).unwrap();
+        fs::write(b.dir.join("data/history"), "a file where the folder should be").unwrap();
+        db::set_tags(&lock(&b.state.db(1).unwrap()), "a.md", &["x".into()]).unwrap();
+        let tags = |root: u32, path: &str| db::get_tags(&lock(&b.state.db(root).unwrap()), path).unwrap().len();
+
+        let keeper = b.keeper(1);
+        rename_entry_sync(&b.state, &keeper, 1, "a.md".into(), "b.md".into()).unwrap();
+        assert!(keeper.take_notice().unwrap().contains("could not update its version history"));
+        assert_eq!(tags(1, "b.md"), 1);
+        fs::create_dir(b.lib.join("sub")).unwrap();
+        let keeper = b.keeper(1);
+        move_entry_sync(&b.state, &keeper, 1, "b.md".into(), "sub".into()).unwrap();
+        assert!(keeper.take_notice().is_none(), "told once");
+        assert_eq!(tags(1, "sub/b.md"), 1);
+        b.import(2, b.lib.join("sub/b.md"), "move");
+        assert_eq!(tags(2, "b.md"), 1);
+        b.trash(2, "b.md");
+        assert!(!b.other.join("b.md").exists());
+        b.reindex(2);
     }
 }
