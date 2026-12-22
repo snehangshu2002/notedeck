@@ -13,7 +13,6 @@ pub struct Find {
 
 impl Find {
     /// The options of find and replace.
-    #[allow(dead_code)] // find and replace
     pub fn new(match_case: bool, whole_word: bool) -> Find {
         Find { match_case, word_start: whole_word, word_end: whole_word, underscore: true }
     }

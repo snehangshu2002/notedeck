@@ -29,6 +29,17 @@ pub fn App() -> impl IntoView {
     crate::viewstate::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
+    // Bulk changes leave a file with unsaved text in any window alone.
+    Effect::new(move |_| {
+        let dirty = store.dirty.get();
+        let file = match store.current.get() {
+            Some(Current::Entry { root, path, is_dir: false, .. }) if dirty => Some((root, path)),
+            _ => None,
+        };
+        spawn(async move {
+            let _ = crate::tauri::invoke_unit("set_unsaved", &serde_json::json!({ "file": file })).await;
+        });
+    });
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
     Effect::new(move |_| body_class("zen", store.zen.get()));
     spawn_local(store.init());
@@ -62,6 +73,7 @@ pub fn App() -> impl IntoView {
             <NotesDrawer/>
         </div>
         <SearchOverlay/>
+        <crate::bulk::BulkPanel/>
         <DropOverlay/>
         <crate::keys::ShortcutsHelp/>
         <datalist id="tag-options">

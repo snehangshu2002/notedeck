@@ -1,6 +1,7 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bulk;
 mod commands;
 mod confine;
 mod convert;
@@ -79,6 +80,7 @@ fn main() {
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
             app.manage(git::GitSync::default());
+            app.manage(bulk::BulkState::default());
             git::start_auto_sync(app.handle().clone());
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
@@ -160,6 +162,11 @@ fn main() {
         saved::saved_searches,
         saved::save_search,
         saved::delete_search,
+        bulk::set_unsaved,
+        bulk::bulk_preview,
+        bulk::bulk_apply,
+        bulk::bulk_can_undo,
+        bulk::bulk_undo,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,
@@ -282,6 +289,11 @@ fn main() {
         saved::saved_searches,
         saved::save_search,
         saved::delete_search,
+        bulk::set_unsaved,
+        bulk::bulk_preview,
+        bulk::bulk_apply,
+        bulk::bulk_can_undo,
+        bulk::bulk_undo,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,

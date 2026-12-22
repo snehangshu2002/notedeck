@@ -175,6 +175,9 @@ pub struct Store {
     pub search_query: RwSignal<String>,
     pub search_case: RwSignal<bool>,
     pub search_word: RwSignal<bool>,
+    /// The find and replace panel, and whether it is writing files.
+    pub bulk_open: RwSignal<bool>,
+    pub bulk_busy: RwSignal<bool>,
     pub search_timer: StoredValue<Timer, LocalStorage>,
     pub persist_timer: StoredValue<Timer, LocalStorage>,
 
@@ -290,6 +293,8 @@ impl Store {
             search_query: RwSignal::new(String::new()),
             search_case: RwSignal::new(false),
             search_word: RwSignal::new(false),
+            bulk_open: RwSignal::new(false),
+            bulk_busy: RwSignal::new(false),
             search_timer: StoredValue::new_local(Timer::new()),
             persist_timer: StoredValue::new_local(Timer::new()),
             preview_tabs: RwSignal::new(HashSet::new()),

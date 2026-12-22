@@ -263,7 +263,7 @@ pub fn install(store: Store) {
             }
             return;
         }
-        if !modal_open() && dispatch(store, &Press::of(&e), false, |w| w == First) {
+        if !modal_open() && !store.bulk_open.get_untracked() && dispatch(store, &Press::of(&e), false, |w| w == First) {
             e.prevent_default();
             e.stop_propagation();
         }
@@ -398,6 +398,17 @@ fn on_key(store: Store, e: web_sys::KeyboardEvent) {
             e.prevent_default();
             e.stop_propagation();
             cancel_modal();
+        }
+        return;
+    }
+    if store.bulk_open.get_untracked() {
+        match e.key().as_str() {
+            "Escape" => {
+                e.prevent_default();
+                store.close_bulk();
+            }
+            "Tab" => crate::dialogs::trap_tab(&e, ".bulk-panel"),
+            _ => {}
         }
         return;
     }

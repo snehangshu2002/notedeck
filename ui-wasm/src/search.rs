@@ -38,6 +38,7 @@ struct CmdDef {
 }
 
 const COMMANDS: &[CmdDef] = &[
+    CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search", shortcut: "" },
     CmdDef { id: "new-note", label: "New note", icon: "plus", shortcut: "Ctrl+N" },
     CmdDef { id: "new-folder", label: "New folder", icon: "folder", shortcut: "" },
     CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file", shortcut: "Ctrl+O" },
@@ -163,6 +164,7 @@ fn run_command(store: Store, id: &str) {
                 spawn(async move { store.add_root().await });
             }
         }
+        "bulk-replace" => store.open_bulk(),
         "new-folder" => {
             if let Some((root, dir)) = current_folder(store) {
                 spawn(async move { store.new_folder(root, &dir).await });

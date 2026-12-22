@@ -5,6 +5,7 @@
 
 mod actions;
 mod app;
+mod bulk;
 #[cfg(debug_assertions)]
 mod debug;
 mod conflict;

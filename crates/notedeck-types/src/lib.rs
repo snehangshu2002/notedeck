@@ -6,6 +6,9 @@
 //! as a string), and `Option`/default/skip attributes are unchanged. Types the UI only reads
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
+mod bulk;
+pub use bulk::*;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
