@@ -245,7 +245,7 @@ pub fn GitPanel() -> impl IntoView {
                             let f = f2.clone();
                             let Some(r) = root.get_untracked() else { return };
                             spawn_local(async move {
-                                if confirm_box("Discard changes?", &format!("\u{201c}{}\u{201d} goes back to its last staged or committed version. This cannot be undone.", f.path), "Discard changes", true).await {
+                                if confirm_box("Discard changes?", &format!("\u{201c}{}\u{201d} goes back to its last staged or committed version. The text it has now is kept in the version history.", f.path), "Discard changes", true).await {
                                     run("", "git_discard", json!({"root": r, "paths": [f.path]}));
                                 }
                             });

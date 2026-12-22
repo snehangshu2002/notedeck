@@ -335,6 +335,45 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 7. Version History
+
+### What it does
+- Before NoteDeck changes a file, it keeps the content the file had. It keeps one version before the first save of a session, then at most one every 5 minutes. This covers the editors (Markdown, HTML, text, LaTeX, spreadsheets, notebooks), properties and table edits, link updates after a rename, and companion notes.
+- It always keeps a version before a restore, before **Keep mine** in a conflict, and before a git pull, auto-sync or discard. If it cannot, the restore, Keep mine, link update or discard does not happen.
+- The history is in the app data folder, not in the library. Identical content is stored once.
+- The history follows a file when you rename or move it, also to another library, and comes back with it from the trash.
+- **Version history…** (the menu of a file, or the search command "Version history of the open file") lists the versions with date, time, size and reason. Select one to see how it differs from the file now, or its full text.
+- **Restore** first keeps the current file, then puts the version back exactly. If the file changed since you compared it, nothing is overwritten. A file that is gone is created again.
+- **Save as a copy** writes the version to a new file beside the original, with the version's date in its name. It never overwrites a file.
+- The clock button in the notes drawer does the same for the companion note (without Save as a copy).
+- **Settings > History** sets how many days (30) and how much space (1 GB) the history may use. 0 means no limit. Click **Apply** to use new limits. NoteDeck asks before it lowers one, then removes the oldest versions at once.
+
+### How to test it
+1. Open a Markdown note, change it and save. Open **Version history…** on it.
+   - [ ] One version "Before a save" holds the earlier text. Changes are shown in red and green.
+2. Click **Restore**.
+   - [ ] The editor shows the earlier text. The history now also has "Before a restore" with the text you replaced.
+3. Select a version and click **Save as a copy**.
+   - [ ] A new file with the date in its name appears in the tree. The original is unchanged.
+4. Failure case: open the dialog, change the file in another program, then click **Restore**.
+   - [ ] Nothing is overwritten, the dialog says the file changed, and the comparison is updated.
+5. With autosave off, type something and restore a version.
+   - [ ] NoteDeck asks to save first. Cancel changes nothing.
+6. Change a companion note, then click the clock button in the notes drawer and restore.
+7. In **Settings > History**, check the line that shows the space in use.
+
+### Known limits
+- Changes made by other programs are not versions of their own.
+- Spreadsheets other than CSV and TSV, and other files that are not text, have no preview. Restore and Save as a copy work for them.
+- A file larger than the whole size limit is not kept. NoteDeck says so once per session. It cannot be discarded in the git panel or saved with Keep mine.
+- A companion note emptied within 5 minutes of its last version is not kept again. In co-editing, a partner's last save can be replaced without a version of its own.
+- The history of a local library belongs to its folder path: a moved library folder starts a new history.
+- After 30 days without use, or with a clock set that far ahead, old versions are removed. If the app is killed between a save and its version, that version is lost.
+- A file restored from the trash to another folder, or renamed on an SSH server while the app is closed, does not get its history. A file without history that another program renames onto a path with old history shows that history. Moving a file out of a library that lies inside another library leaves its history, tags and notes behind.
+- Git: a push that arrives between the fetch and git's own fetch, staged and then edited text outside the library folder, and a file another program changes in the same moment are not covered.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).

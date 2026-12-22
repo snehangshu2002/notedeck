@@ -48,6 +48,7 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "settings", label: "Open settings", icon: "settings", shortcut: "" },
     CmdDef { id: "toggle-theme", label: "Switch between light and dark theme", icon: "eye", shortcut: "" },
     CmdDef { id: "toggle-paper-dim", label: "Dim document pages in the dark theme", icon: "file", shortcut: "" },
+    CmdDef { id: "version-history", label: "Version history of the open file", icon: "clock", shortcut: "" },
     CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
     CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
     CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
@@ -203,6 +204,7 @@ fn run_command(store: Store, id: &str) {
                 spawn(async move { store.open_entry(root, &dir, None).await });
             }
         }
+        "version-history" => crate::versions::show_for_open_file(store),
         "toggle-sidebar" => store.toggle_sidebar(),
         "reindex" => {
             let root = current_folder(store).map(|(r, _)| r);

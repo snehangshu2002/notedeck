@@ -15,7 +15,7 @@ use crate::library::{self, check_name, move_path, unique_path};
 use crate::state::{to_rel, AppState, Loc};
 use notedeck_types::{
     Backlink, BookInfo, CompileResult, Config, CustomTheme, DiffLine, DocxPreview, EmbedContent, EngineInfo, Entry,
-    ExportResult, FolderViewResult, GraphData, HistoryVersion, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
+    ExportResult, FolderViewResult, GraphData, HistoryPreview, HistoryVersion, CONFLICT_PREFIX, HISTORY_PREVIEW_LINES, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
@@ -104,6 +104,22 @@ pub fn get_config(state: State<AppState>) -> Config {
     lock(&state.config).clone()
 }
 
+/// Longest history, in days (ten years), and largest, in MB (1 TB). 0 is "no limit".
+const MAX_HISTORY_DAYS: u32 = 3650;
+const MAX_HISTORY_MB: u32 = 1024 * 1024;
+
+/// True when a limit changed.
+fn set_history_limits(c: &mut Config, days: Option<u32>, max_mb: Option<u32>) -> bool {
+    let before = (c.history_days, c.history_max_mb);
+    if let Some(d) = days {
+        c.history_days = d.min(MAX_HISTORY_DAYS);
+    }
+    if let Some(mb) = max_mb {
+        c.history_max_mb = mb.min(MAX_HISTORY_MB);
+    }
+    before != (c.history_days, c.history_max_mb)
+}
+
 #[tauri::command]
 pub fn set_settings(
     state: State<AppState>,
@@ -115,7 +131,10 @@ pub fn set_settings(
     open_tabs: Option<Vec<TabRef>>,
     latex_engine: Option<String>,
     adjacent_sidecars: Option<bool>,
+    history_days: Option<u32>,
+    history_max_mb: Option<u32>,
 ) -> R<()> {
+    let pruning;
     {
         let mut c = lock(&state.config);
         if let Some(t) = theme {
@@ -150,8 +169,14 @@ pub fn set_settings(
         if let Some(adj) = adjacent_sidecars {
             c.adjacent_sidecars = adj;
         }
+        pruning = set_history_limits(&mut c, history_days, history_max_mb);
     }
-    state.save_config()
+    state.save_config()?;
+    // The UI has asked before it lowered a limit, so it applies at once.
+    if pruning {
+        state.history.prune_in_background(db::now(), state.history_limits(), None);
+    }
+    Ok(())
 }
 
 /// Let the user pick a theme JSON file, validate it and store it in the config.
@@ -472,17 +497,205 @@ pub async fn history_keep_disk(state: State<'_, AppState>, root: u32, path: Stri
     blocking(move || keeper.keep_disk(&loc, &path, &version)).await
 }
 
-/// Earlier versions of a file, newest first.
-#[tauri::command]
-pub async fn history_list(state: State<'_, AppState>, root: u32, path: String) -> R<Vec<HistoryVersion>> {
+/// The path is one of the library's (or would be, for a file that is gone).
+fn check_rel(state: &AppState, root: u32, path: &str) -> R<()> {
     if state.is_remote(root) {
-        crate::remote::rel_parts(&path)?;
+        crate::remote::rel_parts(path)?;
     } else {
-        state.resolve(root, &path)?;
+        state.resolve(root, path)?;
     }
+    Ok(())
+}
+
+fn is_note(part: Option<&str>) -> bool {
+    part == Some("note")
+}
+
+/// Earlier versions of a file, or with `part` "note" of its companion note, newest first.
+#[tauri::command]
+pub async fn history_list(state: State<'_, AppState>, root: u32, path: String, part: Option<String>) -> R<Vec<HistoryVersion>> {
+    check_rel(&state, root, &path)?;
     let root_path = state.root_string(root)?;
     let history = state.history.clone();
-    blocking(move || history.list(&history::library_key(&root_path)?, &path)).await
+    blocking(move || {
+        let library = history::library_key(&root_path)?;
+        if is_note(part.as_deref()) {
+            history.list_note(&library, &path)
+        } else {
+            history.list(&library, &path)
+        }
+    })
+    .await
+}
+
+/// Bytes of history content the store holds.
+#[tauri::command]
+pub async fn history_usage(state: State<'_, AppState>) -> R<u64> {
+    let history = state.history.clone();
+    blocking(move || history.usage()).await
+}
+
+/// Longest line and longest text sent to the preview, in bytes.
+const PREVIEW_LINE_BYTES: usize = 5000;
+const PREVIEW_BYTES: usize = 400_000;
+
+/// What to show for a version's content, if it has a text form.
+fn readable(path: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok().filter(|t| !t.contains('\0'))?;
+    if library::kind_of(Path::new(path)) == "notebook" {
+        let cells = notebook::extract_text_str(text);
+        if !cells.is_empty() {
+            return Some(cells);
+        }
+    }
+    Some(text.to_string())
+}
+
+/// At most `max` bytes of `s`; true when something was left out.
+fn cut_at(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    true
+}
+
+fn preview(path: &str, version: Vec<u8>, current: Option<Vec<u8>>) -> HistoryPreview {
+    let same = current.as_deref() == Some(&version[..]);
+    let mut out = HistoryPreview { current: current.as_deref().map(fsutil::version).unwrap_or_default(), same, ..Default::default() };
+    let Some(text) = readable(path, &version) else { return out };
+    if !same {
+        let now = current.as_deref().map(|c| readable(path, c).unwrap_or_else(|| String::from_utf8_lossy(c).into_owned())).unwrap_or_default();
+        out.diff = fsutil::diff_lines(&text, &now);
+        out.diff.truncate(HISTORY_PREVIEW_LINES + 1);
+        for line in &mut out.diff {
+            if cut_at(&mut line.text, PREVIEW_LINE_BYTES) {
+                line.text.push('\u{2026}');
+            }
+        }
+    }
+    let mut shown: String = text.split_inclusive('\n').take(HISTORY_PREVIEW_LINES).collect();
+    out.cut = shown.len() < text.len();
+    out.cut |= cut_at(&mut shown, PREVIEW_BYTES);
+    out.text = Some(shown);
+    out
+}
+
+/// A version next to what is there now.
+#[tauri::command]
+pub async fn history_preview(state: State<'_, AppState>, root: u32, path: String, version: i64, part: Option<String>) -> R<HistoryPreview> {
+    check_rel(&state, root, &path)?;
+    let keeper = keeper(&state, root)?;
+    if is_note(part.as_deref()) {
+        let db = state.db(root)?;
+        return blocking(move || {
+            let old = keeper.version_bytes(&path, true, version)?;
+            let now = db::get_file_note(&lock(&db), &path).map_err(e)?;
+            Ok(preview("note.md", old, (!now.is_empty()).then(|| now.into_bytes())))
+        })
+        .await;
+    }
+    let loc = state.loc(root)?;
+    blocking(move || {
+        let old = keeper.version_bytes(&path, false, version)?;
+        Ok(preview(&path, old, loc.read_opt(&path)?))
+    })
+    .await
+}
+
+/// Put a version of a file, or of its companion note, back. `expected` is the `current` of the
+/// preview; `CONFLICT_PREFIX` if that changed since.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn history_restore(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cache: State<'_, Arc<sheets::SheetCache>>,
+    root: u32,
+    path: String,
+    version: i64,
+    expected: String,
+    part: Option<String>,
+) -> R<()> {
+    check_rel(&state, root, &path)?;
+    let keeper = keeper(&state, root)?;
+    if is_note(part.as_deref()) {
+        let meta_root = state.meta_root(root)?;
+        let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+        let db = state.db(root)?;
+        return blocking(move || restore_note_sync(&db, &keeper, &meta_root, &path, version, &expected, adjacent)).await;
+    }
+    let loc = state.loc(root)?;
+    let cache = cache.inner().clone();
+    blocking(move || {
+        let restored = keeper.restore(&loc, &path, version, &expected);
+        tell_history(&app, &keeper);
+        restored?;
+        if let Loc::Local(root) = &loc {
+            cache.invalidate(&crate::state::safe_join(root, &path)?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn restore_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root: &Path, path: &str, version: i64, expected: &str, adjacent: bool) -> R<()> {
+    let body = fsutil::utf8(keeper.version_bytes(path, true, version)?)?;
+    // Held throughout, so the note can't change between the check and the write.
+    let mut conn = lock(db);
+    let old = db::get_file_note(&conn, path).map_err(e)?;
+    let now = if old.is_empty() { String::new() } else { fsutil::version(old.as_bytes()) };
+    if now != expected {
+        return Err(format!("{CONFLICT_PREFIX}{now}"));
+    }
+    if !old.is_empty() {
+        keeper.force_note(path, old.as_bytes(), "restore").map_err(|e| {
+            format!("The note as it is now could not be kept in the history, so nothing was restored. {}", e.reason())
+        })?;
+    }
+    db::save_file_note(&mut conn, path, &body).map_err(e)?;
+    let _ = meta_sync::sync_file_sidecar(meta_root, &conn, path, adjacent);
+    Ok(())
+}
+
+/// Save a version as a new file beside the original, named with `stamp` (the version's local
+/// date and time, from the UI). Nothing is ever overwritten. Returns the new path.
+#[tauri::command]
+pub async fn history_save_copy(state: State<'_, AppState>, root: u32, path: String, version: i64, stamp: String) -> R<String> {
+    check_rel(&state, root, &path)?;
+    let keeper = keeper(&state, root)?;
+    let loc = state.loc(root)?;
+    blocking(move || history_copy_sync(&loc, &keeper, &path, version, &stamp)).await
+}
+
+fn history_copy_sync(loc: &Loc, keeper: &Keeper, path: &str, version: i64, stamp: &str) -> R<String> {
+    if stamp.is_empty() || !stamp.chars().all(|c| c.is_ascii_digit() || " -.".contains(c)) {
+        return Err("Invalid date".into());
+    }
+    let bytes = keeper.version_bytes(path, false, version)?;
+    let to = free_name(loc, path, stamp)?;
+    // "" is no file's version: a file that took the name meanwhile stays.
+    loc.save(&to, &bytes, Some(""))?;
+    Ok(to)
+}
+
+/// A free name next to `path`, with `(suffix)` before the extension.
+fn free_name(loc: &Loc, path: &str, suffix: &str) -> R<String> {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
+    let name = format!("{stem} ({suffix}){ext}");
+    match loc {
+        Loc::Remote(lib) => lib.unique_rel(dir, &name),
+        Loc::Local(root) => {
+            let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
+            let free = free.file_name().ok_or("Invalid path")?.to_string_lossy().into_owned();
+            Ok(join_rel(dir, &free))
+        }
+    }
 }
 
 /// Version of the file as stored now; `None` when it is gone.
@@ -507,19 +720,7 @@ pub async fn diff_with_disk(state: State<'_, AppState>, root: u32, path: String,
 #[tauri::command]
 pub async fn copy_name(state: State<'_, AppState>, root: u32, path: String) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || {
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
-        let name = format!("{stem} (my copy){ext}");
-        match &loc {
-            Loc::Remote(lib) => lib.unique_rel(dir, &name),
-            Loc::Local(root) => {
-                let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
-                to_rel(root, &free).ok_or_else(|| "Invalid path".into())
-            }
-        }
-    })
-    .await
+    blocking(move || free_name(&loc, &path, "my copy")).await
 }
 
 /// A message about something that went wrong while starting (told once).
@@ -2833,5 +3034,156 @@ mod tests {
         b.trash(2, "b.md");
         assert!(!b.other.join("b.md").exists());
         b.reindex(2);
+    }
+
+    /// The id of the newest version of a file, or of its note.
+    fn newest(b: &Bench, root: u32, rel: &str, note: bool) -> i64 {
+        let h = &b.state.history;
+        let list = if note { h.list_note(&b.key(root), rel) } else { h.list(&b.key(root), rel) };
+        list.unwrap()[0].id
+    }
+
+    #[test]
+    fn a_version_of_another_file_library_or_part_is_refused() {
+        let b = Bench::new("history-owner");
+        b.file(1, "a.md", "mine", "now");
+        b.file(1, "b.md", "of b", "now");
+        b.file(2, "a.md", "of other", "now");
+        let id = newest(&b, 1, "a.md", false);
+        let keeper = b.keeper(1);
+        assert_eq!(keeper.version_bytes("a.md", false, id).unwrap(), b"mine");
+        assert!(keeper.version_bytes("b.md", false, id).is_err());
+        assert!(keeper.version_bytes("a.md", true, id).is_err());
+        assert!(b.keeper(2).version_bytes("a.md", false, id).is_err());
+        let loc = b.state.loc(1).unwrap();
+        let now = fsutil::version(b"now");
+        assert!(keeper.restore(&loc, "b.md", id, &now).is_err());
+        assert!(history_copy_sync(&loc, &keeper, "b.md", id, "2026-01-01").is_err());
+        assert_eq!(fs::read_to_string(b.lib.join("b.md")).unwrap(), "now");
+        assert_eq!(fs::read_dir(&b.lib).unwrap().filter(|f| f.as_ref().unwrap().path().is_file()).count(), 2);
+        fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn restore_keeps_the_current_content_first_and_restores_exact_bytes() {
+        let b = Bench::new("history-restore");
+        let old: &[u8] = &[0, 159, 146, 150, 13, 10];
+        b.keeper(1).force("d/x.bin", old, "save").unwrap();
+        let id = newest(&b, 1, "d/x.bin", false);
+        fs::create_dir_all(b.lib.join("d")).unwrap();
+        fs::write(b.lib.join("d/x.bin"), "current").unwrap();
+        let loc = b.state.loc(1).unwrap();
+        let file = b.lib.join("d/x.bin");
+
+        // Changed since it was compared: refused, nothing kept.
+        let err = b.keeper(1).restore(&loc, "d/x.bin", id, &fsutil::version(b"stale")).unwrap_err();
+        assert_eq!(err, format!("{CONFLICT_PREFIX}{}", fsutil::version(b"current")));
+        assert!(b.keeper(1).restore(&loc, "d/x.bin", id, "").unwrap_err().starts_with(CONFLICT_PREFIX));
+        assert_eq!(fs::read(&file).unwrap(), b"current");
+        assert_eq!(b.state.history.list(&b.key(1), "d/x.bin").unwrap().len(), 1);
+
+        b.keeper(1).restore(&loc, "d/x.bin", id, &fsutil::version(b"current")).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), old);
+        let list = b.state.history.list(&b.key(1), "d/x.bin").unwrap();
+        assert_eq!(list[0].reason, "restore");
+        assert_eq!(b.state.history.read(list[0].id).unwrap(), b"current");
+
+        // A file that is gone is created again, folder included.
+        fs::remove_dir_all(b.lib.join("d")).unwrap();
+        assert!(b.keeper(1).restore(&loc, "d/x.bin", id, &fsutil::version(old)).unwrap_err().starts_with(CONFLICT_PREFIX));
+        assert!(!file.exists());
+        b.keeper(1).restore(&loc, "d/x.bin", id, "").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), old);
+        fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn restore_does_nothing_when_the_history_cannot_keep_the_current_file() {
+        let dir = fsutil::tests::temp_dir("history-blocked");
+        let loc = Loc::Local(dir.clone());
+        let kept = Kept::new(&dir);
+        kept.keeper.force("a.md", b"old", "save").unwrap();
+        let id = kept.history.list(&history::library_key(&dir.to_string_lossy()).unwrap(), "a.md").unwrap()[0].id;
+        fs::write(dir.join("a.md"), "current").unwrap();
+        let expected = fsutil::version(b"current");
+        kept.refuse(b"current");
+        let err = kept.next_command().restore(&loc, "a.md", id, &expected).unwrap_err();
+        assert!(err.contains("nothing was restored"), "{err}");
+        assert!(kept.limited(4).restore(&loc, "a.md", id, &expected).is_err(), "too large to keep");
+        assert_eq!(fs::read_to_string(dir.join("a.md")).unwrap(), "current");
+        let broken = Kept::broken(&dir);
+        assert!(broken.keeper.restore(&loc, "a.md", id, &expected).is_err());
+        assert_eq!(fs::read_to_string(dir.join("a.md")).unwrap(), "current");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_copy_never_overwrites() {
+        let b = Bench::new("history-copy");
+        b.file(1, "d/a.md", "old", "now");
+        let id = newest(&b, 1, "d/a.md", false);
+        let loc = b.state.loc(1).unwrap();
+        let stamp = "2026-12-22 14.05";
+        let first = history_copy_sync(&loc, &b.keeper(1), "d/a.md", id, stamp).unwrap();
+        assert_eq!(first, "d/a (2026-12-22 14.05).md");
+        fs::write(b.lib.join(&first), "edited since").unwrap();
+        let second = history_copy_sync(&loc, &b.keeper(1), "d/a.md", id, stamp).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(b.lib.join(&first)).unwrap(), "edited since");
+        assert_eq!(fs::read_to_string(b.lib.join(&second)).unwrap(), "old");
+        assert_eq!(fs::read_to_string(b.lib.join("d/a.md")).unwrap(), "now");
+        assert!(history_copy_sync(&loc, &b.keeper(1), "d/a.md", id, "../x").is_err());
+        fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_is_restored_after_its_current_text_is_kept() {
+        let dir = fsutil::tests::temp_dir("note-restore");
+        fs::write(dir.join("a.pdf"), "x").unwrap();
+        let db = Mutex::new(db::open(&dir).unwrap());
+        let kept = Kept::new(&dir);
+        kept.keeper.force_note("a.pdf", b"first", "save").unwrap();
+        let key = history::library_key(&dir.to_string_lossy()).unwrap();
+        let id = kept.history.list_note(&key, "a.pdf").unwrap()[0].id;
+        db::save_file_note(&mut lock(&db), "a.pdf", "second").unwrap();
+        let restore = |k: &Keeper, expected: &str| restore_note_sync(&db, k, &dir, "a.pdf", id, expected, false);
+        let note = || db::get_file_note(&lock(&db), "a.pdf").unwrap();
+
+        assert!(restore(&kept.keeper, &fsutil::version(b"stale")).unwrap_err().starts_with(CONFLICT_PREFIX));
+        kept.refuse(b"second");
+        assert!(restore(&kept.next_command(), &fsutil::version(b"second")).is_err());
+        assert_eq!(note(), "second");
+        db::save_file_note(&mut lock(&db), "a.pdf", "third").unwrap();
+        restore(&kept.next_command(), &fsutil::version(b"third")).unwrap();
+        assert_eq!(note(), "first");
+        assert_eq!(kept.note_of("a.pdf"), [b"third".to_vec(), b"first".to_vec()]);
+        assert!(kept.of("a.pdf").is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_limits_are_clamped() {
+        let mut c = Config::default();
+        assert!(!set_history_limits(&mut c, None, None));
+        assert!(!set_history_limits(&mut c, Some(30), Some(1024)));
+        assert!(set_history_limits(&mut c, Some(u32::MAX), Some(u32::MAX)));
+        assert_eq!((c.history_days, c.history_max_mb), (MAX_HISTORY_DAYS, MAX_HISTORY_MB));
+        assert!(set_history_limits(&mut c, Some(0), Some(0)));
+        assert_eq!((c.history_days, c.history_max_mb), (0, 0));
+    }
+
+    #[test]
+    fn a_preview_compares_text_and_leaves_binary_alone() {
+        let p = preview("a.md", b"one\ntwo".to_vec(), Some(b"one\nTWO".to_vec()));
+        assert_eq!(p.text.as_deref(), Some("one\ntwo"));
+        assert!(!p.same && !p.cut && p.diff.iter().any(|l| l.tag == '-' && l.text == "two"));
+        assert_eq!(p.current, fsutil::version(b"one\nTWO"));
+        let gone = preview("a.md", b"x".to_vec(), None);
+        assert_eq!((gone.current.as_str(), gone.diff.len()), ("", 1));
+        let bin = preview("a.xlsx", vec![80, 75, 0, 3], Some(b"new".to_vec()));
+        assert!(bin.text.is_none() && bin.diff.is_empty());
+        let long = preview("a.txt", "l\n".repeat(3000).into_bytes(), Some(Vec::new()));
+        assert!(long.cut && long.diff.len() == HISTORY_PREVIEW_LINES + 1);
+        assert_eq!(long.text.unwrap().lines().count(), HISTORY_PREVIEW_LINES);
     }
 }

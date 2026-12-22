@@ -8,6 +8,7 @@
 //! - `jump(index)`            outline heading jump through the viewer's API
 //! - `openSearch()`, `closeSearch()`, `revealInTree(root, path)`, `toggleNotes(on)`,
 //!   `openTag(tag)`, `closeTab(i)`, `back()`, `forward()`, `home()`
+//! - `openHistory(root, path, note)`  the version history of a file or its companion note
 //! - `state()`                -> JSON string of the main store values
 
 use leptos::prelude::*;
@@ -69,6 +70,10 @@ pub fn install(store: Store) {
             store.open_entry(root, &path, None).await;
             JsValue::UNDEFINED
         })
+    });
+
+    export!(&obj, "openHistory", dyn Fn(u32, String, bool), move |root: u32, path: String, note: bool| {
+        store.show_versions(root, path, note)
     });
 
     export!(&obj, "state", dyn Fn() -> JsValue, move || {

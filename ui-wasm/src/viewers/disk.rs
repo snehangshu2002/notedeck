@@ -131,6 +131,13 @@ impl Disk {
         .await
     }
 
+    /// Tell the others in a co-editing session that the file is now as this editor builds on.
+    pub fn announce_saved(&self, path: &str) {
+        if self.shared {
+            self.announce(path, &self.version());
+        }
+    }
+
     fn announce(&self, path: &str, version: &str) {
         let data = json!({ "saved": { "path": path, "version": version } }).to_string();
         let root = self.root;

@@ -180,6 +180,7 @@ JSON themes are built in.
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
 | **SSH libraries** | Open a folder on another computer (`user@host:/path`, "Over SSH" in the sidebar) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
 | **Live co-editing** | In SSH libraries, everyone who opens the same Markdown, LaTeX or text file edits it together, with named cursors (from `git config user.name`). A small relay is copied to the server automatically (Linux x86_64/ARM64). |
+| **Version history** | NoteDeck keeps earlier versions of what it changes, outside the library. *Version history…* in a file's menu (or the clock button in the notes drawer) lists them, shows the differences, restores one or saves it as a copy. 30 days and 1 GB by default, changeable in Settings. |
 | **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (never automatic commits). Runs on the server for SSH libraries. |
 | **Interface** | Tabs, activity rail, command palette (`Ctrl+K`), outline, light, dark, system and custom JSON themes. |
 
@@ -220,6 +221,9 @@ Press `F1` in the app for this list.
 * **Search index**: `<library>/.notedeck/index.db` (SQLite). If you delete it, it is rebuilt and
   your tags, favorites, notes and highlights are restored from the files above.
 * **Settings**: `~/.config/dev.notedeck.app/config.json` (Linux), `%APPDATA%\dev.notedeck.app\` (Windows).
+* **Version history**: `~/.local/share/dev.notedeck.app/history/` (Linux),
+  `%APPDATA%\dev.notedeck.app\history\` (Windows), one store for all libraries. It is not part of
+  any library, so syncing or copying a library does not take it along.
 
 * **SSH libraries**: the notes stay on the server. Your tags, companion notes and highlights for
   them are kept on this computer, in `~/.local/share/dev.notedeck.app/remote/` (Linux) or
@@ -289,6 +293,7 @@ src-tauri/src/
   commands.rs   everything the UI can ask for (files, tags, search, …)
   library.rs    folder tree, file types, file operations
   db.rs         SQLite: full-text index (FTS5), tags, favorites, recent
+  history.rs    version history: earlier contents of files and companion notes
   meta_sync.rs  meta.json and sidecar files: backup and restore
   links.rs      wikilinks, backlinks, graph, rewriting links on rename
   embeds.rs     cross-format embeds
