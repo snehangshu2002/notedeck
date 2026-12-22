@@ -99,6 +99,13 @@ pub fn index_file(root: &Path, db: &Db, abs: &Path) {
     index_file_inner(root, db, abs, true);
 }
 
+/// `index_file` for one of many files: the caller resolves the links once, at the end.
+pub fn index_file_unresolved(root: &Path, db: &Db, abs: &Path) {
+    if !meta_sync::is_adjacent_sidecar(abs) {
+        index_file_inner(root, db, abs, false);
+    }
+}
+
 fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     let Some(rel) = to_rel(root, abs) else { return };
     let Some((mtime, size)) = stamp(abs) else { return };

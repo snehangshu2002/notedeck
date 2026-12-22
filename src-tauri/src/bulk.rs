@@ -312,6 +312,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
             let hidden = places.len().saturating_sub(room);
             unlisted += hidden;
             if room == 0 {
+                stored.remove(&rel);
                 unlisted_files += 1;
                 continue;
             }
@@ -378,7 +379,7 @@ fn target(lib: &Lib, rel: &str) -> Result<PathBuf, String> {
 fn reindex(lib: &Lib, abs: &Path, rel: &str) {
     let Some(db) = &lib.db else { return };
     let _ = lock(db).execute("DELETE FROM file_meta WHERE path = ?1", [rel]);
-    indexer::index_file(&lib.dir, db, abs);
+    indexer::index_file_unresolved(&lib.dir, db, abs);
 }
 
 /// `fsutil::save` over `old`, and if that fails, an account of what is in the file now.
@@ -390,7 +391,9 @@ fn write(abs: &Path, old: &[u8], new: &[u8], version: &str) -> Result<String, St
     // Where the system refuses the rename, the file is written in place, which can stop halfway.
     match fs::read(abs) {
         Ok(now) if now == new => Ok(fsutil::version(new)),
-        Ok(now) if now != old && fsutil::save(abs, old, None).is_err() => {
+        // Only the start of the new text is what half a write looks like; anything else is
+        // somebody else's and stays.
+        Ok(now) if now != old && now.len() < new.len() && new.starts_with(&now) && fsutil::save(abs, old, None).is_err() => {
             Err(format!("{e}. THE FILE MAY BE INCOMPLETE: restore it from the version history"))
         }
         _ => Err(e),
@@ -448,19 +451,15 @@ fn rename_stored(op: &BulkOp, lib: &Lib, pick: &BulkPick, done: &mut Vec<UndoTag
 }
 
 /// Make the stored tag `from` of a file `to`. `None`: it no longer has `from`. `Some(true)`: it
-/// already had `to` as a stored tag, so the two are now one.
+/// already had `to`, stored or from its text, so that one is left as it is.
 fn move_tag(conn: &mut rusqlite::Connection, path: &str, from: &str, to: &str) -> rusqlite::Result<Option<bool>> {
     let tx = conn.transaction()?;
     let removed = tx.execute("DELETE FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual'", [path, from])?;
     if removed == 0 {
         return Ok(None);
     }
-    let had: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual')",
-        [path, to],
-        |r| r.get(0),
-    )?;
-    tx.execute("INSERT OR REPLACE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, to])?;
+    let had: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tags WHERE path = ?1 AND tag = ?2)", [path, to], |r| r.get(0))?;
+    tx.execute("INSERT OR IGNORE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, to])?;
     tx.commit()?;
     Ok(Some(had))
 }
@@ -478,7 +477,8 @@ fn restore_stored(lib: &Lib, path: &str, renamed: &[UndoTag]) -> Result<(), Stri
             tx.execute("DELETE FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual'", [path, &t.new])?;
         }
         for t in renamed {
-            tx.execute("INSERT OR REPLACE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, &t.old])?;
+            // A row that is there now (from the text) stays what it is.
+            tx.execute("INSERT OR IGNORE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, &t.old])?;
         }
         tx.commit()
     };
@@ -491,6 +491,13 @@ fn refresh(lib: &Lib, path: &str, written: bool) {
         if let Ok(abs) = target(lib, path) {
             reindex(lib, &abs, path);
         }
+    }
+}
+
+/// Links are resolved once, after all the files.
+fn resolve_links(libs: &[Lib], written: &HashSet<u32>) {
+    for db in libs.iter().filter(|l| written.contains(&l.root)).filter_map(|l| l.db.as_ref()) {
+        indexer::resolve_all_links(&mut lock(db));
     }
 }
 
@@ -557,6 +564,7 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
         record.entries.push(UndoEntry { root: pick.root, path: pick.path.clone(), file, tags: renamed });
     }
     mirror(libs, &tagged, &mut report.notes);
+    resolve_links(libs, &record.entries.iter().filter(|e| e.file.is_some()).map(|e| e.root).collect());
     report.can_undo = !record.is_empty();
     Ok((report, record))
 }
@@ -612,6 +620,7 @@ pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<PathBuf>) -> Bu
         }
     }
     mirror(libs, &tagged, &mut report.notes);
+    resolve_links(libs, &report.changed.iter().map(|c| c.root).collect());
     left.reverse();
     report.changed.reverse();
     record.entries = left;
@@ -1014,6 +1023,26 @@ mod tests {
         assert_eq!(stored(&c, "p.pdf"), ["new"]);
         c.undo(&mut record);
         assert_eq!(stored(&c, "p.pdf"), ["new", "old"]);
+    }
+
+    #[test]
+    fn a_tag_from_the_text_is_not_turned_into_a_stored_one() {
+        let c = Case::new(&[("a.md", b"#job")]);
+        set_stored(&c, "a.md", &["work"]);
+        crate::db::set_inline_tags(&c.db.lock().unwrap(), "a.md", &["job".to_string()]).unwrap();
+        let rows = |c: &Case| -> Vec<(String, String)> {
+            let conn = c.db.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT tag, source FROM tags ORDER BY tag").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let op = tag("work", "job");
+        let p = c.preview(&op);
+        assert_eq!((p.files[0].stored.len(), p.files[0].matches.len()), (1, 0));
+        let (_, mut record) = c.apply(&op, &picks(&p));
+        assert_eq!(rows(&c), [("job".to_string(), "inline".to_string())]);
+        c.undo(&mut record);
+        assert_eq!(rows(&c), [("job".to_string(), "inline".to_string()), ("work".to_string(), "manual".to_string())]);
     }
 
     #[test]
