@@ -181,7 +181,8 @@ fn a_file_is_only_replaced_when_asked_and_kept_first() {
     .unwrap();
     assert_eq!((kept.as_slice(), fs::read(&t).unwrap().as_slice()), (&b"one"[..], &b"two"[..]));
     assert_eq!(with_extension(Path::new("/x/a"), "html"), (PathBuf::from("/x/a.html"), true));
-    assert_eq!(with_extension(Path::new("/x/a.v2.htm"), "html"), (PathBuf::from("/x/a.v2.htm"), false));
+    assert_eq!(with_extension(Path::new("/x/a.v2.HTM"), "html"), (PathBuf::from("/x/a.v2.HTM"), false));
+    assert_eq!(with_extension(Path::new("/x/note.md"), "html"), (PathBuf::from("/x/note.md.html"), true));
     fs::remove_dir_all(dir).unwrap();
 }
 

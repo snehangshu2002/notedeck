@@ -436,11 +436,19 @@ fn save_png(root: u32, path: String, svg: String) {
     });
 }
 
+/// Whether a tag of `svg` has an event handler attribute.
+fn has_handler(svg: &str) -> bool {
+    svg.split('<').any(|part| {
+        let tag = part.split('>').next().unwrap_or_default();
+        tag.split([' ', '\t', '\n', '\r', '/', '"', '\'']).skip(1).any(|a| a.starts_with("on") && a.contains('='))
+    })
+}
+
 /// A frame asks for the menu of a diagram. A note's own script can send this too, so it only
 /// opens a menu: nothing is copied or written without a click in it.
 pub fn diagram_menu(root: u32, path: &str, svg: String, x: f64, y: f64) {
     let lower = svg.to_ascii_lowercase();
-    if svg.len() > MAX_SVG || !lower.starts_with("<svg") || lower.contains("<script") || lower.contains("javascript:") {
+    if svg.len() > MAX_SVG || !lower.starts_with("<svg") || lower.contains("<script") || lower.contains("javascript:") || has_handler(&lower) {
         return toast("This diagram cannot be copied or saved", "error");
     }
     let (copy, save, path) = (svg.clone(), svg, path.to_string());

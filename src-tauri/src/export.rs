@@ -449,10 +449,12 @@ pub fn document(title: &str, body: &str, for_print: bool) -> String {
 
 // ------------------------------------------------------------------ writing files
 
-/// The file a chosen name stands for: `ext` is added to a name without one. The second value
-/// says the name changed, so the dialog did not ask about replacing that file.
+/// The file a chosen name stands for: `.ext` is added unless the name ends in it, so that an
+/// export never takes the place of a note. The second value says the name changed, so the
+/// dialog did not ask about replacing that file.
 pub fn with_extension(chosen: &Path, ext: &str) -> (PathBuf, bool) {
-    if chosen.extension().is_some() {
+    let same = |e: &str| e.eq_ignore_ascii_case(ext) || (ext == "html" && e.eq_ignore_ascii_case("htm"));
+    if chosen.extension().and_then(|e| e.to_str()).is_some_and(same) {
         return (chosen.to_path_buf(), false);
     }
     let mut name = chosen.as_os_str().to_os_string();
