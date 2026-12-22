@@ -9,7 +9,8 @@
 //! Two internal routes support the note preview frames:
 //! - `/__nd/frame-bridge.js` serves the preview bridge script, `/__nd/frame-keys.js` the one that
 //!   passes on app shortcuts.
-//! - `/__nd/vendor/katex/{katex.min.js,katex.inline.css}` serve KaTeX for Markdown math.
+//! - `/__nd/vendor/katex/{katex.min.js,katex.inline.css}` serve KaTeX for Markdown math,
+//!   `/__nd/vendor/mermaid/mermaid.min.js` serves Mermaid for diagrams.
 //! - `/__preview/<token>` serves HTML the UI staged with `set_preview`.
 //! - `/__docx/<token>/<zip entry>` serves an image of a Word document rendered by `render_docx`;
 //!   only entries that document's HTML references are served ([`DocMediaStore`]).
@@ -49,6 +50,18 @@ const FRAME_KEYS_JS: &str = include_str!("../../ui/frame-keys.js");
 
 /// Files under `/__nd/vendor/katex/` that note pages may load.
 const KATEX_FILES: &[&str] = &["katex.min.js", "katex.inline.css"];
+
+/// Files under `/__nd/vendor/mermaid/` that note pages may load.
+const MERMAID_FILES: &[&str] = &["mermaid.min.js"];
+
+/// The app asset behind a `/__nd/vendor/…` path, if note pages may load it.
+fn vendor_asset(path: &str) -> Option<String> {
+    let allowed = |lib: &str, files: &[&str]| {
+        let file = path.strip_prefix("__nd/vendor/")?.strip_prefix(lib)?.strip_prefix('/')?;
+        files.contains(&file).then(|| format!("vendor/{lib}/{file}"))
+    };
+    allowed("katex", KATEX_FILES).or_else(|| allowed("mermaid", MERMAID_FILES))
+}
 
 /// Most staged previews kept at once; older ones are evicted first.
 ///
@@ -316,12 +329,9 @@ pub fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Response<Cow<'static, 
     if let Some(js) = script {
         return respond(StatusCode::OK, "text/javascript; charset=utf-8", js.as_bytes().to_vec(), origin);
     }
-    // KaTeX for math in Markdown, served from the app's embedded UI assets.
-    if let Some(file) = trimmed.strip_prefix("__nd/vendor/katex/") {
-        if !KATEX_FILES.contains(&file) {
-            return not_found("no such file", origin);
-        }
-        let asset = app.asset_resolver().get(format!("vendor/katex/{file}"));
+    // KaTeX and Mermaid for Markdown notes, served from the app's embedded UI assets.
+    if trimmed.starts_with("__nd/vendor/") {
+        let asset = vendor_asset(trimmed).and_then(|p| app.asset_resolver().get(p));
         return match asset {
             Some(a) => respond(StatusCode::OK, &a.mime_type, a.bytes.to_vec(), origin),
             None => not_found("no such file", origin),
@@ -405,6 +415,15 @@ fn serve_remote(lib: &crate::remote::RemoteLib, rel: &str, query: &str, origin: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_listed_vendor_files_are_served() {
+        assert_eq!(vendor_asset("__nd/vendor/mermaid/mermaid.min.js").as_deref(), Some("vendor/mermaid/mermaid.min.js"));
+        assert_eq!(vendor_asset("__nd/vendor/katex/katex.min.js").as_deref(), Some("vendor/katex/katex.min.js"));
+        for bad in ["__nd/vendor/mermaid/LICENSE", "__nd/vendor/mermaid/../editor-bundle.js", "__nd/vendor/mermaidmermaid.min.js", "__nd/vendor/editor-bundle.js"] {
+            assert_eq!(vendor_asset(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn html_responses_get_note_csp_without_ipc() {

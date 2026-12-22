@@ -306,6 +306,17 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
                         "<div class=\"nd-html-live\" data-nd-html-live=\"{escaped}\"><pre class=\"nd-html-live-src\"><code>{escaped}</code></pre></div>\n"
                     ));
                 }
+                // ```mermaid: the frame's bridge draws it; the source stays for errors.
+                NodeValue::CodeBlock(cb) if live_blocks && is_mermaid(&cb.info) => {
+                    let pos = data.sourcepos;
+                    let mut html = format!(
+                        "<div class=\"nd-mermaid\" data-sourcepos=\"{}:{}-{}:{}\"><pre class=\"nd-mermaid-src\"><code>",
+                        pos.start.line, pos.start.column, pos.end.line, pos.end.column
+                    );
+                    push_escaped(&mut html, &cb.literal);
+                    html.push_str("</code></pre></div>\n");
+                    live_html = Some(html);
+                }
                 NodeValue::Heading(h) => {
                     let mut raw = String::new();
                     collect_text(node, &mut raw);
@@ -336,6 +347,11 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
         Err(_) => markdown_to_html_with_plugins(source, o, &plugins),
     };
     Rendered { html, outline, stats: word_stats(text, true) }
+}
+
+/// Whether a code fence's info string names a Mermaid diagram.
+fn is_mermaid(info: &str) -> bool {
+    info.split_whitespace().next().is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
 }
 
 /// Icon markup of a callout (Lucide paths, MIT); `editor/src/live-preview.js` has the same set.
@@ -754,14 +770,22 @@ html[data-nd-md]:not([data-nd-math-done]) [data-math-style] { visibility: hidden
 html[data-nd-wide] body { max-width: none; }
 .katex-display, .nd-math-block { overflow-x: auto; overflow-y: hidden; }
 .nd-math-block { margin: 1em 0; text-align: center; }
+.nd-mermaid { position: relative; margin: 1em 0; text-align: center; overflow-x: auto; }
+.nd-mermaid-src { text-align: left; }
+.nd-mermaid svg { max-width: 100%; height: auto; }
+.nd-mermaid-error { text-align: left; color: var(--muted); font-size: .9em; margin: 0 0 .4em; }
+.nd-mermaid-menu { position: absolute; top: 0; right: 0; font: inherit; font-size: .8em; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: .15em .6em; cursor: pointer; opacity: 0; }
+.nd-mermaid:hover .nd-mermaid-menu, .nd-mermaid-menu:focus-visible { opacity: 1; }
+img.nd-diagram { display: block; margin: 0 auto; max-width: 100%; height: auto; }
 "#;
 
 pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
     let base_tag = base.map(|b| format!("<base href=\"{b}\">")).unwrap_or_default();
     let theme = if theme == "dark" { "dark" } else { "light" };
     let css = page_css();
-    // The bridge (without a token) only typesets math; it loads KaTeX from /__nd/vendor/katex/.
-    let math = if body_html.contains("data-math-style") { "<script src=\"/__nd/frame-bridge.js\"></script>" } else { "" };
+    // The bridge (without a token) only typesets math and draws diagrams; it loads KaTeX and
+    // Mermaid from /__nd/vendor/.
+    let math = if body_html.contains("data-math-style") || body_html.contains("class=\"nd-mermaid\"") { "<script src=\"/__nd/frame-bridge.js\"></script>" } else { "" };
     format!(
         "<!DOCTYPE html><html data-theme=\"{theme}\"><head><meta charset=\"utf-8\">{base_tag}<style>{css}</style></head><body>{body_html}{math}</body></html>"
     )
@@ -903,6 +927,21 @@ mod tests {
         assert!(html.contains("nd-hl"), "expected nd-hl class on pre: {html}");
         assert!(html.contains("<span class=\""), "expected syntect spans: {html}");
         assert!(html.contains("main"));
+    }
+
+    #[test]
+    fn mermaid_blocks_are_marked_and_escaped() {
+        let md = "---\nt: 1\n---\n\n```Mermaid\nflowchart LR\n  A[\"<img src=x onerror=1>\"] --> B\n```\n";
+        let html = render(md);
+        assert!(html.contains("<div class=\"nd-mermaid\" data-sourcepos=\"5:1-8:3\">"), "{html}");
+        assert!(html.contains("&lt;img src=x onerror=1&gt;"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(page(&html, "light", None).contains("/__nd/frame-bridge.js"));
+        // The app's own page has no sandbox: plain code there.
+        assert!(!render_inert(md).contains("nd-mermaid"));
+        // Another language that only starts with the word stays code.
+        assert!(!render("```mermaidx\nx\n```\n").contains("nd-mermaid"));
+        assert!(render("~~~mermaid\r\ngraph TD; é-->ü\r\n~~~\r\n").contains("é--&gt;ü"));
     }
 
     #[test]

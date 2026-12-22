@@ -68,7 +68,157 @@
   }
   renderMath();
 
-  if (!TOKEN) return;
+  // ---- Diagrams: ```mermaid blocks arrive as div.nd-mermaid holding their source. Mermaid
+  // (vendored next to this script) is loaded only when a page has one. The source is untrusted:
+  // strict mode, and keys that a diagram's own %%{init}%% or front matter may not change.
+  var MERMAID_URL = me && me.src ? new URL("vendor/mermaid/mermaid.min.js", me.src).href : null;
+  var MMD_MAX_TEXT = 20000, MMD_MAX_EDGES = 300, MMD_MAX_BLOCKS = 60, MMD_MAX_SVG = 3 * 1024 * 1024;
+  var MMD_SECURE = ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering",
+    "htmlLabels", "dompurifyConfig", "themeCSS", "fontFamily", "altFontFamily"];
+  var mermaidState = 0, mermaidWaiters = [];
+  var mmdCache = new Map(), mmdSeq = 0, mmdTheme = "", mmdQueue = Promise.resolve();
+  function loadMermaid() {
+    return new Promise(function(done) {
+      if (mermaidState === 2 || mermaidState === 3 || !MERMAID_URL) return done();
+      mermaidWaiters.push(done);
+      if (mermaidState === 1) return;
+      mermaidState = 1;
+      var sc = document.createElement("script");
+      var end = function() {
+        mermaidState = window.mermaid ? 2 : 3;
+        var w = mermaidWaiters; mermaidWaiters = [];
+        for (var i = 0; i < w.length; i++) w[i]();
+      };
+      sc.onload = end;
+      sc.onerror = end;
+      sc.src = MERMAID_URL;
+      (document.head || document.documentElement).appendChild(sc);
+    });
+  }
+  function drawSvg(source, theme) {
+    if (mermaidState !== 2) return Promise.resolve({ error: "Mermaid could not be loaded." });
+    if (source.length > MMD_MAX_TEXT) return Promise.resolve({ error: "The diagram is too large." });
+    if (mmdTheme !== theme) {
+      mmdTheme = theme;
+      window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: theme,
+        htmlLabels: false, flowchart: { htmlLabels: false }, maxTextSize: MMD_MAX_TEXT,
+        maxEdges: MMD_MAX_EDGES, suppressErrorRendering: true, secure: MMD_SECURE });
+    }
+    var id = "nd-mmd-" + (++mmdSeq);
+    var cleanup = function() {
+      var left = [document.getElementById(id), document.getElementById("d" + id), document.getElementById("i" + id)];
+      for (var i = 0; i < left.length; i++) if (left[i] && !left[i].closest(".nd-mermaid-svg")) left[i].remove();
+    };
+    var timer;
+    var slow = new Promise(function(done) { timer = setTimeout(function() { done({ error: "Drawing took too long." }); }, 10000); });
+    var run = Promise.resolve().then(function() { return window.mermaid.render(id, source); }).then(function(r) {
+      return r.svg.length > MMD_MAX_SVG ? { error: "The diagram is too large." } : { svg: r.svg };
+    });
+    return Promise.race([run, slow]).catch(function(e) {
+      return { error: String((e && e.message) || e).split("\n")[0].slice(0, 200) };
+    }).then(function(r) { clearTimeout(timer); cleanup(); return r; });
+  }
+  // The finished <svg> with a real size (Mermaid says width="100%").
+  function sizedSvg(holder) {
+    var svg = holder.querySelector("svg");
+    if (!svg) return null;
+    var box = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+    var w = box.length === 4 && box[2] > 0 ? Math.ceil(box[2]) : Math.ceil(svg.getBoundingClientRect().width) || 600;
+    var h = box.length === 4 && box[3] > 0 ? Math.ceil(box[3]) : Math.ceil(svg.getBoundingClientRect().height) || 400;
+    var copy = svg.cloneNode(true);
+    copy.setAttribute("width", w);
+    copy.setAttribute("height", h);
+    copy.style.maxWidth = "";
+    copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    return { text: new XMLSerializer().serializeToString(copy), width: w, height: h };
+  }
+  function blockSource(el) {
+    if (el.ndSource == null) el.ndSource = el.textContent;
+    return el.ndSource;
+  }
+  function showSource(el, source, message) {
+    el.textContent = "";
+    var note = document.createElement("p");
+    note.className = "nd-mermaid-error";
+    note.textContent = "Diagram not drawn: " + message;
+    var pre = document.createElement("pre");
+    pre.className = "nd-mermaid-src";
+    var code = document.createElement("code");
+    code.textContent = source;
+    pre.appendChild(code);
+    el.appendChild(note);
+    el.appendChild(pre);
+  }
+  // `still`: the page is for export or printing, so diagrams become plain images.
+  function paint(el, source, r, still) {
+    if (r.error) return showSource(el, source, r.error);
+    var holder = document.createElement("div");
+    holder.className = "nd-mermaid-svg";
+    holder.innerHTML = r.svg;
+    el.textContent = "";
+    el.appendChild(holder);
+    if (still) {
+      var s = sizedSvg(holder);
+      if (!s) return showSource(el, source, "Mermaid gave no picture.");
+      var img = document.createElement("img");
+      img.className = "nd-diagram";
+      img.alt = "Diagram";
+      img.width = s.width;
+      img.height = s.height;
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s.text);
+      el.replaceChild(img, holder);
+    } else if (TOKEN) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nd-mermaid-menu";
+      btn.textContent = "Copy or save";
+      btn.addEventListener("click", function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var s = sizedSvg(holder);
+        if (s) send({ type: "diagram", svg: s.text });
+      });
+      el.appendChild(btn);
+    }
+  }
+  // Draw every diagram not yet drawn in the current theme, one after another. A failed one
+  // shows its message and source; the others still come.
+  function renderMermaid(after, still) {
+    var run = function() {
+      var all = document.querySelectorAll("div.nd-mermaid");
+      if (!all.length) return;
+      var theme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "default";
+      return loadMermaid().then(function() {
+        var seen = {}, chain = Promise.resolve();
+        Array.prototype.forEach.call(all, function(el, i) {
+          var source = blockSource(el);
+          if (el.ndTheme === theme) return;
+          // Equal diagrams get their own SVG: the ids inside must differ.
+          var n = seen[source] = (seen[source] || 0) + 1;
+          var key = theme + "\n" + n + "\n" + source;
+          chain = chain.then(function() {
+            if (!el.isConnected) return;
+            if (i >= MMD_MAX_BLOCKS) { el.ndTheme = theme; return showSource(el, source, "Too many diagrams in one page."); }
+            var hit = mmdCache.get(key);
+            var got = hit ? Promise.resolve(hit) : new Promise(function(next) { setTimeout(next, 0); })
+              .then(function() { return drawSvg(source, theme); });
+            return got.then(function(r) {
+              if (mmdCache.size > 100) mmdCache.clear();
+              mmdCache.set(key, r);
+              el.ndTheme = theme;
+              paint(el, source, r, still);
+              postSize();
+            });
+          });
+        });
+        return chain.then(function() { if (after) after(); });
+      });
+    };
+    mmdQueue = mmdQueue.then(run).catch(function() {});
+    return mmdQueue;
+  }
+  // A page opened by `?render=md` has no token and no app to talk to: only draw.
+  if (!TOKEN) { renderMermaid(); return; }
   var suppressScroll = false;
   var suppressTimer = null;
   var scrollRaf = null;
@@ -137,6 +287,8 @@
       acceptNode: function(node) {
         var p = node.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
+        // A <mark> inside a drawing would break it.
+        if (p.closest && p.closest("svg, .nd-mermaid-menu")) return NodeFilter.FILTER_REJECT;
         var tag = p.tagName;
         if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEXTAREA" || tag === "INPUT") return NodeFilter.FILTER_REJECT;
         // KaTeX keeps a hidden MathML copy of each formula; search only the visible one.
@@ -232,6 +384,7 @@
       a.replaceWith(box);
     }
     renderMath();
+    renderMermaid();
     postSize();
   }
   if (MD) {
@@ -357,6 +510,17 @@
       restore();
       // Math changes heights, so restore the scroll position again once it is typeset.
       renderMath(restore);
+      renderMermaid(restore);
+    } else if (d.type === "render") {
+      // Export and print: typeset everything, then give the page back. The app sends only
+      // HTML it has sanitized.
+      document.documentElement.dataset.theme = "light";
+      document.body.innerHTML = d.html;
+      renderMath(function() {
+        renderMermaid(null, true).then(function() {
+          send({ type: "rendered", html: document.body.innerHTML });
+        });
+      });
     } else if (d.type === "theme") {
       document.documentElement.dataset.theme = d.theme;
       // Custom theme colours for the Markdown page (validated by the app; checked again here).
@@ -367,6 +531,7 @@
         if (typeof v === "string" && v.length <= 64 && /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([0-9a-z.,%\/ -]+\)|[a-z]+)$/i.test(v) && !/url|var|calc|expression/i.test(v)) rs.setProperty("--" + keys[ki], v);
         else rs.removeProperty("--" + keys[ki]);
       }
+      renderMermaid();
     } else if (d.type === "css") {
       var st = document.getElementById("nd-md-css");
       if (st) st.textContent = d.css;
@@ -394,6 +559,7 @@
       scrollToLine(d.line);
       // Images and formulas above can still change heights.
       renderMath(function() { setSuppress(); scrollToLine(d.line); });
+      if (document.querySelector("div.nd-mermaid")) renderMermaid(function() { setSuppress(); scrollToLine(d.line); });
     } else if (d.type === "scroll-ratio") {
       setSuppress();
       window.scrollTo(0, d.ratio * maxScroll());
@@ -418,4 +584,5 @@
     }
   });
   wireNote();
+  renderMermaid();
 })();
