@@ -89,6 +89,10 @@ pub struct EditorCallbacks {
     pub on_line_click: Option<Rc<dyn Fn(u32)>>,
     pub on_stage_html: Option<Rc<dyn Fn(String) -> LocalFuture<String>>>,
     pub on_release_html: Option<Rc<dyn Fn(String)>>,
+    /// Stage the page of a Mermaid diagram (source, theme); resolves to its URL.
+    pub on_stage_diagram: Option<Rc<dyn Fn(String, String) -> LocalFuture<String>>>,
+    /// The menu of a drawn diagram was asked for: its SVG and where in the window.
+    pub on_diagram: Option<Rc<dyn Fn(String, f64, f64)>>,
     /// URL of the note's folder, for the pictures in it (Markdown live preview).
     pub base_url: Option<String>,
     /// The user scrolled: source line at the top (fractional).
@@ -224,6 +228,19 @@ impl EditorHandle {
                 future_to_promise(async move { Ok(JsValue::from_str(&fut.await)) })
             });
             set("onStageHtml", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_stage_diagram {
+            let cb = Closure::<dyn FnMut(String, String) -> js_sys::Promise>::new(move |source: String, theme: String| {
+                let fut = f(source, theme);
+                future_to_promise(async move { Ok(JsValue::from_str(&fut.await)) })
+            });
+            set("onStageDiagram", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_diagram {
+            let cb = Closure::<dyn FnMut(String, f64, f64)>::new(move |svg: String, x: f64, y: f64| f(svg, x, y));
+            set("onDiagram", cb.as_ref().clone());
             keep.push(Box::new(cb));
         }
         if let Some(f) = cbs.on_release_html {

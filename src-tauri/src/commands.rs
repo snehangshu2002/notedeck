@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -738,27 +738,6 @@ pub async fn read_bytes(state: State<'_, AppState>, root: u32, path: String) -> 
     let loc = state.loc(root)?;
     let bytes = blocking(move || loc.read(&path)).await?;
     Ok(Response::new(bytes))
-}
-
-/// Raw-body command: JS calls `invoke('write_bytes', uint8array, { headers: { root, path } })`.
-#[tauri::command]
-pub async fn write_bytes(state: State<'_, AppState>, request: Request<'_>) -> R<()> {
-    let InvokeBody::Raw(data) = request.body() else {
-        return Err("expected raw bytes".into());
-    };
-    let h = request.headers();
-    let root: u32 = h
-        .get("root")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok())
-        .ok_or("missing root")?;
-    let path = h.get("path").and_then(|v| v.to_str().ok()).ok_or("missing path")?;
-    let path = percent_encoding::percent_decode_str(path)
-        .decode_utf8_lossy()
-        .into_owned();
-    let loc = state.loc(root)?;
-    let owned = data.to_vec();
-    blocking(move || loc.save(&path, &owned, None).map(|_| ())).await
 }
 
 fn join_rel(dir: &str, name: &str) -> String {

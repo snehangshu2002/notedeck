@@ -209,7 +209,8 @@ impl Store {
         }
         spawn_local(async move {
             self.load_tree(n.root).await;
-            if !self.is_current(n.root, &n.path) {
+            // While a version is being restored the editor is about to be loaded again anyway.
+            if !self.is_current(n.root, &n.path) || crate::versions::restoring() {
                 return;
             }
             match self.viewer.get_value().and_then(|v| v.disk) {

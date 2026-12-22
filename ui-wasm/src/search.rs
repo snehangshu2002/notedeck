@@ -54,11 +54,13 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "toggle-theme", label: "Switch between light and dark theme", icon: "eye", shortcut: "" },
     CmdDef { id: "toggle-paper-dim", label: "Dim document pages in the dark theme", icon: "file", shortcut: "" },
     CmdDef { id: "version-history", label: "Version history of the open file", icon: "clock", shortcut: "" },
+    CmdDef { id: "export-html", label: "Export the open note as HTML", icon: "external", shortcut: "" },
+    CmdDef { id: "print", label: "Print the open file", icon: "file", shortcut: "" },
     CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
     CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
     CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
     CmdDef { id: "open-tasks", label: "Open tasks", icon: "check", shortcut: "" },
-    CmdDef { id: "open-calendar", label: "Open calendar", icon: "clock", shortcut: "" },
+    CmdDef { id: "open-calendar", label: "Open calendar", icon: "calendar", shortcut: "" },
     CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet", shortcut: "" },
     CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll", shortcut: "" },
     CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex", shortcut: "" },
@@ -223,6 +225,8 @@ fn run_command(store: Store, id: &str) {
             }
         }
         "version-history" => crate::versions::show_for_open_file(store),
+        "export-html" => crate::export::command(store, false),
+        "print" => crate::export::command(store, true),
         "toggle-sidebar" => store.toggle_sidebar(),
         "reindex" => {
             let root = current_folder(store).map(|(r, _)| r);

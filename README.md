@@ -160,7 +160,9 @@ JSON themes are built in.
 | | |
 |---|---|
 | **Libraries** | Add one or more folders (`Ctrl+Shift+O`). Subfolders are your categories. *Open File* (`Ctrl+O`) opens a single file, adding its folder as a library if needed. |
-| **Markdown** | CodeMirror 6 editor with Live, Split and Source modes, a `/` menu for blocks, `[[` link completion, callouts, toggles, tables, task lists and `$math$`, a toolbar on selected text, outline and word count. The reading view is rendered in Rust (comrak + syntect), with footnotes and highlighted code. |
+| **Markdown** | CodeMirror 6 editor with Live, Split and Source modes, a `/` menu for blocks, `[[` link completion, callouts, toggles, tables, task lists, `$math$` and Mermaid diagrams, a toolbar on selected text, outline and word count. The reading view is rendered in Rust (comrak + syntect), with footnotes and highlighted code. |
+| **Diagrams** | A ```` ```mermaid ```` block is drawn in the reading view, Live, Split, notebook Markdown cells and exports, in the light or dark theme. A diagram with a mistake shows a short message and its source. The `/` menu has starters. "Copy or save" on a diagram copies it as SVG or saves it as PNG. Diagrams run in the sandboxed note frames in Mermaid's strict mode; very large ones (over 20,000 characters or 300 edges) are not drawn. |
+| **Export and print** | From a file's menu: Markdown and notebooks export to one self-contained HTML file (pictures, math, code, callouts, diagrams; always light; no scripts, no network requests), and Markdown to Word when [Pandoc](https://pandoc.org) is installed. Print, or save as PDF in the print dialog, for Markdown, notebooks, HTML and Word; PDF files open in your PDF program for printing. |
 | **Links** | `[[note]]`, `[[file\|label]]`, `[[note#section]]` to any file type. Backlinks panel, link graph, and links that are rewritten when you rename or move files: wikilinks, and relative Markdown links, pictures and reference definitions (not in SSH libraries). |
 | **Pictures** | Paste a picture, or drag picture files from your file manager onto a Markdown note or its companion note. They are saved in an `assets` folder next to the note, or beside it (*Settings, Editor*), and linked with a relative link. A file is never overwritten, and an identical picture is reused. PNG, JPEG, GIF, WebP, AVIF, BMP and SVG up to 25 MB. |
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
@@ -332,6 +334,7 @@ src-tauri/src/
   sheets.rs     spreadsheets: read (calamine), write back (umya-spreadsheet, csv/tsv)
   latex.rs      LaTeX compiles (Tectonic or installed TeX), log parsing
   synctex.rs    source ↔ PDF position mapping
+  export.rs     HTML and Word export, the print page
   theme.rs      custom themes
   convert.rs    LibreOffice → PDF conversion (optional, cached)
 editor/         CodeMirror 6 editor source, bundled into ui/vendor
@@ -339,13 +342,16 @@ ui-wasm/        Leptos (Rust -> WebAssembly) UI, built by Trunk
   src/          app shell: sidebar, tabs, toolbar, search, notes drawer, settings, …
   src/viewers/  one viewer/editor per file type (markdown, html, text, sheet, pdf, docx, pptx, LaTeX, …)
 crates/notedeck-types/  serde types shared by the backend and the UI
-ui/             static assets the UI shares: app.css, frame-bridge.js, frame-keys.js, icon, vendor/ (pdf.js, KaTeX, editor)
+ui/             static assets the UI shares: app.css, frame-bridge.js, frame-keys.js, print-frame.js, icon, vendor/ (pdf.js, KaTeX, Mermaid, editor)
 ```
 
 ## Third-party libraries (bundled in `ui/vendor`, copied into the app by Trunk)
 
 * [pdf.js](https://github.com/mozilla/pdf.js) 4.10.38, Apache-2.0
 * [KaTeX](https://katex.org) 0.19.1, MIT (math in Markdown notes)
+* [Mermaid](https://mermaid.js.org) 12.4.1, MIT (diagrams). `ui/vendor/mermaid/mermaid.min.js` is the file of that
+  name in the npm package, SHA-256 `9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820`; its bundled
+  notices are in `THIRD_PARTY_NOTICES` next to it
 * [CodeMirror](https://codemirror.net) 6, MIT (the editor)
 
 ## Contributing

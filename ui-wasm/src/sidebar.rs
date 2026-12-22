@@ -170,7 +170,7 @@ pub fn ActivityRail() -> impl IntoView {
                     title="Calendar"
                     aria-label="Calendar"
                     on:click=move |_| spawn(async move { store.open_calendar().await })
-                    inner_html=icon("clock", "")
+                    inner_html=icon("calendar", "")
                 ></button>
                 <button
                     class="rail-btn"

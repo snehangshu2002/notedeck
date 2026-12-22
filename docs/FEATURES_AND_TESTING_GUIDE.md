@@ -389,7 +389,7 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
-## 7. Daily Note, Templates and Quick Capture
+## 9. Daily Note, Templates and Quick Capture
 
 ### What it does
 - **Today's note** (`Alt+D`, the clock button in the left rail, or `Ctrl+K`) opens `Daily/YYYY-MM-DD.md`, creating it first if needed. It never overwrites a note.
@@ -412,7 +412,7 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
-## 7. Exact Search, Find and Replace, Tag Renaming
+## 10. Exact Search, Find and Replace, Tag Renaming
 
 ### Search (`Ctrl+K`)
 - `"exact phrase"` finds these whole words in this order; `a OR b`; `-word` or `NOT word`; brackets group: `(a OR b) c`. Operators are in capitals. An unfinished or odd query still gives results.
@@ -437,7 +437,7 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
-## 7. Tasks and Calendar
+## 11. Tasks and Calendar
 
 ### What it does
 - Lists every `- [ ]` / `- [x]` line of your Markdown notes (not those in code blocks, comments or front matter).
@@ -458,7 +458,7 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
-## 7. Pictures: Paste and Drop
+## 12. Pictures: Paste and Drop
 
 ### What it does
 - Pasting a picture, or dropping picture files from the file manager onto an open Markdown note (Live, Split or Source), saves them and inserts `![](...)` links. A paste goes to the cursor, a drop to the drop position (on the preview or toolbar: the cursor). Several pictures are one undo step.
@@ -478,6 +478,38 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
    - [ ] The links are updated and the pictures still show.
 
 ---
+
+## 13. Mermaid Diagrams
+
+### What it does
+A code block marked `mermaid` is drawn as a diagram in the reading view, Live, Split and notebook Markdown cells, and follows
+the light or dark theme. In Live the source shows while the cursor is in the block. A mistake shows a message and the source;
+other diagrams still draw. `/` then "mermaid" inserts a starter. "Copy or save" (top right of a diagram) opens a menu: Copy as SVG,
+Save as PNG.
+
+### How to test it
+1. In a new note type `/mermaid`, pick Flowchart, move the cursor below the block: a diagram appears.
+2. Try Sequence, Gantt, Class, State and Mindmap. Switch the theme: they change colours.
+3. Break one diagram: only that one shows a message and its source.
+4. Use "Copy or save" and paste the SVG somewhere; save a PNG.
+
+### Limits
+Diagrams over 20,000 characters or 300 edges, and more than 60 in one note, are not drawn. A diagram cannot be interrupted
+while Mermaid lays it out; the limits keep that short. Links and clicks defined inside a diagram do nothing.
+
+## 14. Export and Print
+
+### What it does
+The menu of a file has "Export as HTML…" (Markdown, notebooks), "Export as Word…" (Markdown, only with Pandoc installed) and
+"Print…" (Markdown, notebooks, HTML, Word, PDF). Unsaved text is saved first. The HTML file is one file in the light theme, with
+pictures of the library inside it. Its scripts, frames and forms are removed and it loads nothing from the network; pictures
+that are missing, on the web or over 10 MB (40 MB together) are reported. Saving never replaces a file without asking, and a
+replaced library file is kept in the version history.
+
+### How to test it
+1. Export a note with a picture, math, code, a callout, an `![[embed]]` and a diagram; open the file in a browser.
+2. Print the same note and choose "Print to File" (PDF).
+3. Export to the same name again: you are asked before it is replaced.
 
 ## Quick Troubleshooting
 

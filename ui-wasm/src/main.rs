@@ -11,6 +11,7 @@ mod debug;
 mod conflict;
 mod daily;
 mod dialogs;
+mod export;
 mod findbar;
 mod folder;
 mod folder_views;
@@ -48,6 +49,7 @@ fn main() {
     if daily::is_capture_window() {
         mount_to_body(daily::CaptureApp);
     } else {
+        export::detect_pandoc();
         mount_to_body(app::App);
     }
 }

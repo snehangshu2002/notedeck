@@ -51,6 +51,7 @@ pub fn icon_paths(name: &str) -> &'static str {
         "refresh" => r##"<path d="M3 12a9 9 0 0 1 9-9 9.8 9.8 0 0 1 6.7 2.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.8 9.8 0 0 1-6.7-2.7L3 16M8 16H3v5"/>"##,
         "import" => r##"<path d="M12 3v12M8 11l4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>"##,
         "library" => r##"<path d="m16 6 4 14M12 6v14M8 8v12M4 4v16"/>"##,
+        "calendar" => r##"<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>"##,
         "clock" => r##"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"##,
         "zoomIn" => r##"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/>"##,
         "zoomOut" => r##"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M8 11h6"/>"##,

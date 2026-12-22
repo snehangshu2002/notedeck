@@ -24,6 +24,7 @@ use crate::viewers::{Viewer, ViewerApi, ViewerCtx};
 pub fn App() -> impl IntoView {
     let store = Store::new();
     provide_context(store);
+    crate::export::watch_print(store);
     #[cfg(debug_assertions)]
     crate::debug::install(store);
     crate::keys::install(store);

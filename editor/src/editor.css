@@ -702,3 +702,9 @@
 .nd-collab-badge[data-state="offline"] .nd-collab-label,
 .nd-collab-badge[data-state="connecting"] .nd-collab-label { background: rgba(140, 140, 140, 0.2); color: #999; }
 .cm-ySelectionInfo { font: 600 10px/1.2 system-ui, sans-serif; opacity: 1 !important; padding: 1px 4px; border-radius: 3px 3px 3px 0; }
+
+/* Mermaid diagrams in Live mode */
+.nd-editor-host .nd-mermaid-widget { position: relative; margin: 4px 0; }
+.nd-editor-host .nd-mermaid-frame { display: block; width: 100%; border: 0; background: transparent; }
+.nd-editor-host .nd-mermaid-edit { position: absolute; left: 4px; top: 4px; z-index: 1; font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border, #8884); background: var(--bg, #8882); color: inherit; cursor: pointer; opacity: 0; }
+.nd-editor-host .nd-mermaid-widget:hover .nd-mermaid-edit, .nd-editor-host .nd-mermaid-edit:focus-visible { opacity: 1; }
