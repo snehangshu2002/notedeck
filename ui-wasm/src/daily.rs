@@ -311,8 +311,11 @@ pub fn CaptureApp() -> impl IntoView {
             submit();
         }
     };
+    // On the window: after a click beside the text box nothing in the page has the focus.
+    let listener = leptos::leptos_dom::helpers::window_event_listener(leptos::ev::keydown, keys);
+    on_cleanup(move || listener.remove());
     view! {
-        <div class="capture" on:keydown=keys>
+        <div class="capture">
             <p class="muted">"Add to "{target}</p>
             <textarea node_ref=area aria-label="Text to add" placeholder="Type, then press Enter (Shift+Enter: new line)"
                 prop:value=move || text.get()

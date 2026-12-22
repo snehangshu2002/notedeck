@@ -1050,7 +1050,8 @@ impl Store {
                     take(paths, x, y);
                     return;
                 }
-                toast("Only pictures can be dropped into a note, so these files are imported instead", "info");
+                // Said once the files are in: a message now would be covered by that one.
+                timeout(1500, || toast("Only pictures can be dropped into a note, so the files were imported into the library", "info"));
             }
             match self.drop_target() {
                 None => {

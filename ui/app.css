@@ -1857,7 +1857,7 @@ button.sort-col.active { color: var(--fg); }
 .modal-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .modal-choice span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-choice small { flex: none; color: var(--fg-faint); }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .modal-actions .btn.start + .btn:not(.start) { margin-left: auto; }
 
 /* Version history (versions.rs) */
