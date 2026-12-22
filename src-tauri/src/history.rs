@@ -394,15 +394,15 @@ impl History {
     /// isn't possible, so that the caller can stop instead of destroying the only copy.
     #[cfg(test)]
     pub fn snapshot_forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits) -> Result<i64, String> {
-        self.forced(library, rel, bytes, reason, now, limits, Kind::Forced)
+        self.forced(library, rel, FILE, bytes, reason, now, limits, Kind::Forced)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits, kind: Kind) -> Result<i64, String> {
+    fn forced(&self, library: &str, rel: &str, part: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits, kind: Kind) -> Result<i64, String> {
         if limits.too_big(bytes.len()) {
             return Err(format!("{rel} is larger than the whole history size limit"));
         }
-        self.add(library, rel, FILE, bytes, reason, now, kind)?.ok_or_else(|| "No version was added".into())
+        self.add(library, rel, part, bytes, reason, now, kind)?.ok_or_else(|| "No version was added".into())
     }
 
     /// The versions of a file, newest first (in the order they were made, whatever the clock said).
@@ -965,22 +965,27 @@ impl Keeper {
 
     /// Keep `bytes` now, before something that must not happen if this fails.
     pub fn force(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Forced)
+        self.force_as(rel, FILE, bytes, reason, Kind::Forced)
+    }
+
+    /// `force` for the text of a file's companion note.
+    pub fn force_note(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        self.force_as(rel, NOTE, bytes, reason, Kind::Forced)
     }
 
     /// `force` for something that is retried on a timer (auto-sync's pull): the same content
     /// for the same reason does not add a version each time.
     pub fn force_repeatable(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Repeatable)
+        self.force_as(rel, FILE, bytes, reason, Kind::Repeatable)
     }
 
     /// `force` for content of a file other than what is in it (what is staged), before the file
     /// itself: retried captures do not add it again.
     pub fn force_staged(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
-        self.force_as(rel, bytes, reason, Kind::Staged)
+        self.force_as(rel, FILE, bytes, reason, Kind::Staged)
     }
 
-    fn force_as(&self, rel: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
+    fn force_as(&self, rel: &str, part: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
         let library = self.library.as_ref().map_err(|e| Unkept::Store(e.clone()))?;
         let hash = hash_of(bytes);
         let mut made = self.batch.made.lock().unwrap_or_else(|e| e.into_inner());
@@ -990,7 +995,7 @@ impl Keeper {
                 "{rel}: together with the other files of this operation it is larger than the history size limit"
             )));
         }
-        let taken = self.history.forced(library, rel, bytes, reason, self.now, self.limits, kind).map_err(|e| {
+        let taken = self.history.forced(library, rel, part, bytes, reason, self.now, self.limits, kind).map_err(|e| {
             if self.limits.too_big(bytes.len()) {
                 Unkept::TooLarge(e)
             } else {

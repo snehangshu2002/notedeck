@@ -1172,4 +1172,34 @@ mod tests {
         assert_eq!(kept.note_of("paper.pdf"), [b"![](assets/a.png)".to_vec()]);
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    fn a_companion_note_is_kept_before_its_links_change_or_left_alone() {
+        for blocked in [false, true] {
+            let root = temp_dir("companion-kept");
+            fs::write(root.join("paper.pdf"), b"%PDF").unwrap();
+            fs::write(root.join("a.png"), b"x").unwrap();
+            let db = index_all(&root);
+            let kept = if blocked { crate::history::testing::Kept::broken(&root) } else { crate::history::testing::Kept::new(&root) };
+            let mut conn = db.lock().unwrap();
+            db::save_file_note(&mut conn, "paper.pdf", "new ![](a.png)").unwrap();
+            // A snapshot a moment ago: the five-minute rule must not apply.
+            kept.keeper.note_replaced("paper.pdf", "old", "new ![](a.png)");
+            fs::rename(root.join("a.png"), root.join("b.png")).unwrap();
+            db::rename_path(&mut conn, "a.png", "b.png").unwrap();
+            let moved = mdlinks::Move { old: "a.png", new: "b.png", is_dir: false };
+            let keeper = kept.next_command();
+            mdlinks::rewrite_companion_links(&mut conn, &root, &moved, &keeper, false);
+            let now = db::get_file_note(&conn, "paper.pdf").unwrap();
+            if blocked {
+                assert_eq!(now, "new ![](a.png)");
+                let told = keeper.take_notice().unwrap();
+                assert!(told.contains("companion note of paper.pdf"), "{told}");
+            } else {
+                assert_eq!(now, "new ![](b.png)");
+                assert_eq!(kept.note_of("paper.pdf"), [b"new ![](a.png)".to_vec(), b"old".to_vec()]);
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
 }

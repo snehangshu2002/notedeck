@@ -10,7 +10,7 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTRO
 use rusqlite::Connection;
 
 use crate::db;
-use crate::history::Keeper;
+use crate::history::{Keeper, Unkept};
 use crate::meta_sync;
 
 /// What a bare link destination cannot hold as it is.
@@ -337,22 +337,40 @@ pub fn rewrite(text: &str, note: &str, moved: &Move, exists: &dyn Fn(&str) -> bo
 }
 
 /// Companion notes link relative to the folder of the file they belong to. Call after the
-/// database and the sidecars have followed the rename.
+/// database and the sidecars have followed the rename. Like linking files, a note is kept in the
+/// history first and left alone if that fails. Never fails: the rename is done.
 pub fn rewrite_companion_links(conn: &mut Connection, root: &Path, moved: &Move, keeper: &Keeper, adjacent: bool) {
-    let notes: Vec<(String, String)> = {
-        let Ok(mut stmt) = conn.prepare("SELECT path, body FROM file_notes") else { return };
-        let Ok(rows) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))) else { return };
-        rows.flatten().collect()
+    let notes = conn.prepare("SELECT path, body FROM file_notes").and_then(|mut stmt| {
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    let notes = match notes {
+        Ok(notes) => notes,
+        Err(e) => return keeper.links_not_updated("companion notes", &e.to_string()),
     };
     let exists = |rel: &str| crate::state::safe_join(root, rel).is_ok_and(|p| p.exists());
+    let mut store_failed: Option<String> = None;
     for (path, body) in notes {
         let Some(new_body) = rewrite(&body, &path, moved, &exists) else { continue };
+        let what = format!("companion note of {path}");
+        let unkept = store_failed.clone().or_else(|| {
+            let unkept = keeper.force_note(&path, body.as_bytes(), "links").err()?;
+            let store = matches!(unkept, Unkept::Store(_));
+            let reason = format!("The history can't keep the earlier content: {}", unkept.reason());
+            if store {
+                store_failed = Some(reason.clone());
+            }
+            Some(reason)
+        });
+        if let Some(reason) = unkept {
+            keeper.links_not_updated(&what, &reason);
+            continue;
+        }
         match db::save_file_note(conn, &path, &new_body) {
             Ok(_) => {
                 let _ = meta_sync::sync_file_sidecar(root, conn, &path, adjacent);
-                keeper.note_replaced(&path, &body, &new_body);
             }
-            Err(e) => keeper.links_not_updated(&format!("companion note of {path}"), &e.to_string()),
+            Err(e) => keeper.links_not_updated(&what, &e.to_string()),
         }
     }
 }
