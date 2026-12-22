@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use rusqlite::OptionalExtension;
 use notedeck_types::{BulkDone, BulkFile, BulkMatch, BulkOp, BulkPick, BulkPreview, BulkReport, BulkSkip};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use walkdir::WalkDir;
@@ -59,8 +60,8 @@ struct UndoFile {
 struct UndoTag {
     old: String,
     new: String,
-    /// The file had `new` as a stored tag before.
-    had_new: bool,
+    /// Where the file had `new` from already ("manual" or "inline"); `None`: the rename added it.
+    had_new: Option<String>,
 }
 
 struct UndoEntry {
@@ -74,6 +75,10 @@ struct UndoEntry {
 #[derive(Default)]
 pub struct Record {
     entries: Vec<UndoEntry>,
+    /// What the operation was, for the Undo button.
+    label: String,
+    /// Name under which the history keeps what Undo replaces.
+    why: &'static str,
 }
 
 impl Record {
@@ -138,6 +143,25 @@ fn reason(op: &BulkOp) -> &'static str {
     match op {
         BulkOp::Replace { .. } => "replace",
         BulkOp::Tag { .. } => "tag-rename",
+    }
+}
+
+fn undo_reason(op: &BulkOp) -> &'static str {
+    match op {
+        BulkOp::Replace { .. } => "replace-undo",
+        BulkOp::Tag { .. } => "tag-undo",
+    }
+}
+
+/// The operation in words.
+fn describe(op: &BulkOp) -> String {
+    let short = |s: &str| {
+        let cut: String = s.chars().take(30).collect();
+        if cut.len() < s.len() { format!("{cut}\u{2026}") } else { cut }
+    };
+    match op {
+        BulkOp::Replace { find, with, .. } => format!("replace “{}” with “{}”", short(find), short(with)),
+        BulkOp::Tag { old, new } => format!("rename tag #{} to #{}", short(old), short(new)),
     }
 }
 
@@ -228,7 +252,8 @@ fn files(op: &BulkOp, lib: &Lib, skipped: &mut Vec<BulkSkip>) -> Vec<(String, Pa
                 continue;
             }
         };
-        if !eligible(op, entry.path()) || entry.file_type().is_dir() {
+        let linked_folder = entry.path_is_symlink() && entry.path().is_dir();
+        if !linked_folder && (!eligible(op, entry.path()) || entry.file_type().is_dir()) {
             continue;
         }
         // The name as listed, not where a link leads.
@@ -285,13 +310,28 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
     let mut out = BulkPreview::default();
     let mut listed = 0usize;
     let (mut unlisted, mut unlisted_files, mut left_alone) = (0usize, 0usize, 0usize);
-    // A library inside another one: each file is listed once.
-    let mut seen = HashSet::new();
+    // A library inside another one: each file's text is listed once. Where it can't be changed,
+    // the other library's stored tags stay too.
+    let (mut seen, mut unchanged) = (HashSet::new(), HashSet::new());
     for lib in libs {
         let mut stored = stored_tags(op, lib)?;
-        for (rel, abs) in files(op, lib, &mut out.skipped) {
+        stored.retain(|path, _| {
+            let there = present(lib, path);
+            if !there {
+                out.skipped.push(skip(lib.root, path, "it is no longer there: its stored tags keep the old name"));
+            }
+            there
+        });
+        let before = out.skipped.len();
+        let listing = files(op, lib, &mut out.skipped);
+        for s in &out.skipped[before..] {
+            stored.retain(|path, _| !Path::new(path).starts_with(&s.path) || s.path.is_empty());
+        }
+        for (rel, abs) in listing {
             if !seen.insert(abs.clone()) {
-                stored.remove(&rel);
+                if unchanged.contains(&abs) {
+                    stored.remove(&rel);
+                }
                 continue;
             }
             let found = read_whole(&abs).and_then(|(text, version)| places(op, &text).map(|(p, alone)| (text, version, p, alone)));
@@ -300,6 +340,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
                 Err(reason) => {
                     // Its stored tags stay too, so that the file and they keep agreeing.
                     stored.remove(&rel);
+                    unchanged.insert(abs);
                     out.skipped.push(skip(lib.root, &rel, format!("left alone: {reason}")));
                     continue;
                 }
@@ -313,6 +354,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
             unlisted += hidden;
             if room == 0 {
                 stored.remove(&rel);
+                unchanged.insert(abs);
                 unlisted_files += 1;
                 continue;
             }
@@ -345,7 +387,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
         ));
     }
     if left_alone > 0 {
-        out.notes.push(format!("{left_alone} places in code, links, headings, HTML or math are left as they are."));
+        out.notes.push(format!("{left_alone} places in code, links, headings, HTML or math, or written as a YAML alias, are left as they are."));
     }
     Ok(out)
 }
@@ -435,33 +477,77 @@ fn apply_file(
     Ok(UndoFile { before, after, count: ticked.len() as u32 })
 }
 
-/// Rename the ticked stored tags of one file. What was renamed is returned also on failure.
-fn rename_stored(op: &BulkOp, lib: &Lib, pick: &BulkPick, done: &mut Vec<UndoTag>) -> Result<(), String> {
-    let BulkOp::Tag { old, new } = op else { return Ok(()) };
-    let db = lib.db.as_ref().ok_or("the library's index can't be opened")?;
-    let mut conn = lock(db);
-    for tag in &pick.stored {
-        let Some(to) = tags::renamed(tag, old, new).map(|t| t.to_lowercase()).filter(|t| t != tag) else { continue };
-        let had_new = move_tag(&mut conn, &pick.path, tag, &to).map_err(|e| format!("its stored tag was not renamed: {e}"))?;
-        if let Some(had_new) = had_new {
-            done.push(UndoTag { old: tag.clone(), new: to, had_new });
-        }
+/// Say which of the previewed files have text that is only in a window: it was not searched.
+fn note_unsaved(op: &BulkOp, libs: &[Lib], unsaved: &HashSet<PathBuf>, notes: &mut Vec<String>) {
+    let mut names: Vec<String> = unsaved
+        .iter()
+        .filter(|p| eligible(op, p))
+        .filter_map(|p| libs.iter().find_map(|l| to_rel(&l.dir, p.strip_prefix(&l.dir).ok().map(|_| p)?)))
+        .collect();
+    names.sort();
+    for name in names {
+        notes.push(format!(
+            "“{name}” has unsaved text in a window. What is typed there was not searched, and the file will be skipped until it is saved."
+        ));
     }
-    Ok(())
 }
 
-/// Make the stored tag `from` of a file `to`. `None`: it no longer has `from`. `Some(true)`: it
-/// already had `to`, stored or from its text, so that one is left as it is.
-fn move_tag(conn: &mut rusqlite::Connection, path: &str, from: &str, to: &str) -> rusqlite::Result<Option<bool>> {
-    let tx = conn.transaction()?;
-    let removed = tx.execute("DELETE FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual'", [path, from])?;
-    if removed == 0 {
-        return Ok(None);
+/// Whether the file or folder that stored tags belong to is still there.
+fn present(lib: &Lib, rel: &str) -> bool {
+    safe_join(&lib.dir, rel).is_ok() && fs::symlink_metadata(lib.dir.join(rel)).is_ok()
+}
+
+/// Rename the ticked stored tags of one file, all of them or none.
+fn rename_stored(op: &BulkOp, lib: &Lib, pick: &BulkPick) -> Result<Vec<UndoTag>, String> {
+    let BulkOp::Tag { old, new } = op else { return Ok(Vec::new()) };
+    if pick.stored.is_empty() {
+        return Ok(Vec::new());
     }
-    let had: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tags WHERE path = ?1 AND tag = ?2)", [path, to], |r| r.get(0))?;
-    tx.execute("INSERT OR IGNORE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, to])?;
+    if !present(lib, &pick.path) {
+        return Err("it is no longer there: its stored tags keep the old name".into());
+    }
+    let renames: Vec<(&String, String)> = pick
+        .stored
+        .iter()
+        .filter_map(|tag| Some((tag, tags::renamed(tag, old, new)?.to_lowercase())).filter(|(tag, to)| *tag != to))
+        .collect();
+    let db = lib.db.as_ref().ok_or("the library's index can't be opened")?;
+    move_tags(&mut lock(db), &pick.path, &renames).map_err(|e| format!("its stored tags were not renamed: {e}"))
+}
+
+/// Where a file has `tag` from, if it has it.
+fn source_of(conn: &rusqlite::Connection, path: &str, tag: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT source FROM tags WHERE path = ?1 AND tag = ?2", [path, tag], |r| r.get(0)).optional()
+}
+
+/// All the old rows go before any new one comes: a new name can be another old one (`work`
+/// to `work/old`).
+fn move_tags(conn: &mut rusqlite::Connection, path: &str, renames: &[(&String, String)]) -> rusqlite::Result<Vec<UndoTag>> {
+    let tx = conn.transaction()?;
+    let mut moved = Vec::new();
+    for (from, to) in renames {
+        if tx.execute("DELETE FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual'", [path, from.as_str()])? > 0 {
+            moved.push(UndoTag { old: from.to_string(), new: to.clone(), had_new: None });
+        }
+    }
+    for t in &mut moved {
+        t.had_new = source_of(&tx, path, &t.new)?;
+    }
+    for t in &moved {
+        tx.execute("INSERT OR IGNORE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, &t.new])?;
+    }
     tx.commit()?;
-    Ok(Some(had))
+    Ok(moved)
+}
+
+/// Whether what the rename wrote, or merged into, is still there.
+fn still_renamed(lib: &Lib, path: &str, t: &UndoTag) -> bool {
+    let Some(db) = &lib.db else { return false };
+    let source = source_of(&lock(db), path, &t.new).ok().flatten();
+    match t.had_new.as_deref() {
+        Some("inline") => source.is_some(),
+        _ => source.as_deref() == Some("manual"),
+    }
 }
 
 /// Put renamed stored tags back. Tags the user has added since are not touched.
@@ -473,23 +559,33 @@ fn restore_stored(lib: &Lib, path: &str, renamed: &[UndoTag]) -> Result<(), Stri
     let mut conn = lock(db);
     let put = |conn: &mut rusqlite::Connection| -> rusqlite::Result<()> {
         let tx = conn.transaction()?;
-        for t in renamed.iter().filter(|t| !t.had_new) {
+        for t in renamed.iter().filter(|t| t.had_new.is_none()) {
             tx.execute("DELETE FROM tags WHERE path = ?1 AND tag = ?2 AND source = 'manual'", [path, &t.new])?;
         }
         for t in renamed {
-            // A row that is there now (from the text) stays what it is.
-            tx.execute("INSERT OR IGNORE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, &t.old])?;
+            // It was a stored tag, so it is one again, also where the text has it too.
+            tx.execute("INSERT OR REPLACE INTO tags(path, tag, source) VALUES (?1, ?2, 'manual')", [path, &t.old])?;
         }
         tx.commit()
     };
-    put(&mut conn).map_err(|e| format!("its stored tag was not put back: {e}"))
+    put(&mut conn).map_err(|e| format!("its stored tags were not put back: {e}"))
 }
 
-/// Bring a file that was written, or whose tags changed, up to date in the index.
+/// Bring a file's index up to date: always after writing it, and for Markdown after its stored
+/// tags changed (a stored tag hides the same one from the text).
 fn refresh(lib: &Lib, path: &str, written: bool) {
-    if written {
-        if let Ok(abs) = target(lib, path) {
+    if let Ok(abs) = target(lib, path) {
+        if written || kind_of(&abs) == "markdown" {
             reindex(lib, &abs, path);
+        }
+    }
+}
+
+/// Once more when everything is done: the same file can be in two libraries.
+fn refresh_tagged(libs: &[Lib], tagged: &[(u32, String)]) {
+    for (root, path) in tagged {
+        if let Some(lib) = libs.iter().find(|l| l.root == *root) {
+            refresh(lib, path, false);
         }
     }
 }
@@ -516,10 +612,12 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
     let op = &normalised(op);
     check(op)?;
     let mut report = BulkReport::default();
-    let mut record = Record::default();
+    let mut record = Record { label: describe(op), why: undo_reason(op), ..Default::default() };
     let mut held = 0usize;
     let mut stopped: Option<String> = None;
-    let mut tagged = HashSet::new();
+    let mut tagged = Vec::new();
+    // Files whose text was to change and did not.
+    let mut unchanged = HashSet::new();
     for pick in picks.iter().filter(|p| !p.ranges.is_empty() || !p.stored.is_empty()) {
         let Some(lib) = libs.iter().find(|l| l.root == pick.root) else {
             report.skipped.push(skip(pick.root, &pick.path, "its library is not open"));
@@ -529,9 +627,15 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
             report.skipped.push(skip(pick.root, &pick.path, UNSAVED));
             continue;
         }
+        let abs = lib.dir.join(&pick.path);
         let file = match (pick.ranges.is_empty(), &stopped) {
+            (true, _) if unchanged.contains(&abs) => {
+                report.skipped.push(skip(pick.root, &pick.path, "its text was not changed, so its stored tags keep the old name"));
+                continue;
+            }
             (true, _) => None,
             (false, Some(why)) => {
+                unchanged.insert(abs);
                 report.skipped.push(skip(pick.root, &pick.path, why.clone()));
                 continue;
             }
@@ -541,18 +645,23 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
                     if stop {
                         stopped = Some(why.clone());
                     }
+                    unchanged.insert(abs);
                     report.skipped.push(skip(pick.root, &pick.path, why));
                     continue;
                 }
             },
         };
-        let mut renamed = Vec::new();
-        if let Err(why) = rename_stored(op, lib, pick, &mut renamed) {
-            report.skipped.push(skip(pick.root, &pick.path, why));
+        // First, so that the index knows which tags the new text has.
+        if file.is_some() {
+            refresh(lib, &pick.path, true);
         }
-        refresh(lib, &pick.path, file.is_some());
+        let renamed = rename_stored(op, lib, pick).unwrap_or_else(|why| {
+            report.skipped.push(skip(pick.root, &pick.path, why));
+            Vec::new()
+        });
         if !renamed.is_empty() {
-            tagged.insert(pick.root);
+            refresh(lib, &pick.path, false);
+            tagged.push((pick.root, pick.path.clone()));
         }
         let count = file.as_ref().map_or(0, |f| f.count) + renamed.len() as u32;
         if count == 0 {
@@ -563,7 +672,8 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
         // Recorded as soon as it is changed.
         record.entries.push(UndoEntry { root: pick.root, path: pick.path.clone(), file, tags: renamed });
     }
-    mirror(libs, &tagged, &mut report.notes);
+    refresh_tagged(libs, &tagged);
+    mirror(libs, &tagged.iter().map(|t| t.0).collect(), &mut report.notes);
     resolve_links(libs, &record.entries.iter().filter(|e| e.file.is_some()).map(|e| e.root).collect());
     report.can_undo = !record.is_empty();
     Ok((report, record))
@@ -584,42 +694,73 @@ fn undo_file(lib: &Lib, path: &str, file: &UndoFile, why: &str) -> Result<(), St
     Ok(())
 }
 
+/// Undo one entry. What could not be undone stays in it; the `Err` says why.
+fn undo_entry(lib: &Lib, entry: &mut UndoEntry, why: &str) -> (u32, Result<(), String>) {
+    // Decided before the text goes back, which changes the tags that come from it.
+    let there = present(lib, &entry.path);
+    let (ready, gone): (Vec<UndoTag>, Vec<UndoTag>) =
+        std::mem::take(&mut entry.tags).into_iter().partition(|t| there && still_renamed(lib, &entry.path, t));
+    let mut count = 0;
+    if let Some(file) = &entry.file {
+        if let Err(mut e) = undo_file(lib, &entry.path, file, why) {
+            entry.tags = ready.into_iter().chain(gone).collect();
+            if !entry.tags.is_empty() {
+                e.push_str("; its stored tags were left too");
+            }
+            return (0, Err(e));
+        }
+        count = file.count;
+    }
+    let written = entry.file.take().is_some();
+    if written {
+        refresh(lib, &entry.path, true);
+    }
+    if let Err(e) = restore_stored(lib, &entry.path, &ready) {
+        entry.tags = ready.into_iter().chain(gone).collect();
+        return (count, Err(e));
+    }
+    count += ready.len() as u32;
+    if !ready.is_empty() {
+        refresh(lib, &entry.path, false);
+    }
+    if gone.is_empty() {
+        return (count, Ok(()));
+    }
+    let names: Vec<String> = gone.iter().map(|t| format!("#{}", t.new)).collect();
+    entry.tags = gone;
+    let reason = if there {
+        format!("the stored tag {} was removed or changed after that, so it is left as it is", names.join(", "))
+    } else {
+        format!("it is no longer there (renamed, moved or deleted): the stored tag {} is left as it is", names.join(", "))
+    };
+    (count, Err(if written { format!("its text was put back, but {reason}") } else { reason }))
+}
+
 /// Undo what `record` holds. What could not be undone stays in it.
 pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<PathBuf>) -> BulkReport {
     let mut report = BulkReport::default();
     let mut left = Vec::new();
-    let mut tagged = HashSet::new();
+    let mut tagged = Vec::new();
     for mut entry in std::mem::take(&mut record.entries).into_iter().rev() {
-        let lib = libs.iter().find(|l| l.root == entry.root);
-        let result = match lib {
-            None => Err("its library is not open".to_string()),
-            Some(lib) if unsaved.contains(&lib.dir.join(&entry.path)) => Err(UNSAVED.to_string()),
-            Some(lib) => (|| {
-                let mut count = 0;
-                if let Some(f) = &entry.file {
-                    let why = if entry.tags.is_empty() { "replace-undo" } else { "tag-undo" };
-                    undo_file(lib, &entry.path, f, why)?;
-                    count = f.count;
-                }
-                let written = entry.file.take().is_some();
-                let restored = restore_stored(lib, &entry.path, &entry.tags);
-                refresh(lib, &entry.path, written);
-                restored?;
-                if !entry.tags.is_empty() {
-                    tagged.insert(entry.root);
-                }
-                Ok(count + entry.tags.len() as u32)
-            })(),
+        let had_tags = !entry.tags.is_empty();
+        let (count, result) = match libs.iter().find(|l| l.root == entry.root) {
+            None => (0, Err("its library is not open".to_string())),
+            Some(lib) if unsaved.contains(&lib.dir.join(&entry.path)) => (0, Err(UNSAVED.to_string())),
+            Some(lib) => undo_entry(lib, &mut entry, record.why),
         };
-        match result {
-            Ok(count) => report.changed.push(BulkDone { root: entry.root, path: entry.path, count }),
-            Err(reason) => {
-                report.skipped.push(skip(entry.root, &entry.path, reason));
-                left.push(entry);
-            }
+        if had_tags {
+            tagged.push((entry.root, entry.path.clone()));
+        }
+        if count > 0 {
+            report.changed.push(BulkDone { root: entry.root, path: entry.path.clone(), count });
+        }
+        if let Err(reason) = result {
+            report.skipped.push(skip(entry.root, &entry.path, reason));
+            left.push(entry);
         }
     }
-    mirror(libs, &tagged, &mut report.notes);
+    refresh_tagged(libs, &tagged);
+    mirror(libs, &tagged.iter().map(|t| t.0).collect(), &mut report.notes);
     resolve_links(libs, &report.changed.iter().map(|c| c.root).collect());
     left.reverse();
     report.changed.reverse();
@@ -680,6 +821,7 @@ pub async fn bulk_preview(app: AppHandle, op: BulkOp, root: Option<u32>) -> Resu
         let (libs, skipped) = libs(&app.state::<AppState>(), root)?;
         let mut out = preview(&op, &libs)?;
         out.skipped.splice(0..0, skipped);
+        note_unsaved(&normalised(&op), &libs, &unsaved_files(&app), &mut out.notes);
         Ok(out)
     })
     .await
@@ -705,10 +847,15 @@ pub async fn bulk_apply(app: AppHandle, op: BulkOp, picks: Vec<BulkPick>) -> Res
     .await
 }
 
-/// Whether there is a bulk change that can still be undone.
+/// What `bulk_undo` would undo, if there is anything.
 #[tauri::command]
-pub async fn bulk_can_undo(app: AppHandle) -> Result<bool, String> {
-    blocking(move || Ok(!lock(&app.state::<BulkState>().undo).is_empty())).await
+pub async fn bulk_undo_label(app: AppHandle) -> Result<Option<String>, String> {
+    blocking(move || {
+        let bulk = app.state::<BulkState>();
+        let last = lock(&bulk.undo);
+        Ok((!last.is_empty()).then(|| last.label.clone()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1057,5 +1204,178 @@ mod tests {
         assert_eq!(stored(&c, "a.md"), ["old/s"]);
         assert!(record.is_empty() && report.skipped.len() == 1);
         assert!(preview(&tag("old", "bad name"), &c.libs()).is_err());
+    }
+
+    #[test]
+    fn a_tag_renamed_under_itself_keeps_every_stored_tag() {
+        let c = Case::new(&[("p.pdf", b"")]);
+        set_stored(&c, "p.pdf", &["work", "work/old"]);
+        let op = tag("work", "work/old");
+        let (_, mut record) = c.apply(&op, &picks(&c.preview(&op)));
+        assert_eq!(stored(&c, "p.pdf"), ["work/old", "work/old/old"]);
+        c.undo(&mut record);
+        assert_eq!(stored(&c, "p.pdf"), ["work", "work/old"]);
+    }
+
+    fn rows(c: &Case, path: &str) -> Vec<(String, String)> {
+        let conn = c.db.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT tag, source FROM tags WHERE path = ?1 ORDER BY tag").unwrap();
+        let rows = stmt.query_map([path], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn row(tag: &str, source: &str) -> (String, String) {
+        (tag.to_string(), source.to_string())
+    }
+
+    fn from_text(c: &Case, path: &str, tags: &[&str]) {
+        let tags: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+        crate::db::set_inline_tags(&c.db.lock().unwrap(), path, &tags).unwrap();
+    }
+
+    #[test]
+    fn a_tag_renamed_under_itself_with_text_and_stored_tags() {
+        let c = Case::new(&[("a.md", b"---\ntags: [work, work/old]\n---\n#work/old")]);
+        set_stored(&c, "a.md", &["work", "work/x"]);
+        from_text(&c, "a.md", &["work", "work/old"]);
+        let before = rows(&c, "a.md");
+        let op = tag("work", "work/old");
+        let (report, mut record) = c.apply(&op, &picks(&c.preview(&op)));
+        assert!(report.skipped.is_empty(), "{}", reasons(&report));
+        assert_eq!(c.read("a.md"), b"---\ntags: [work/old, work/old/old]\n---\n#work/old/old");
+        assert_eq!(rows(&c, "a.md"), [row("work/old", "inline"), row("work/old/old", "inline"), row("work/old/x", "manual")]);
+        c.undo(&mut record);
+        assert_eq!(rows(&c, "a.md"), before);
+    }
+
+    fn meta(c: &Case) -> String {
+        fs::read_to_string(c.dir.join(".notedeck/meta.json")).unwrap()
+    }
+
+    #[test]
+    fn undo_leaves_the_tags_of_a_file_that_moved_or_went() {
+        let c = Case::new(&[("p.pdf", b""), ("d.pdf", b"")]);
+        set_stored(&c, "p.pdf", &["work"]);
+        set_stored(&c, "d.pdf", &["work"]);
+        let op = tag("work", "job");
+        let (_, mut record) = c.apply(&op, &picks(&c.preview(&op)));
+        fs::rename(c.dir.join("p.pdf"), c.dir.join("q.pdf")).unwrap();
+        crate::db::rename_path(&mut c.db.lock().unwrap(), "p.pdf", "q.pdf").unwrap();
+        fs::remove_file(c.dir.join("d.pdf")).unwrap();
+        let report = c.undo(&mut record);
+        assert_eq!((report.changed.len(), report.skipped.len()), (0, 2), "{}", reasons(&report));
+        assert!(stored(&c, "p.pdf").is_empty(), "no row for the old path");
+        assert_eq!(stored(&c, "q.pdf"), ["job"]);
+        assert!(!meta(&c).contains("p.pdf"));
+    }
+
+    #[test]
+    fn undo_leaves_a_tag_the_user_has_removed_since() {
+        let c = Case::new(&[("p.pdf", b""), ("m.pdf", b""), ("a.md", b"#job")]);
+        set_stored(&c, "p.pdf", &["work"]);
+        set_stored(&c, "m.pdf", &["work", "job"]);
+        set_stored(&c, "a.md", &["work"]);
+        from_text(&c, "a.md", &["job"]);
+        let op = tag("work", "job");
+        let p = c.preview(&op);
+        // Only the stored tags.
+        let chosen: Vec<BulkPick> = picks(&p).into_iter().map(|p| BulkPick { ranges: Vec::new(), ..p }).collect();
+        let (_, mut record) = c.apply(&op, &chosen);
+        set_stored(&c, "p.pdf", &[]);
+        set_stored(&c, "m.pdf", &[]);
+        fs::write(c.dir.join("a.md"), "no tag").unwrap();
+        from_text(&c, "a.md", &[]);
+        let report = c.undo(&mut record);
+        assert_eq!((report.changed.len(), report.skipped.len()), (0, 3), "{}", reasons(&report));
+        for f in ["p.pdf", "m.pdf", "a.md"] {
+            assert!(stored(&c, f).is_empty(), "{f}");
+        }
+    }
+
+    #[test]
+    fn undo_says_which_part_of_a_file_it_could_not_put_back() {
+        let c = Case::new(&[("a.md", b"#work")]);
+        set_stored(&c, "a.md", &["work/s"]);
+        let op = tag("work", "job");
+        let (_, mut record) = c.apply(&op, &picks(&c.preview(&op)));
+        set_stored(&c, "a.md", &[]);
+        let report = c.undo(&mut record);
+        assert_eq!(c.read("a.md"), b"#work");
+        assert_eq!(report.changed, [BulkDone { root: 1, path: "a.md".into(), count: 1 }]);
+        assert!(reasons(&report).contains("stored tag"), "{}", reasons(&report));
+        assert_eq!(stored(&c, "a.md"), ["work"], "from the text");
+    }
+
+    #[test]
+    fn undo_of_a_tag_rename_is_labelled_as_one() {
+        let c = Case::new(&[("a.md", b"#work")]);
+        let op = tag("work", "job");
+        let (_, mut record) = c.apply(&op, &picks(&c.preview(&op)));
+        c.undo(&mut record);
+        assert_eq!(c.kept.reasons("a.md"), ["tag-undo", "tag-rename"]);
+    }
+
+    fn nested(c: &Case, stored_tags: &[&str]) -> (Vec<Lib>, Db) {
+        let db: Db = std::sync::Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        crate::db::init_schema(&db.lock().unwrap()).unwrap();
+        let tags: Vec<String> = stored_tags.iter().map(|t| t.to_string()).collect();
+        crate::db::set_tags(&db.lock().unwrap(), "a.md", &tags).unwrap();
+        let mut libs = c.libs();
+        libs.push(Lib { root: 2, dir: c.dir.join("sub"), keeper: c.kept.next_command(), db: Some(db.clone()) });
+        (libs, db)
+    }
+
+    #[test]
+    fn an_inner_librarys_stored_tags_are_listed() {
+        let c = Case::new(&[("sub/a.md", b"#work")]);
+        let (libs, db) = nested(&c, &["work/in"]);
+        let op = tag("work", "job");
+        let p = preview(&op, &libs).unwrap();
+        assert_eq!(p.files.len(), 2);
+        assert_eq!((p.files[1].root, p.files[1].path.as_str(), p.files[1].matches.len()), (2, "a.md", 0));
+        assert_eq!(p.files[1].stored, ["work/in"]);
+        apply(&op, &libs, &picks(&p), &HashSet::new()).unwrap();
+        assert!(crate::db::get_tags(&db.lock().unwrap(), "a.md").unwrap().contains(&"job/in".to_string()));
+        // The text can't be changed: the stored tags stay with it.
+        let c = Case::new(&[("sub/a.md", b"#work \xe9")]);
+        let (libs, _) = nested(&c, &["work/in"]);
+        assert!(preview(&op, &libs).unwrap().files.is_empty());
+        // It changed after the preview: the same.
+        let c = Case::new(&[("sub/a.md", b"#work")]);
+        let (libs, db) = nested(&c, &["work/in"]);
+        let p = preview(&op, &libs).unwrap();
+        fs::write(c.dir.join("sub/a.md"), "#work edited").unwrap();
+        apply(&op, &libs, &picks(&p), &HashSet::new()).unwrap();
+        assert_eq!(crate::db::get_tags(&db.lock().unwrap(), "a.md").unwrap(), ["work/in"]);
+    }
+
+    #[test]
+    fn a_preview_says_which_files_have_unsaved_text() {
+        let c = Case::new(&[("sub/a.md", b"cat"), ("b.pdf", b"")]);
+        let mut notes = Vec::new();
+        let unsaved = HashSet::from([c.dir.join("sub/a.md"), c.dir.join("b.pdf"), PathBuf::from("/elsewhere/x.md")]);
+        note_unsaved(&replace("cat", "dog"), &c.libs(), &unsaved, &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("“sub/a.md” has unsaved text"));
+    }
+
+    #[test]
+    fn the_undo_record_says_what_it_undoes() {
+        let c = Case::new(&[("a.md", b"cat #work")]);
+        let op = replace("cat", &"d".repeat(40));
+        let (_, record) = c.apply(&op, &picks(&c.preview(&op)));
+        assert_eq!(record.label, format!("replace “cat” with “{}\u{2026}”", "d".repeat(30)));
+        let op = tag("#Work", "job");
+        let (_, record) = c.apply(&op, &picks(&c.preview(&op)));
+        assert_eq!(record.label, "rename tag #work to #job");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_listed_as_not_searched() {
+        let c = Case::new(&[("real/a.md", b"cat")]);
+        std::os::unix::fs::symlink("real", c.dir.join("linked")).unwrap();
+        let p = c.preview(&replace("cat", "dog"));
+        assert!(p.skipped.iter().any(|s| s.path == "linked"), "{:?}", p.skipped);
     }
 }
