@@ -7,6 +7,7 @@ mod convert;
 mod db;
 mod embeds;
 mod fsutil;
+mod images;
 mod indexer;
 mod keep;
 mod kernel;
@@ -14,6 +15,7 @@ mod latex;
 mod library;
 mod links;
 mod markdown;
+mod mdlinks;
 mod mem;
 mod meta_sync;
 mod notebook;
@@ -114,6 +116,8 @@ fn main() {
         commands::startup_notice,
         commands::read_bytes,
         commands::write_bytes,
+        images::add_image,
+        images::add_image_files,
         commands::create_folder,
         commands::create_note,
         commands::rename_entry,
@@ -233,6 +237,8 @@ fn main() {
         commands::startup_notice,
         commands::read_bytes,
         commands::write_bytes,
+        images::add_image,
+        images::add_image_files,
         commands::create_folder,
         commands::create_note,
         commands::rename_entry,

@@ -83,6 +83,9 @@ pub struct Config {
     /// Version history: largest total size in MB (0: no size limit).
     #[serde(skip_serializing_if = "is_default_history_max_mb")]
     pub history_max_mb: u32,
+    /// Pasted and dropped pictures go beside the note instead of into its `assets` folder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub images_beside_note: bool,
 }
 
 const HISTORY_DAYS: u32 = 30;
@@ -94,6 +97,14 @@ fn is_default_history_days(days: &u32) -> bool {
 
 fn is_default_history_max_mb(mb: &u32) -> bool {
     *mb == HISTORY_MAX_MB
+}
+
+/// What became of picture files dropped on a note: link destinations relative to the note, and
+/// why the others were not added.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ImageImport {
+    pub links: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// One earlier version of a file.
@@ -137,6 +148,7 @@ impl Default for Config {
             latex_mains: Vec::new(),
             history_days: HISTORY_DAYS,
             history_max_mb: HISTORY_MAX_MB,
+            images_beside_note: false,
         }
     }
 }
@@ -789,6 +801,7 @@ mod tests {
         // The legacy file from before autosave / tabs / engines existed.
         let old: Config = serde_json::from_str(r#"{"roots":[],"next_id":2,"theme":"dark","font_size":16,"sidebar_width":300}"#).unwrap();
         assert!(old.autosave && old.open_tabs.is_empty() && old.custom_themes.is_empty());
+        assert!(!old.images_beside_note, "pictures keep going to assets/");
         assert_eq!((old.next_id, old.theme.as_str(), old.latex_engine.as_str()), (2, "dark", "auto"));
         assert!(!old.adjacent_sidecars);
     }

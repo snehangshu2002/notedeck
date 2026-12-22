@@ -19,7 +19,7 @@ use notedeck_types::{
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, fsutil, history, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
+use crate::{convert, db, docx, embeds, fsutil, history, indexer, keep, kernel, latex, links, mdlinks, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -35,7 +35,7 @@ fn parent_rel(rel: &str) -> String {
     rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|err| format!("Background task failed: {err}"))?
@@ -115,6 +115,7 @@ pub fn set_settings(
     open_tabs: Option<Vec<TabRef>>,
     latex_engine: Option<String>,
     adjacent_sidecars: Option<bool>,
+    images_beside_note: Option<bool>,
 ) -> R<()> {
     {
         let mut c = lock(&state.config);
@@ -149,6 +150,9 @@ pub fn set_settings(
         }
         if let Some(adj) = adjacent_sidecars {
             c.adjacent_sidecars = adj;
+        }
+        if let Some(beside) = images_beside_note {
+            c.images_beside_note = beside;
         }
     }
     state.save_config()
@@ -662,6 +666,8 @@ fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String,
     db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
     let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
     let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
+    let moved = mdlinks::Move { old: &path, new: &new_rel, is_dir };
+    mdlinks::rewrite_companion_links(&mut conn, &root_path, &moved, keeper, adjacent);
     Ok(RenameResult {
         path: new_rel,
         updated_links,
@@ -711,6 +717,8 @@ fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, d
     db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
     let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
     let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
+    let moved = mdlinks::Move { old: &path, new: &new_rel, is_dir };
+    mdlinks::rewrite_companion_links(&mut conn, &root_path, &moved, keeper, adjacent);
     Ok(RenameResult {
         path: new_rel,
         updated_links,
