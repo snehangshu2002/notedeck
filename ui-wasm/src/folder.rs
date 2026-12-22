@@ -207,7 +207,7 @@ pub fn FileList(
     entries: Signal<Vec<FlEntry>>,
     title: String,
     #[prop(optional)] subtitle: String,
-    /// Whether to offer the table, board and gallery views (folders).
+    /// Whether to offer the table and gallery views (folders).
     #[prop(optional)] modes: bool,
 ) -> impl IntoView {
     let store = use_store();

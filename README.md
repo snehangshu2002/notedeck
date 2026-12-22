@@ -100,12 +100,10 @@ Every `[[link]]` and embed, across all formats, as an interactive map.
 ![Link graph](docs/screenshots/graph.png)
 
 ### Folders as a database
-View any folder as **Files, Table, Kanban or Gallery**, using the properties at the top of your
+View any folder as **Files, Table or Gallery**, using the properties at the top of your
 notes (`status`, `priority`, …).
 
-| Table | Kanban |
-|---|---|
-| ![Folder shown as a table](docs/screenshots/table.png) | ![Folder shown as a Kanban board](docs/screenshots/kanban.png) |
+![Folder shown as a table](docs/screenshots/table.png)
 
 ### Embeds and interactive blocks
 Pull a live spreadsheet range or a PDF page into a note, or run a small sandboxed HTML widget.
@@ -166,7 +164,7 @@ JSON themes are built in.
 | **Links** | `[[note]]`, `[[file\|label]]`, `[[note#section]]` to any file type. Backlinks panel, link graph, and links that are rewritten when you rename or move files. |
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
 | **`html-live` blocks** | A fenced block that runs as a small offline HTML/JavaScript widget in a sandbox. |
-| **Folder views** | Files, Table, Kanban and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
+| **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |
 | **LaTeX (.tex)** | Editor with live PDF preview, compiled by the bundled Tectonic or an installed pdflatex/xelatex/lualatex. SyncTeX, and tables filled from a spreadsheet range. |
 | **Jupyter notebooks (.ipynb)** | View, edit and run. Uses the project's virtual environment or an installed kernel, or sets up a managed Python with [uv](https://docs.astral.sh/uv/). |
@@ -294,7 +292,7 @@ src-tauri/src/
   meta_sync.rs  meta.json and sidecar files: backup and restore
   links.rs      wikilinks, backlinks, graph, rewriting links on rename
   embeds.rs     cross-format embeds
-  views.rs      folder table / Kanban / gallery data
+  views.rs      folder table / gallery data
   indexer.rs    text extraction (HTML, MD, PDF, DOCX, PPTX, XLSX, ODT, notebooks)
   notebook.rs   .ipynb load and save
   kernel.rs     Jupyter kernels

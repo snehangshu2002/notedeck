@@ -319,7 +319,7 @@ pub struct RenameResult {
     pub updated_links: usize,
 }
 
-/// One file row returned by `query_folder_view` (Table, Kanban, Gallery views).
+/// One file row returned by `query_folder_view` (Table and Gallery views).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct FolderViewRow {

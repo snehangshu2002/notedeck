@@ -52,7 +52,6 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
     CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
     CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet", shortcut: "" },
-    CmdDef { id: "open-folder-kanban", label: "Show this folder as a board", icon: "split", shortcut: "" },
     CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll", shortcut: "" },
     CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex", shortcut: "" },
     CmdDef { id: "reindex", label: "Rebuild the search index", icon: "refresh", shortcut: "" },
@@ -199,13 +198,6 @@ fn run_command(store: Store, id: &str) {
         "open-graph" => spawn(async move { store.open_graph().await }),
         "open-folder-table" => {
             store.set_folder_mode(FolderMode::Table);
-            if let Some((root, dir)) = current_folder(store) {
-                store.reveal_in_tree(root, &dir);
-                spawn(async move { store.open_entry(root, &dir, None).await });
-            }
-        }
-        "open-folder-kanban" => {
-            store.set_folder_mode(FolderMode::Kanban);
             if let Some((root, dir)) = current_folder(store) {
                 store.reveal_in_tree(root, &dir);
                 spawn(async move { store.open_entry(root, &dir, None).await });

@@ -112,7 +112,7 @@ pub fn ActivityRail() -> impl IntoView {
                     class:active=db_active
                     id="rail-folder-db"
                     hidden=hidden("folder-db")
-                    title="Folder as a table, board or gallery"
+                    title="Folder as a table or gallery"
                     aria-label="Folder database view"
                     on:click=move |_| {
                         if db_active() {

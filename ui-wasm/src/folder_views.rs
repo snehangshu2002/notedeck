@@ -1,8 +1,4 @@
-//! Folder-as-a-Database views: Table, Kanban, and Gallery.
-//!
-//! Kanban uses column dropdowns (strictly NO HTML5 drag-and-drop).
-
-use std::collections::BTreeMap;
+//! Folder-as-a-Database views: Table and Gallery.
 
 use leptos::prelude::*;
 use notedeck_types::{FolderViewResult, FolderViewRow};
@@ -16,7 +12,6 @@ use crate::util::{icon_view, kind_icon_static, kind_label, natural_cmp, spawn, s
 pub enum FolderMode {
     Files,
     Table,
-    Kanban,
     Gallery,
 }
 
@@ -24,8 +19,8 @@ impl FolderMode {
     pub fn from_storage() -> Self {
         match storage_get("ndFolderMode").as_deref() {
             Some("table") => Self::Table,
-            Some("kanban") => Self::Kanban,
             Some("gallery") => Self::Gallery,
+            // Also a saved "kanban" from the removed board view: no arm, so it opens as Files.
             _ => Self::Files,
         }
     }
@@ -34,7 +29,6 @@ impl FolderMode {
         match self {
             Self::Files => "files",
             Self::Table => "table",
-            Self::Kanban => "kanban",
             Self::Gallery => "gallery",
         }
     }
@@ -46,25 +40,6 @@ impl Store {
         storage_set("ndFolderMode", mode.as_str());
     }
 }
-
-/// Order of board columns: the usual stages of work first, in their order, then by name;
-/// files without a value come last.
-fn column_order(a: &str, b: &str) -> std::cmp::Ordering {
-    let rank = |s: &str| match s.trim().to_lowercase().replace(['-', '_'], " ").as_str() {
-        "idea" | "ideas" | "backlog" => 0,
-        "todo" | "to do" | "next" | "planned" | "open" | "new" => 1,
-        "doing" | "in progress" | "progress" | "active" | "wip" | "draft" | "drafting" | "reading" | "started" => 2,
-        "waiting" | "blocked" | "on hold" | "review" | "in review" => 3,
-        "done" | "finished" | "complete" | "completed" | "read" | "submitted" | "published" | "closed" => 5,
-        "cancelled" | "canceled" | "dropped" | "archived" => 6,
-        NO_VALUE_KEY => 7,
-        _ => 4,
-    };
-    rank(a).cmp(&rank(b)).then_with(|| natural_cmp(a, b))
-}
-
-/// Column key for files without the property or tag (never a real value: it is trimmed).
-const NO_VALUE_KEY: &str = "\u{1}none";
 
 /// File groups for the type filter: name and the kinds it covers.
 const TYPE_GROUPS: &[(&str, &[&str])] = &[
@@ -157,7 +132,6 @@ pub fn FolderModeBar() -> impl IntoView {
         <div class="fdb-mode-bar" role="tablist" aria-label="Folder view mode">
             {btn(FolderMode::Files, "Files")}
             {btn(FolderMode::Table, "Table")}
-            {btn(FolderMode::Kanban, "Board")}
             {btn(FolderMode::Gallery, "Gallery")}
         </div>
     }
@@ -217,7 +191,6 @@ pub fn FolderDbView(
     let search_q = RwSignal::new(String::new());
     let sort_by = RwSignal::new("name".to_string());
     let sort_asc = RwSignal::new(true);
-    let group_by = RwSignal::new(String::new());
     let reload_tick = RwSignal::new(0u64);
     let data: RwSignal<Option<FolderViewResult>> = RwSignal::new(None);
     let error_msg: RwSignal<Option<String>> = RwSignal::new(None);
@@ -244,13 +217,6 @@ pub fn FolderDbView(
             };
             match query_folder_view(&q).await {
                 Ok(res) => {
-                    if group_by.get_untracked().is_empty() {
-                        if res.prop_keys.iter().any(|k| k == "status") {
-                            group_by.set("status".into());
-                        } else {
-                            group_by.set("tag".into());
-                        }
-                    }
                     error_msg.set(None);
                     data.set(Some(res));
                 }
@@ -331,27 +297,6 @@ pub fn FolderDbView(
                             .map(|tag| view! { <option value=tag.clone()>{format!("#{tag}")}</option> })
                             .collect_view()}
                     </select>
-                    {move || (mode.get() == FolderMode::Kanban).then(|| {
-                        let mut prop_keys = data.with(|d| d.as_ref().map(|r| r.prop_keys.clone()).unwrap_or_default());
-                        prop_keys.retain(|k| k != "tags" && k != "title");
-                        for required in ["priority", "status"] {
-                            if !prop_keys.iter().any(|k| k == required) {
-                                prop_keys.insert(0, required.to_string());
-                            }
-                        }
-                        view! {
-                            <select class="fdb-select" aria-label="Group by"
-                                prop:value=move || group_by.get()
-                                on:change=move |ev| group_by.set(event_target_value(&ev))>
-                                <option value="tag">"Columns: tag"</option>
-                                {prop_keys.into_iter().map(|k| {
-                                    let lbl = format!("Columns: {k}");
-                                    let on = group_by.get_untracked() == k;
-                                    view! { <option value=k selected=on>{lbl}</option> }
-                                }).collect_view()}
-                            </select>
-                        }
-                    })}
                     <div class="folder-filter">
                         {icon_view("search", "")}
                         <input placeholder="Filter" spellcheck="false" autocomplete="off"
@@ -472,99 +417,6 @@ pub fn FolderDbView(
                                         }).collect_view()}
                                     </tbody>
                                 </table>
-                            </div>
-                        }.into_any()
-                    }
-                    FolderMode::Kanban => {
-                        let gb = group_by.get();
-                        let is_tag = gb == "tag" || gb.is_empty();
-                        let mut cols: BTreeMap<String, Vec<FolderViewRow>> = BTreeMap::new();
-                        for r in rows {
-                            let col_key = if is_tag {
-                                r.tags.first().cloned().unwrap_or_else(|| NO_VALUE_KEY.into())
-                            } else {
-                                r.props.get(&gb).filter(|v| !v.trim().is_empty()).cloned().unwrap_or_else(|| NO_VALUE_KEY.into())
-                            };
-                            cols.entry(col_key).or_default().push(r);
-                        }
-                        let mut cols: Vec<(String, Vec<FolderViewRow>)> = cols.into_iter().collect();
-                        cols.sort_by(|a, b| column_order(&a.0, &b.0));
-                        let mut col_names: Vec<String> = cols.iter().map(|c| c.0.clone()).collect();
-                        if !col_names.iter().any(|c| c == NO_VALUE_KEY) {
-                            col_names.push(NO_VALUE_KEY.into());
-                        }
-                        let none_label = if is_tag { "No tag".to_string() } else { format!("No {}", gb.replace(['_', '-'], " ")) };
-                        let col_label = move |c: &str| if c == NO_VALUE_KEY { none_label.clone() } else if is_tag { format!("#{c}") } else { c.to_string() };
-                        view! {
-                            <div class="fdb-kanban">
-                                {cols.into_iter().map(|(col_name, items)| {
-                                    let count = items.len();
-                                    let target_cols = col_names.clone();
-                                    let gb_card = gb.clone();
-                                    let col_label = col_label.clone();
-                                    view! {
-                                        <section class="fdb-col">
-                                            <header class="fdb-col-head">
-                                                <strong>{col_label(&col_name)}</strong>
-                                                <span class="fdb-col-count">{count}</span>
-                                            </header>
-                                            <div class="fdb-col-cards">
-                                                {items.into_iter().map(|row| {
-                                                    let p_open = row.path.clone();
-                                                    let p_move = row.path.clone();
-                                                    let title = if row.title.is_empty() { row.name.clone() } else { row.title.clone() };
-                                                    let badges = meta_badges(&row);
-                                                    let move_opts = target_cols.clone();
-                                                    let cur_col = col_name.clone();
-                                                    let cur_col_m = col_name.clone();
-                                                    let existing_tags = row.tags.clone();
-                                                    let gb_m = gb_card.clone();
-                                                    view! {
-                                                        <article class="fdb-card">
-                                                            <button class="fdb-card-open" on:click=move |_| open_file(p_open.clone())>
-                                                                <div class="fdb-card-title">{kind_icon_static(&row.kind)}<span>{title}</span></div>
-                                                                <div class="fdb-card-meta">
-                                                                    <span class="fdb-badge">{kind_label(&row.kind)}</span>
-                                                                    {badges.into_iter().map(|b| view! { <span class="fdb-badge">{b}</span> }).collect_view()}
-                                                                </div>
-                                                            </button>
-                                                            <div class="fdb-card-move">
-                                                                <select class="fdb-move-select" aria-label="Move to column"
-                                                                    prop:value=cur_col.clone()
-                                                                    on:change=move |ev| {
-                                                                        let next = event_target_value(&ev);
-                                                                        if next == cur_col_m {
-                                                                            return;
-                                                                        }
-                                                                        if is_tag {
-                                                                            let mut updated: Vec<String> = existing_tags
-                                                                                .iter()
-                                                                                .filter(|t| *t != &cur_col_m)
-                                                                                .cloned()
-                                                                                .collect();
-                                                                            if next != NO_VALUE_KEY && !updated.iter().any(|t| t == &next) {
-                                                                                updated.push(next);
-                                                                            }
-                                                                            save_tags(p_move.clone(), updated.join(", "));
-                                                                        } else {
-                                                                            let val = if next == NO_VALUE_KEY { String::new() } else { next };
-                                                                            save_prop(p_move.clone(), gb_m.clone(), val);
-                                                                        }
-                                                                    }>
-                                                                    {move_opts.into_iter().map(|c| {
-                                                                        let selected = c == cur_col;
-                                                                        let val = c.clone();
-                                                                        view! { <option value=val selected=selected>{col_label(&c)}</option> }
-                                                                    }).collect_view()}
-                                                                </select>
-                                                            </div>
-                                                        </article>
-                                                    }
-                                                }).collect_view()}
-                                            </div>
-                                        </section>
-                                    }
-                                }).collect_view()}
                             </div>
                         }.into_any()
                     }

@@ -182,9 +182,8 @@ Wait for the NoteDeck window to open, then add or select your test library folde
 ## 4. Folder-as-a-Database Views (Phase 4)
 
 ### What it does
-- Any folder can be viewed in 4 ways: **Files | Table | Kanban | Gallery**.
+- Any folder can be viewed in 3 ways: **Files | Table | Gallery**.
 - **Table:** Shows every file in the folder (Markdown, PDF, LaTeX, Excel, Word, PowerPoint, HTML) with sortable columns and inline editing for tags and properties (like `status`, `priority`, `due`).
-- **Kanban:** Groups files into board columns by `status`, any other property, or `tag`. Move cards between columns using the dropdown on each card.
 - **Gallery:** Displays visual cards with file type badge, tags, properties, and quick file details (page count for PDFs, sheet names for spreadsheets, slide count for presentations).
 - For **Markdown notes**, editing a property updates the note's top YAML block cleanly without touching the note body.
 - For **non-Markdown files** (PDFs, Excel, etc.), editing a property stores it in `.notedeck/meta.json` so the original binary file is never altered.
@@ -198,10 +197,6 @@ Wait for the NoteDeck window to open, then add or select your test library folde
      - [ ] Edit a Markdown note's `status` property inline (e.g., change `todo` to `done`) and press Enter. Open the `.md` file and confirm only the top frontmatter changed—your body text is untouched.
      - [ ] Edit a property on a PDF or Excel file inline. Confirm it persists after refresh without altering the PDF/Excel file.
      - [ ] Click away from an unchanged cell and confirm nothing unnecessarily reloads or saves.
-   - **Kanban:**
-     - [ ] Cards appear grouped into columns (try switching the group-by selector between `status` and `tag`).
-     - [ ] Use a card's column dropdown to move it to another column.
-     - [ ] When grouped by `tag`, confirm other tags on that file are preserved (only the old column's tag is replaced).
    - **Gallery:**
      - [ ] Cards show file type badges, tags, properties, and metadata counts (pages / sheets / slides).
      - [ ] Clicking any card opens that file.
