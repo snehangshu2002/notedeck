@@ -314,7 +314,7 @@ ui-wasm/        Leptos (Rust -> WebAssembly) UI, built by Trunk
   src/          app shell: sidebar, tabs, toolbar, search, notes drawer, settings, …
   src/viewers/  one viewer/editor per file type (markdown, html, text, sheet, pdf, docx, pptx, LaTeX, …)
 crates/notedeck-types/  serde types shared by the backend and the UI
-ui/             static assets the UI shares: app.css, frame-bridge.js, icon, vendor/ (pdf.js, KaTeX, editor)
+ui/             static assets the UI shares: app.css, frame-bridge.js, frame-keys.js, icon, vendor/ (pdf.js, KaTeX, editor)
 ```
 
 ## Third-party libraries (bundled in `ui/vendor`, copied into the app by Trunk)

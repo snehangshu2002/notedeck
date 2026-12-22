@@ -278,6 +278,10 @@ pub fn install(store: Store) {
         }
         let Some(frame) = sender(&e) else { return };
         if kind == "key" {
+            // Scripts of the note can send messages too; only real key presses carry the secret.
+            if get("secret").as_string().is_none_or(|s| s != crate::viewers::text_util::key_secret()) {
+                return;
+            }
             crate::keys::from_frame(store, |k| get(k));
             return;
         }

@@ -334,16 +334,6 @@
     });
   }, { passive: true });
 
-  // App shortcuts pressed while this page has the focus: the app decides what they do.
-  window.addEventListener("keydown", function(e) {
-    if (e.defaultPrevented || e.repeat && e.key === "Escape") return;
-    if (!(e.ctrlKey || e.metaKey || e.altKey || /^(Escape|F\d+)$/.test(e.key))) return;
-    if (/^(Control|Shift|Alt|Meta)$/.test(e.key)) return;
-    try {
-      window.parent.postMessage({ nd: true, type: "key", token: TOKEN, key: e.key, code: e.code, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, alt: e.altKey }, "*");
-    } catch (err) {}
-  });
-
   window.addEventListener("message", function(e) {
     if (e.source !== window.parent) return;
     var d = e.data;

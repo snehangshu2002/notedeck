@@ -7,7 +7,8 @@
 //! Add `?render=md&theme=dark` to get a Markdown file rendered as HTML.
 //!
 //! Two internal routes support the note preview frames:
-//! - `/__nd/frame-bridge.js` serves the preview bridge script.
+//! - `/__nd/frame-bridge.js` serves the preview bridge script, `/__nd/frame-keys.js` the one that
+//!   passes on app shortcuts.
 //! - `/__nd/vendor/katex/{katex.min.js,katex.inline.css}` serve KaTeX for Markdown math.
 //! - `/__preview/<token>` serves HTML the UI staged with `set_preview`.
 //! - `/__docx/<token>/<zip entry>` serves an image of a Word document rendered by `render_docx`;
@@ -44,6 +45,7 @@ const ALLOWED_ORIGINS: &[&str] = &[
 pub const NOTE_CSP: &str = "default-src * notefile: http://notefile.localhost data: blob: 'unsafe-inline' 'unsafe-eval'";
 
 const FRAME_BRIDGE_JS: &str = include_str!("../../ui/frame-bridge.js");
+const FRAME_KEYS_JS: &str = include_str!("../../ui/frame-keys.js");
 
 /// Files under `/__nd/vendor/katex/` that note pages may load.
 const KATEX_FILES: &[&str] = &["katex.min.js", "katex.inline.css"];
@@ -306,13 +308,13 @@ pub fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Response<Cow<'static, 
     let uri = req.uri();
     let path = percent_decode_str(uri.path()).decode_utf8_lossy().into_owned();
     let trimmed = path.trim_start_matches('/');
-    if trimmed == "__nd/frame-bridge.js" {
-        return respond(
-            StatusCode::OK,
-            "text/javascript; charset=utf-8",
-            FRAME_BRIDGE_JS.as_bytes().to_vec(),
-            origin,
-        );
+    let script = match trimmed {
+        "__nd/frame-bridge.js" => Some(FRAME_BRIDGE_JS),
+        "__nd/frame-keys.js" => Some(FRAME_KEYS_JS),
+        _ => None,
+    };
+    if let Some(js) = script {
+        return respond(StatusCode::OK, "text/javascript; charset=utf-8", js.as_bytes().to_vec(), origin);
     }
     // KaTeX for math in Markdown, served from the app's embedded UI assets.
     if let Some(file) = trimmed.strip_prefix("__nd/vendor/katex/") {

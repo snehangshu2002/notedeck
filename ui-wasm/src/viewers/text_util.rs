@@ -227,6 +227,56 @@ pub fn app_bridge_url() -> String {
     app_url("frame-bridge.js")
 }
 
+thread_local! {
+    static KEY_SECRET: String = {
+        #[wasm_bindgen::prelude::wasm_bindgen]
+        extern "C" {
+            #[wasm_bindgen(js_namespace = crypto, js_name = getRandomValues)]
+            fn random_values(a: &js_sys::Uint8Array);
+        }
+        let a = js_sys::Uint8Array::new_with_length(24);
+        random_values(&a);
+        a.to_vec().iter().map(|b| format!("{b:02x}")).collect()
+    };
+}
+
+/// What `frame-keys.js` puts in its messages to show that they are real key presses.
+pub fn key_secret() -> String {
+    KEY_SECRET.with(String::clone)
+}
+
+/// Tag of `frame-keys.js`. It has to come before anything of the note (see that file).
+fn keys_script_tag(bridge_url: &str, secret: &str) -> String {
+    let src = bridge_url.replace("frame-bridge.js", "frame-keys.js");
+    format!(r#"<script src="{}" data-nd-key="{}"></script>"#, esc(&src), esc(secret))
+}
+
+/// Where the first script of `html` can go without changing how the page is laid out: right
+/// after the doctype. Whatever is not surely white space, a comment or the doctype ends the
+/// search, and then the script goes to the very start.
+fn script_start(html: &str) -> usize {
+    let mut at = 0;
+    loop {
+        let rest = &html[at..];
+        let skip = rest.len() - rest.trim_start_matches(['\u{feff}', ' ', '\t', '\n', '\r', '\u{c}']).len();
+        at += skip;
+        let rest = &html[at..];
+        if rest.get(..9).is_some_and(|d| d.eq_ignore_ascii_case("<!doctype")) {
+            return rest.find('>').map_or(0, |e| at + e + 1);
+        }
+        let Some(body) = rest.strip_prefix("<!--") else { return 0 };
+        // `<!-->`, `<!--->` and `--!>` end a comment as well.
+        if body.starts_with('>') || body.starts_with("->") {
+            return 0;
+        }
+        let end = [body.find("-->").map(|p| p + 3), body.find("--!>").map(|p| p + 4)].into_iter().flatten().min();
+        match end {
+            Some(e) => at += 4 + e,
+            None => return 0,
+        }
+    }
+}
+
 fn bridge_script_tag(src: &str, token: &str) -> String {
     format!(r#"<script src="{}" data-nd-token="{}"></script>"#, esc(src), esc(token))
 }
@@ -236,8 +286,9 @@ pub fn build_md_doc(body: &str, css: &str, theme: &str, base: &str, token: &str,
     let wide = if md_wide() { " data-nd-wide" } else { "" };
     let tasks = if tasks { " data-nd-tasks" } else { "" };
     format!(
-        r#"<!DOCTYPE html><html data-nd-md{wide}{tasks} data-theme="{}"><head><meta charset="utf-8"><base href="{}"><style id="nd-md-css">{}</style><style>{}</style></head><body>{}</body>{}</html>"#,
+        r#"<!DOCTYPE html><html data-nd-md{wide}{tasks} data-theme="{}"><head><meta charset="utf-8">{}<base href="{}"><style id="nd-md-css">{}</style><style>{}</style></head><body>{}</body>{}</html>"#,
         esc(theme),
+        keys_script_tag(&app_bridge_url(), &key_secret()),
         esc(base),
         css,
         IFRAME_BRIDGE_STYLE,
@@ -286,6 +337,10 @@ fn head_open_end(lower: &str) -> Option<usize> {
 
 /// viewers.js `injectIntoHtml`: `<base>` + bridge style in the head, bridge script before `</body>`.
 pub fn inject_into_html(html: &str, base: &str, token: &str, bridge_url: &str) -> String {
+    inject(html, base, token, bridge_url, &key_secret())
+}
+
+fn inject(html: &str, base: &str, token: &str, bridge_url: &str, secret: &str) -> String {
     let head_inject = format!(r#"<base href="{}"><style>{}</style>"#, esc(base), IFRAME_BRIDGE_STYLE);
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() + 512);
@@ -306,6 +361,9 @@ pub fn inject_into_html(html: &str, base: &str, token: &str, bridge_url: &str) -
         Some(p) => out.insert_str(p, &bridge),
         None => out.push_str(&bridge),
     }
+    // Last, so that nothing above ends up before it.
+    let at = script_start(&out);
+    out.insert_str(at, &keys_script_tag(bridge_url, secret));
     out
 }
 
@@ -402,3 +460,33 @@ pub const MD_TOOLS: &[Tool] = &[
     tool("check", "Task list", "task", false),
     tool("quote", "Quote", "quote", false),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_key_script_comes_before_everything_in_the_note() {
+        let tag = r#"<script src="x/frame-keys.js" data-nd-key="S"></script>"#;
+        let go = |html: &str| inject(html, "b/", "t", "x/frame-bridge.js", "S");
+        for start in ["<!DOCTYPE html>", " \n<!-- a > b -->\n<!doctype html>", "\u{feff}<!DOCTYPE html PUBLIC \"x\">"] {
+            let out = go(&format!("{start}<html><head></head><body><script>1</script></body></html>"));
+            assert!(out.starts_with(&format!("{start}{tag}")), "{out}");
+            assert_eq!(out.matches("data-nd-key").count(), 1);
+        }
+        // Tricks to get a script in front of it.
+        for html in [
+            "<script>1</script><!doctype html><head></head>",
+            "<!--><script>1</script>--><!doctype html>",
+            "<!---><script>1</script>--><!doctype html>",
+            "<!--x--!><script>1</script>--><!doctype html>",
+            "<?x><script>1</script><!doctype html>",
+            "<!-- never closed <!doctype html><script>1</script>",
+            "<!doctype html",
+            "",
+        ] {
+            let out = go(html);
+            assert!(out.starts_with(tag) || !out[..out.find(tag).unwrap()].contains("<script"), "{html}: {out}");
+        }
+    }
+}

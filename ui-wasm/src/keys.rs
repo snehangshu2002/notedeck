@@ -237,7 +237,7 @@ fn dispatch(store: Store, p: &Press, typing: bool, phase: impl Fn(When) -> bool)
     false
 }
 
-/// A key press the page in a preview frame passed on (`frame-bridge.js`).
+/// A key press the page in a preview frame passed on (`frame-keys.js`).
 pub fn from_frame(store: Store, get: impl Fn(&str) -> JsValue) {
     if modal_open() || store.shortcuts_open.get_untracked() {
         return;
