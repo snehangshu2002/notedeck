@@ -8,8 +8,8 @@ use notedeck_types::{BulkFile, BulkOp, BulkPick, BulkPreview, BulkReport, BulkSk
 use serde_json::json;
 
 use crate::dialogs::{focused, refocus};
-use crate::state::{use_store, Store};
-use crate::tauri::invoke;
+use crate::state::{use_store, Current, Store};
+use crate::tauri::{invoke, invoke_unit};
 use crate::util::{by_id, spawn, timeout, toast_err};
 
 thread_local! {
@@ -36,6 +36,25 @@ impl Store {
             refocus(OPENER.with(|o| o.borrow_mut().take()));
         }
     }
+}
+
+/// Tell the backend which file of this window has text that isn't on disk: bulk changes leave
+/// it alone.
+pub async fn report_unsaved(dirty: bool, current: Option<Current>) {
+    let file = match current {
+        Some(Current::Entry { root, path, is_dir: false, .. }) if dirty => Some((root, path)),
+        _ => None,
+    };
+    let _ = invoke_unit("set_unsaved", &json!({ "file": file })).await;
+}
+
+/// Before files are read or written. With autosave the open file is saved; without it, what was
+/// typed stays unsaved and the file is left out. Either way the backend knows which it is.
+async fn settle(store: Store) {
+    if store.dirty.get_untracked() && store.config.with_untracked(|c| c.autosave) {
+        store.save(false).await;
+    }
+    report_unsaved(store.dirty.get_untracked(), store.current.get_untracked()).await;
 }
 
 /// What can be unticked: a match or a stored tag of one file.
@@ -86,7 +105,13 @@ pub fn BulkPanel() -> impl IntoView {
     let shown = RwSignal::new(None::<Shown>);
     let off = RwSignal::new(HashSet::<Item>::new());
     let report = RwSignal::new(None::<(&'static str, BulkReport)>);
-    let can_undo = RwSignal::new(false);
+    // What Undo would undo, in words.
+    let undoable = RwSignal::new(None::<String>);
+    let find_undoable = move || async move {
+        if let Ok(label) = invoke::<_, Option<String>>("bulk_undo_label", &json!({})).await {
+            undoable.set(label);
+        }
+    };
     let busy = store.bulk_busy;
     // A preview belongs to what was typed when it was made.
     let stale = move || {
@@ -98,11 +123,7 @@ pub fn BulkPanel() -> impl IntoView {
         if !store.bulk_open.get() {
             return;
         }
-        spawn(async move {
-            if let Ok(yes) = invoke::<_, bool>("bulk_can_undo", &json!({})).await {
-                can_undo.set(yes);
-            }
-        });
+        spawn(find_undoable());
         // Files may have changed since the panel was last open.
         stale();
     });
@@ -129,10 +150,8 @@ pub fn BulkPanel() -> impl IntoView {
         stale();
         busy.set(true);
         spawn(async move {
-            // The preview reads the files: put what is typed there first.
-            if store.dirty.get_untracked() {
-                store.save(false).await;
-            }
+            // The preview reads the files.
+            settle(store).await;
             match invoke::<_, BulkPreview>("bulk_preview", &json!({ "op": op, "root": library.get_untracked() })).await {
                 Ok(preview) => {
                     off.set(HashSet::new());
@@ -147,7 +166,7 @@ pub fn BulkPanel() -> impl IntoView {
     let finish = move |title: &'static str, result: Result<BulkReport, String>| {
         match result {
             Ok(r) => {
-                can_undo.set(r.can_undo || title == "Changed" && can_undo.get_untracked());
+                spawn(find_undoable());
                 shown.set(None);
                 report.set(Some((title, r)));
                 spawn(async move {
@@ -171,9 +190,7 @@ pub fn BulkPanel() -> impl IntoView {
         }
         busy.set(true);
         spawn(async move {
-            if store.dirty.get_untracked() {
-                store.save(false).await;
-            }
+            settle(store).await;
             let r = invoke::<_, BulkReport>("bulk_apply", &json!({ "op": s.op, "picks": chosen })).await;
             finish("Changed", r);
         });
@@ -184,9 +201,7 @@ pub fn BulkPanel() -> impl IntoView {
         }
         busy.set(true);
         spawn(async move {
-            if store.dirty.get_untracked() {
-                store.save(false).await;
-            }
+            settle(store).await;
             let r = invoke::<_, BulkReport>("bulk_undo", &json!({})).await;
             finish("Undone", r);
         });
@@ -333,7 +348,7 @@ pub fn BulkPanel() -> impl IntoView {
                 <div class="bulk-panel" role="dialog" aria-modal="true" aria-label="Bulk changes">
                     <h2>{move || if tags.get() { "Rename or merge a tag" } else { "Find and replace in all files" }}</h2>
                     <form on:submit=move |ev: web_sys::SubmitEvent| { ev.prevent_default(); preview(); }>
-                        <input id="bulk-first" spellcheck="false" autocomplete="off"
+                        <input id="bulk-first" spellcheck="false" autocomplete="off" disabled=move || busy.get()
                             list=move || if tags.get() { "tag-options" } else { "" }
                             placeholder=move || if tags.get() { "Tag to rename" } else { "Find" }
                             aria-label=move || if tags.get() { "Tag to rename" } else { "Find" }
@@ -343,7 +358,7 @@ pub fn BulkPanel() -> impl IntoView {
                                 if tags.get_untracked() { old_tag.set(v) } else { find.set(v) }
                                 stale();
                             }/>
-                        <input spellcheck="false" autocomplete="off"
+                        <input spellcheck="false" autocomplete="off" disabled=move || busy.get()
                             placeholder=move || if tags.get() { "New name (an existing tag merges)" } else { "Replace with" }
                             aria-label=move || if tags.get() { "New tag name" } else { "Replace with" }
                             prop:value=move || if tags.get() { new_tag.get() } else { with.get() }
@@ -353,11 +368,11 @@ pub fn BulkPanel() -> impl IntoView {
                                 stale();
                             }/>
                         <div class="bulk-options">
-                            <label hidden=move || tags.get()><input type="checkbox" prop:checked=move || match_case.get()
+                            <label hidden=move || tags.get()><input type="checkbox" disabled=move || busy.get() prop:checked=move || match_case.get()
                                 on:change=move |ev| { match_case.set(event_target_checked(&ev)); stale(); }/>"Match case"</label>
-                            <label hidden=move || tags.get()><input type="checkbox" prop:checked=move || whole_word.get()
+                            <label hidden=move || tags.get()><input type="checkbox" disabled=move || busy.get() prop:checked=move || whole_word.get()
                                 on:change=move |ev| { whole_word.set(event_target_checked(&ev)); stale(); }/>"Whole word"</label>
-                            <select aria-label="Library" on:change=move |ev| { library.set(event_target_value(&ev).parse().ok()); stale(); }>
+                            <select aria-label="Library" disabled=move || busy.get() on:change=move |ev| { library.set(event_target_value(&ev).parse().ok()); stale(); }>
                                 <option value="">"All libraries"</option>
                                 {move || store.config.with(|c| c.roots.clone()).into_iter()
                                     .map(|r| view! { <option value=r.id.to_string() selected=library.get_untracked() == Some(r.id)>{r.name}</option> })
@@ -373,11 +388,13 @@ pub fn BulkPanel() -> impl IntoView {
                         </div>
                     </form>
                     <div class="bulk-body">{body}</div>
-                    <p class="bulk-note" hidden=move || !can_undo.get()>
+                    <p class="bulk-note" hidden=move || undoable.with(Option::is_none)>
                         "Undo puts the last bulk change back. It is available until the next bulk change or until NoteDeck is closed."
                     </p>
                     <div class="bulk-actions">
-                        <button class="btn" hidden=move || !can_undo.get() disabled=move || busy.get() on:click=move |_| undo()>"Undo last change"</button>
+                        <button class="btn" hidden=move || undoable.with(Option::is_none) disabled=move || busy.get() on:click=move |_| undo()>
+                            {move || undoable.get().map(|what| format!("Undo: {what}"))}
+                        </button>
                         <span class="bulk-spacer"></span>
                         <button class="btn" disabled=move || busy.get() on:click=move |_| store.close_bulk()>"Close"</button>
                         <button class="btn primary" hidden=move || summary().is_none()
