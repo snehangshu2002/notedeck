@@ -57,6 +57,8 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
     CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
     CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
+    CmdDef { id: "open-tasks", label: "Open tasks", icon: "check", shortcut: "" },
+    CmdDef { id: "open-calendar", label: "Open calendar", icon: "clock", shortcut: "" },
     CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet", shortcut: "" },
     CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll", shortcut: "" },
     CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex", shortcut: "" },
@@ -211,6 +213,8 @@ fn run_command(store: Store, id: &str) {
             toast(if on { "Document pages are dimmed in the dark theme" } else { "Document pages keep their own colours" }, "info");
         }
         "open-graph" => spawn(async move { store.open_graph().await }),
+        "open-tasks" => spawn(async move { store.open_tasks().await }),
+        "open-calendar" => spawn(async move { store.open_calendar().await }),
         "open-folder-table" => {
             store.set_folder_mode(FolderMode::Table);
             if let Some((root, dir)) = current_folder(store) {

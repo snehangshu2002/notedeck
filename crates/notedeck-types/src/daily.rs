@@ -23,6 +23,13 @@ const MONTHS: [&str; 12] = [
 ];
 
 impl Stamp {
+    /// Midnight of a `YYYY-MM-DD` date; `None` if it isn't a real one.
+    pub fn of_date(date: &str) -> Option<Stamp> {
+        let day = crate::day_number(date)?;
+        let part = |r| date.get(r).and_then(|p: &str| p.parse().ok());
+        Some(Stamp { year: part(0..4)? as i32, month: part(5..7)?, day: part(8..10)?, hour: 0, minute: 0, weekday: crate::weekday(day) })
+    }
+
     /// `YYYY-MM-DD`
     pub fn date(&self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)

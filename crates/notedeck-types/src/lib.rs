@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod tasks;
+pub use tasks::*;
+
 // ------------------------------------------------------------------ config
 
 /// A library root (`Config::roots`). `path` is a native path, kept as a string (a `PathBuf`

@@ -147,11 +147,13 @@ impl Store {
     async fn bind_events(self) {
         let _ = crate::tauri::listen("library-changed", move |p: JsValue| {
             if let Some(root) = p.as_f64() {
+                self.index_rev.update(|r| *r += 1);
                 self.on_library_changed(root as u32);
             }
         })
         .await;
         let _ = crate::tauri::listen("index-done", move |_| {
+            self.index_rev.update(|r| *r += 1);
             if self.search_open.get_untracked() {
                 self.run_search();
             }
@@ -927,6 +929,19 @@ impl Store {
 
     /// The knowledge graph (rail button, command palette).
     pub async fn open_graph(self) {
+        self.open_page(MainView::Graph, "viewer kind-graph").await;
+    }
+
+    pub async fn open_tasks(self) {
+        self.open_page(MainView::Tasks, "viewer kind-folder").await;
+    }
+
+    pub async fn open_calendar(self) {
+        self.open_page(MainView::Calendar, "viewer kind-folder").await;
+    }
+
+    /// A page of its own, not about one file or folder.
+    async fn open_page(self, page: MainView, class: &str) {
         if !self.confirm_leave().await {
             return;
         }
@@ -934,9 +949,9 @@ impl Store {
         self.destroy_view();
         self.current.set(None);
         self.set_dirty(false);
-        self.viewer_class.set("viewer kind-graph".into());
+        self.viewer_class.set(class.into());
         self.status.set(String::new());
-        self.main.set(MainView::Graph);
+        self.main.set(page);
         self.sync_notes_drawer().await;
     }
 

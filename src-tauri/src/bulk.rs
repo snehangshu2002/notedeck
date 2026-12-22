@@ -13,21 +13,21 @@
 //!
 //! Libraries opened over SSH are left out: their files may be in a live editing session.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::OptionalExtension;
 use notedeck_types::{BulkDone, BulkFile, BulkMatch, BulkOp, BulkPick, BulkPreview, BulkReport, BulkSkip};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
 use crate::history::{Keeper, Unkept};
 use crate::library::{is_skipped, kind_of};
 use crate::state::{safe_join, to_rel, AppState, Db};
 use crate::textmatch::Find;
-use crate::{commands, fsutil, indexer, meta_sync, remote, tags};
+use crate::{commands, fsutil, indexer, meta_sync, remote, tags, unsaved};
 
 /// Larger files are not searched: they are reported.
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -89,8 +89,6 @@ impl Record {
 
 #[derive(Default)]
 pub struct BulkState {
-    /// Window label -> the file with unsaved text in it.
-    unsaved: Mutex<HashMap<String, (u32, String)>>,
     /// Also held while an operation runs, so that two never overlap.
     undo: Mutex<Record>,
 }
@@ -789,28 +787,6 @@ fn libs(state: &AppState, root: Option<u32>) -> Result<(Vec<Lib>, Vec<BulkSkip>)
     Ok((out, skipped))
 }
 
-/// Files with unsaved text in a window that is still there, as paths on disk: the same file
-/// can be in two libraries, one inside the other.
-fn unsaved_files(app: &AppHandle) -> HashSet<PathBuf> {
-    let windows = app.webview_windows();
-    let state = app.state::<AppState>();
-    let open: Vec<(u32, String)> =
-        lock(&app.state::<BulkState>().unsaved).iter().filter(|(label, _)| windows.contains_key(*label)).map(|(_, f)| f.clone()).collect();
-    open.into_iter()
-        .filter_map(|(root, rel)| Some(Path::new(&state.root_string(root).ok()?).canonicalize().ok()?.join(rel)))
-        .collect()
-}
-
-/// Each window says which file has text that isn't on disk yet (`None`: none).
-#[tauri::command]
-pub fn set_unsaved(window: WebviewWindow, state: State<BulkState>, file: Option<(u32, String)>) {
-    let mut unsaved = lock(&state.unsaved);
-    match file {
-        Some(f) => unsaved.insert(window.label().to_string(), f),
-        None => unsaved.remove(window.label()),
-    };
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Background task failed: {e}"))?
 }
@@ -821,7 +797,7 @@ pub async fn bulk_preview(app: AppHandle, op: BulkOp, root: Option<u32>) -> Resu
         let (libs, skipped) = libs(&app.state::<AppState>(), root)?;
         let mut out = preview(&op, &libs)?;
         out.skipped.splice(0..0, skipped);
-        note_unsaved(&normalised(&op), &libs, &unsaved_files(&app), &mut out.notes);
+        note_unsaved(&normalised(&op), &libs, &unsaved::paths(&app), &mut out.notes);
         Ok(out)
     })
     .await
@@ -833,7 +809,7 @@ pub async fn bulk_apply(app: AppHandle, op: BulkOp, picks: Vec<BulkPick>) -> Res
         let bulk = app.state::<BulkState>();
         let mut last = lock(&bulk.undo);
         let (libs, _) = libs(&app.state::<AppState>(), None)?;
-        let (mut report, record) = apply(&op, &libs, &picks, &unsaved_files(&app))?;
+        let (mut report, record) = apply(&op, &libs, &picks, &unsaved::paths(&app))?;
         // A run that changed nothing leaves the earlier Undo in place.
         if !record.is_empty() {
             *last = record;
@@ -867,7 +843,7 @@ pub async fn bulk_undo(app: AppHandle) -> Result<BulkReport, String> {
             return Err("There is nothing to undo".into());
         }
         let (libs, _) = libs(&app.state::<AppState>(), None)?;
-        let report = undo(&mut last, &libs, &unsaved_files(&app));
+        let report = undo(&mut last, &libs, &unsaved::paths(&app));
         for lib in &libs {
             commands::tell_history(&app, &lib.keeper);
         }

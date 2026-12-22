@@ -10,6 +10,7 @@ use crate::dialogs::Overlays;
 use crate::findbar::{FindBar, OutlinePopover};
 use crate::folder::{FolderView, Home, Missing, TagView};
 use crate::graph::GraphView;
+use crate::tasks::{CalendarView, TasksView};
 use crate::notes::NotesDrawer;
 use crate::search::SearchOverlay;
 use crate::sidebar::{ActivityRail, DropOverlay, Sidebar};
@@ -29,7 +30,7 @@ pub fn App() -> impl IntoView {
     crate::viewstate::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
-    // Bulk changes leave a file with unsaved text in any window alone.
+    // Bulk changes and task edits leave a file with unsaved text in any window alone.
     Effect::new(move |_| {
         let (dirty, current) = (store.dirty.get(), store.current.get());
         spawn(crate::bulk::report_unsaved(dirty, current));
@@ -220,6 +221,8 @@ fn Main() -> impl IntoView {
             MainView::Folder => view! { <FolderView/> }.into_any(),
             MainView::Tag(t) => view! { <TagView tag=t/> }.into_any(),
             MainView::Graph => view! { <GraphView/> }.into_any(),
+            MainView::Tasks => view! { <TasksView/> }.into_any(),
+            MainView::Calendar => view! { <CalendarView/> }.into_any(),
             MainView::Missing(_) => view! { <Missing/> }.into_any(),
             MainView::File(epoch) => match store.current.get_untracked() {
                 Some(Current::Entry { root, path, kind, .. }) => {

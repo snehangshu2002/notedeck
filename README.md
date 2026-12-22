@@ -180,6 +180,7 @@ JSON themes are built in.
 | **Search** | Ranked search over names, contents, companion notes and highlights. `"exact phrase"`, `OR`, `-word` or `NOT` and brackets; filters `ext:`, `tag:`, `folder:`, `prop:key=value` and `in:note` (also negated: `-tag:old`); match case, whole word and saved searches. Picking a result jumps to the PDF page or the line. |
 | **Find and replace in all files** | In the command palette. Markdown, HTML, LaTeX and text files, plain text only, with a preview and a tick box for every match, and one Undo. Earlier contents go to the version history first. Not for SSH libraries. |
 | **Rename or merge a tag** | In the command palette. Changes front matter, inline `#tags` (not those in code, links, headings, HTML or math) and tags added in the app, with the same preview and Undo. Not for SSH libraries. |
+| **Tasks & calendar** | Every `- [ ]` line of your Markdown notes in one list (Overdue, Today, Upcoming, No date, Done) with library, folder and tag filters, and a month or week calendar with your daily notes. Reads `📅 2026-01-31`, `due:2026-01-31`, `⏳` and `✅` dates. Ticking or changing a date edits that one line; SSH libraries show tasks but don't change them. |
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
@@ -315,6 +316,7 @@ src-tauri/src/
   links.rs      wikilinks, backlinks, graph, rewriting links on rename
   embeds.rs     cross-format embeds
   views.rs      folder table / gallery data
+  tasks.rs      task lines: index, lists, safe line edits
   indexer.rs    text extraction (HTML, MD, PDF, DOCX, PPTX, XLSX, ODT, notebooks)
   notebook.rs   .ipynb load and save
   kernel.rs     Jupyter kernels

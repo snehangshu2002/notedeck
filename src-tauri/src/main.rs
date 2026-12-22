@@ -40,8 +40,10 @@ mod spool;
 mod synctex;
 mod tags;
 mod textmatch;
+mod tasks;
 mod texroot;
 mod theme;
+mod unsaved;
 mod state;
 mod views;
 mod watcher;
@@ -86,6 +88,7 @@ fn main() {
             app.manage(kernel::KernelManager::default());
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
+            app.manage(unsaved::Unsaved::default());
             app.manage(git::GitSync::default());
             app.manage(bulk::BulkState::default());
             git::start_auto_sync(app.handle().clone());
@@ -126,6 +129,9 @@ fn main() {
         commands::history_preview,
         commands::history_restore,
         commands::history_save_copy,
+        tasks::tasks_list,
+        tasks::tasks_calendar,
+        tasks::task_edit,
         commands::history_keep_disk,
         drafts::draft_write,
         drafts::draft_clear,
@@ -183,7 +189,7 @@ fn main() {
         saved::saved_searches,
         saved::save_search,
         saved::delete_search,
-        bulk::set_unsaved,
+        unsaved::set_unsaved,
         bulk::bulk_preview,
         bulk::bulk_apply,
         bulk::bulk_undo_label,
@@ -273,6 +279,9 @@ fn main() {
         commands::history_preview,
         commands::history_restore,
         commands::history_save_copy,
+        tasks::tasks_list,
+        tasks::tasks_calendar,
+        tasks::task_edit,
         commands::history_keep_disk,
         drafts::draft_write,
         drafts::draft_clear,
@@ -330,7 +339,7 @@ fn main() {
         saved::saved_searches,
         saved::save_search,
         saved::delete_search,
-        bulk::set_unsaved,
+        unsaved::set_unsaved,
         bulk::bulk_preview,
         bulk::bulk_apply,
         bulk::bulk_undo_label,
@@ -409,6 +418,7 @@ fn main() {
             }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                 handle.state::<kernel::KernelManager>().shutdown_window(&label);
+                handle.state::<unsaved::Unsaved>().set(&label, None);
             }
             _ => {}
         }

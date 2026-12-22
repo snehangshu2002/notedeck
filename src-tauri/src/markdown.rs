@@ -562,6 +562,22 @@ fn strip_front_matter(text: &str) -> &str {
     text
 }
 
+/// The lines (1-based) of `text` that the reading view shows as task checkboxes: not in code,
+/// HTML blocks, comments or front matter. `text` must not start with a BOM.
+pub(crate) fn task_lines(text: &str) -> Vec<usize> {
+    let body = strip_front_matter(text);
+    let skipped = text[..text.len() - body.len()].matches('\n').count();
+    let padded = format!("{}{body}", "\n".repeat(skipped));
+    let arena = Arena::new();
+    let root = parse_document(&arena, &padded, &options());
+    root.descendants()
+        .filter_map(|n| {
+            let data = n.data.borrow();
+            matches!(data.value, NodeValue::TaskItem(_)).then_some(data.sourcepos.start.line)
+        })
+        .collect()
+}
+
 /// Scope syntect's generated CSS rules under a theme selector so Light/Dark switches instantly.
 ///
 /// syntect emits multi-line rules (`sel {` / declarations / `}`), so this parses whole rules
