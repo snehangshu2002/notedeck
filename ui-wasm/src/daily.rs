@@ -132,6 +132,11 @@ async fn choose_library(store: Store) -> bool {
 }
 
 impl Store {
+    /// A library for new notes is there, asking for one if need be.
+    pub async fn choose_library(self) -> bool {
+        choose_library(self).await
+    }
+
     /// Open a note the backend found or made, in the editor.
     pub async fn open_note_ref(self, note: NoteRef) {
         self.load_tree(note.root).await;
@@ -380,15 +385,7 @@ fn SelectSetting(
 #[component]
 pub fn DailyPage() -> impl IntoView {
     let store = use_store();
-    let templates = RwSignal::new(Vec::<Template>::new());
-    // Again whenever the folder or its library changes.
-    let at = Memo::new(move |_| store.config.with(|c| (c.daily_root, c.template_root, c.template_folder.clone())));
-    Effect::new(move |_| {
-        at.track();
-        spawn_local(async move {
-            templates.set(invoke::<_, Vec<Template>>("daily_templates", &NoArgs {}).await.unwrap_or_default());
-        });
-    });
+    let templates = templates_signal(store);
     let libraries = move |first: &'static str| {
         Signal::derive(move || {
             let mut out = vec![("0".to_string(), first.to_string())];
@@ -396,15 +393,7 @@ pub fn DailyPage() -> impl IntoView {
             out
         })
     };
-    let template_options = Signal::derive(move || {
-        let current = store.config.with(|c| c.daily_template.clone());
-        let mut out = vec![(String::new(), "None".to_string())];
-        out.extend(templates.get().into_iter().map(|t| (t.path, t.name)));
-        if !out.iter().any(|(v, _)| *v == current) {
-            out.push((current.clone(), format!("{current} (not found)")));
-        }
-        out
-    });
+    let template_options = Signal::derive(move || template_choices("None", templates.get(), store.config.with(|c| c.daily_template.clone())));
     view! {
         <SelectSetting label="Library" hint="Daily notes and the inbox are in this library." key="dailyRoot"
             value=|c| c.daily_root.to_string() options=libraries("Not chosen (the only one)")/>
@@ -429,6 +418,100 @@ pub fn DailyPage() -> impl IntoView {
             )}
         </SetRow>
         <TextSetting label="Inbox file" hint="A .md or .txt file in the daily notes library." key="inboxFile" value=|c| c.inbox_file.clone()/>
+        <h4>"Task reminder"</h4>
+        <SetRow label="Daily task summary" hint="One desktop notification with the tasks that are due today or overdue, while NoteDeck is running.">
+            {switch(store, "taskSummary", "Daily task summary", |c| c.task_summary)}
+        </SetRow>
+        <TextSetting label="Time of the summary" hint="24-hour time, for example 09:00." key="taskSummaryTime" value=|c| c.task_summary_time.clone()/>
+        <TestReminder/>
+    }
+}
+
+/// The templates of the templates folder, listed again when it or its library changes.
+fn templates_signal(store: Store) -> RwSignal<Vec<Template>> {
+    let templates = RwSignal::new(Vec::<Template>::new());
+    let at = Memo::new(move |_| store.config.with(|c| (c.daily_root, c.template_root, c.template_folder.clone())));
+    Effect::new(move |_| {
+        at.track();
+        spawn_local(async move {
+            let list = invoke::<_, Vec<Template>>("daily_templates", &NoArgs {}).await.unwrap_or_default();
+            let _ = templates.try_set(list);
+        });
+    });
+    templates
+}
+
+/// "None" (or what stands for it), the templates, and the chosen one if it is gone.
+fn template_choices(none: &str, list: Vec<Template>, current: String) -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), none.to_string())];
+    out.extend(list.into_iter().map(|t| (t.path, t.name)));
+    if !out.iter().any(|(v, _)| *v == current) {
+        out.push((current.clone(), format!("{current} (not found)")));
+    }
+    out
+}
+
+/// Settings \u{203a} Google, Calendar part: meeting notes and event reminders.
+#[component]
+pub fn MeetingSettings() -> impl IntoView {
+    let store = use_store();
+    let templates = templates_signal(store);
+    // Meeting notes are Markdown.
+    let options = Signal::derive(move || {
+        let current = store.config.with(|c| c.meeting_template.clone());
+        let mut list = templates.get();
+        list.retain(|t| {
+            let path = t.path.to_ascii_lowercase();
+            path.ends_with(".md") || path.ends_with(".markdown")
+        });
+        template_choices("Built-in layout", list, current)
+    });
+    view! {
+        <h4>"Meeting notes"</h4>
+        <TextSetting label="Folder" hint="Folder of new meeting notes, in the daily notes library. Empty: the top of the library."
+            key="meetingFolder" value=|c| c.meeting_folder.clone()/>
+        <SelectSetting label="Template" hint="A Markdown template can use {{title}}, {{date}}, {{start}}, {{end}}, {{location}}, {{attendees}} and {{event_link}}."
+            key="meetingTemplate" value=|c| c.meeting_template.clone() options=options/>
+        <h4>"Reminders"</h4>
+        <SetRow label="Event reminders" hint="Desktop notifications at the popup times set in Google Calendar, while NoteDeck is running.">
+            {switch(store, "eventReminders", "Event reminders", |c| !c.event_reminders_off)}
+        </SetRow>
+        <TestReminder/>
+    }
+}
+
+fn switch(store: Store, key: &'static str, label: &'static str, on: fn(&Config) -> bool) -> impl IntoView {
+    choice_seg(
+        label,
+        &[("on", "On"), ("off", "Off")],
+        move || if store.config.with(on) { "on".to_string() } else { "off".to_string() },
+        move |v| spawn_local(async move {
+            set_setting(store, key, v.to_string()).await;
+        }),
+    )
+}
+
+#[component]
+fn TestReminder() -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let result = RwSignal::new(None::<Result<String, String>>);
+    let test = move |_| {
+        busy.set(true);
+        result.set(None);
+        spawn_local(async move {
+            let got = invoke::<_, String>("test_reminder", &NoArgs {}).await;
+            let _ = busy.try_set(false);
+            let _ = result.try_set(Some(got));
+        });
+    };
+    view! {
+        <div class="set-actions">
+            <button class="btn small" id="test-reminder" disabled=move || busy.get() on:click=test>"Test reminder"</button>
+        </div>
+        {move || result.get().map(|r| match r {
+            Ok(text) => view! { <p class="google-notice" id="test-reminder-result" role="status">{text}</p> }.into_any(),
+            Err(e) => view! { <p class="google-notice error" id="test-reminder-result" role="alert">{e}</p> }.into_any(),
+        })}
     }
 }
 

@@ -3,6 +3,8 @@
 //! `google-changed` says when to ask again.
 
 use notedeck_types::calendar::{CalendarInfoList, EventDetail, EventDraft, EventList, EventSave, EventScope};
+use notedeck_types::daily::NoteRef;
+use notedeck_types::Root;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -11,7 +13,8 @@ use super::calendar_view::{self, local_offset, wall};
 use super::engine::Engine;
 use super::store::Store;
 use super::{Google, Managed};
-use crate::desktop;
+use crate::state::{AppState, Db};
+use crate::{desktop, meeting};
 
 type R<T> = Result<T, String>;
 
@@ -97,6 +100,60 @@ pub async fn google_events(app: AppHandle, from: String, to: String, opened: boo
 pub async fn google_event(app: AppHandle, calendar: String, id: String) -> R<EventDetail> {
     let got = with_calendar(app, move |_, gate, store| calendar_view::detail(store, &gate.sub, &calendar, &id, &local_offset)).await?;
     got.flatten().ok_or_else(|| "The event is not there any more".to_string())
+}
+
+/// The note of an event, if there is one. Works without Google: the notes say which is theirs.
+#[tauri::command]
+pub async fn google_meeting_note(app: AppHandle, calendar: String, id: String) -> R<Option<NoteRef>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let indexes = indexes(&app);
+        desktop::with_libs(&app, |config, libs| meeting::find(config, libs, &indexes, &meeting::reference(&calendar, &id)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn indexes(app: &AppHandle) -> Vec<(Root, Db)> {
+    let state = app.state::<AppState>();
+    // A library that is not there at the moment is left out.
+    state.roots().into_iter().filter_map(|r| state.db(r.id).ok().map(|db| (r, db))).collect()
+}
+
+/// What the note of an event says, from what is stored.
+fn meeting_event(store: &Store, sub: &str, calendar: &str, id: &str) -> R<meeting::Event> {
+    let d = calendar_view::detail(store, sub, calendar, id, &local_offset)?.ok_or("The event is not there any more")?;
+    if d.event.busy {
+        return Err("The details of this event can't be seen".into());
+    }
+    let e = d.event;
+    let link = store.event(sub, calendar, id)?.and_then(|row| calendar_view::web_link(&row.html_link)).unwrap_or_default();
+    let mut guests: Vec<String> = d.guests.into_iter().map(|g| g.name).collect();
+    if d.more_guests && !guests.is_empty() {
+        guests.push("others".into());
+    }
+    Ok(meeting::Event {
+        calendar: calendar.to_string(),
+        id: id.to_string(),
+        title: e.title,
+        times: (!e.all_day).then_some((e.start_min, e.end_min)),
+        start_day: e.start_day,
+        end_day: e.end_day,
+        location: d.place,
+        guests,
+        link,
+    })
+}
+
+/// Open or make the meeting note of an event. Nothing is sent to Google.
+#[tauri::command]
+pub async fn google_meeting_note_create(app: AppHandle, calendar: String, id: String) -> R<NoteRef> {
+    let got = with_calendar(app, move |app, gate, store| {
+        let event = meeting_event(store, &gate.sub, &calendar, &id)?;
+        let indexes = indexes(app);
+        desktop::with_libs(app, |config, libs| meeting::create(config, libs, &indexes, &event))
+    })
+    .await?;
+    got.ok_or_else(|| "Google Calendar is not connected".to_string())
 }
 
 /// Open an event in Google Calendar. The address is the stored one, checked here.

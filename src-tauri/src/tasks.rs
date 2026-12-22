@@ -706,7 +706,7 @@ pub fn calendar(sources: &[Source], config: &Config, from: &str, to: &str) -> R<
 
 // ------------------------------------------------------------------ commands
 
-fn sources(state: &AppState) -> Vec<Source> {
+pub(crate) fn sources(state: &AppState) -> Vec<Source> {
     state
         .roots()
         .into_iter()

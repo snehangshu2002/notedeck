@@ -25,6 +25,20 @@ mod calendar_view;
 mod html_text;
 pub mod cal_commands;
 pub use sync_store::{follow_moved, follow_outside};
+pub use calendar_view::local_offset;
+
+/// The stored events that can be due for a reminder. Local files only; none without an account
+/// that may use Calendar.
+pub fn upcoming_events(google: &Google, now: i64, offset: calendar_view::Offsets) -> Result<Vec<crate::reminders::Upcoming>, String> {
+    let Some(account) = google.account().map_err(|e| e.to_string())? else { return Ok(Vec::new()) };
+    if !oauth::granted(&account.scope).calendar {
+        return Ok(Vec::new());
+    }
+    match store::Store::existing(google.dir())? {
+        Some(s) => calendar_view::upcoming(&s, &account.sub, now, offset),
+        None => Ok(Vec::new()),
+    }
+}
 #[cfg(test)]
 mod calendar_tests;
 #[cfg(test)]

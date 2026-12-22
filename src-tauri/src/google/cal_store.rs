@@ -55,6 +55,8 @@ pub struct CalRow {
     pub shown: bool,
     pub sync_token: String,
     pub error: String,
+    /// JSON of the default reminders, `Vec<GReminder>`.
+    pub reminders: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,11 +92,13 @@ pub struct EventRow {
     pub recurring_id: String,
     pub organizer_self: bool,
     pub event_type: String,
+    /// JSON of `GReminders`; "" for one that is not at Google yet.
+    pub reminders: String,
 }
 
 const EVENT: &str = "SELECT calendar, id, title, place, description, all_day, start_ts, end_ts, start_date, end_date, start_zone, \
                      attendees, attendees_omitted, guests_see, visibility, html_link, end_zone, recurring_id, organizer_self, \
-                     event_type FROM cal_events";
+                     event_type, reminders FROM cal_events";
 
 fn event(r: &Row) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
@@ -118,6 +122,7 @@ fn event(r: &Row) -> rusqlite::Result<EventRow> {
         recurring_id: r.get(17)?,
         organizer_self: r.get(18)?,
         event_type: r.get(19)?,
+        reminders: r.get(20)?,
     })
 }
 
@@ -213,7 +218,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, color, access, is_primary, COALESCE(choice, is_primary OR selected), sync_token, error
+                "SELECT id, name, color, access, is_primary, COALESCE(choice, is_primary OR selected), sync_token, error, reminders
                  FROM cal_calendars WHERE sub = ?1 ORDER BY is_primary DESC, position",
             )
             .map_err(err)?;
@@ -228,6 +233,7 @@ impl Store {
                     shown: r.get(5)?,
                     sync_token: r.get(6)?,
                     error: r.get(7)?,
+                    reminders: r.get(8)?,
                 })
             })
             .map_err(err)?;

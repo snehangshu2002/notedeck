@@ -510,6 +510,7 @@ fn local_days_and_minutes_in_any_zone_also_on_clock_change_days() {
         EventRow { start_ts: at(start), end_ts: at(end), attendees: "[]".into(), ..EventRow::default() }
     };
     let cal = CalRow {
+        reminders: "[]".into(),
         id: "c".into(), name: "c".into(), color: "#000000".into(), access: "owner".into(),
         primary: true, shown: true, sync_token: String::new(), error: String::new(),
     };

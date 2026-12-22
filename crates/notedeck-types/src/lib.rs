@@ -129,6 +129,22 @@ pub struct Config {
     /// The secret of that client is in the system keyring (the secret itself is never here).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub google_client_secret_saved: bool,
+    /// Folder of new meeting notes in the daily notes library ("": its top folder).
+    #[serde(skip_serializing_if = "is_default_meeting_folder")]
+    pub meeting_folder: String,
+    /// Markdown template for a meeting note, a path in the templates library ("": the built-in
+    /// layout).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub meeting_template: String,
+    /// No desktop reminders before Google Calendar events (they are on once it is connected).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub event_reminders_off: bool,
+    /// One desktop notification a day with the tasks that are due.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub task_summary: bool,
+    /// When, as local `HH:MM`.
+    #[serde(skip_serializing_if = "is_default_summary_time")]
+    pub task_summary_time: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -149,6 +165,14 @@ fn is_default_history_days(days: &u32) -> bool {
 
 fn is_default_history_max_mb(mb: &u32) -> bool {
     *mb == HISTORY_MAX_MB
+}
+
+fn is_default_meeting_folder(s: &str) -> bool {
+    s == "Meetings"
+}
+
+fn is_default_summary_time(s: &str) -> bool {
+    s == "09:00"
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -254,6 +278,11 @@ impl Default for Config {
             images_beside_note: false,
             google_client_id: String::new(),
             google_client_secret_saved: false,
+            meeting_folder: "Meetings".into(),
+            meeting_template: String::new(),
+            event_reminders_off: false,
+            task_summary: false,
+            task_summary_time: "09:00".into(),
         }
     }
 }
@@ -902,6 +931,11 @@ mod tests {
         assert_eq!(c, Config::default());
         // Fields added for Google sign-in: absent from old files, and not written while unused.
         assert!(c.google_client_id.is_empty() && !c.google_client_secret_saved);
+        assert_eq!((c.meeting_folder.as_str(), c.meeting_template.as_str(), c.task_summary_time.as_str()), ("Meetings", "", "09:00"));
+        assert!(!c.event_reminders_off && !c.task_summary);
+        // Defaults are not written.
+        let written = serde_json::to_string(&Config::default()).unwrap();
+        assert!(!written.contains("meeting_") && !written.contains("task_summary") && !written.contains("event_reminders"), "{written}");
         assert!(!serde_json::to_string(&c).unwrap().contains("google"));
         assert_eq!((c.next_id, c.theme.as_str(), c.font_size, c.sidebar_width), (1, "system", 15, 290));
         assert!(c.autosave);

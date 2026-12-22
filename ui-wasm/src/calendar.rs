@@ -15,6 +15,7 @@ use wasm_bindgen::JsValue;
 
 use crate::dialogs::{modal, Btn, ModalSpec};
 use crate::event_form;
+use notedeck_types::daily::NoteRef;
 use crate::google_tasks as google;
 use crate::state::{use_store, Store};
 use crate::tasks::{change_date, edit, g_mark, label_of, local_today, today_signal, NOT_HERE};
@@ -220,12 +221,32 @@ fn detail_html(d: &EventDetail) -> String {
     html
 }
 
-fn open_event(calendar: String, id: String) {
+/// Open the meeting note of an event, or make it first.
+async fn meeting_note(store: Store, calendar: String, id: String, there: Option<NoteRef>) {
+    if let Some(note) = there {
+        return store.open_note(note.root, note.path);
+    }
+    if !store.choose_library().await {
+        return;
+    }
+    match invoke::<_, NoteRef>("google_meeting_note_create", &json!({ "calendar": calendar, "id": id })).await {
+        Ok(note) => store.open_note_ref(note).await,
+        Err(e) => toast_err(format!("Cannot create the meeting note: {e}")),
+    }
+}
+
+fn open_event(store: Store, calendar: String, id: String) {
     spawn(async move {
         let args = json!({ "calendar": calendar, "id": id });
         let d = match invoke::<_, EventDetail>("google_event", &args).await {
             Ok(d) => d,
             Err(e) => return toast_err(e),
+        };
+        // "Busy" events tell nothing to make a note of.
+        let note = if d.event.busy {
+            None
+        } else {
+            invoke::<_, Option<NoteRef>>("google_meeting_note", &args).await.unwrap_or_default()
         };
         let mut spec = ModalSpec::new(&name_of(&d.event));
         spec.message = detail_html(&d);
@@ -235,6 +256,10 @@ fn open_event(calendar: String, id: String) {
         }
         if d.event.problem {
             spec.buttons.push(Btn::plain("Answer\u{2026}", "answer"));
+        }
+        if !d.event.busy {
+            let label = if note.is_some() { "Open meeting note" } else { "Create meeting note" };
+            spec.buttons.push(Btn { label: label.into(), value: Some("note".into()), start: true, ..Default::default() });
         }
         if d.editable {
             spec.buttons.push(Btn { label: "Delete".into(), value: Some("delete".into()), danger: true, ..Default::default() });
@@ -250,13 +275,14 @@ fn open_event(calendar: String, id: String) {
             Some("edit") => event_form::edit(calendar, id, d.repeats, d.can_open).await,
             Some("delete") => event_form::delete(calendar, id, d.repeats, name_of(&d.event)).await,
             Some("answer") => google::answer_questions().await,
+            Some("note") => meeting_note(store, calendar, id, note).await,
             _ => {}
         }
     });
 }
 
 /// An event in a day of the month, or in the row above the hours of the week.
-fn event_chip(e: CalEvent, day: &str) -> impl IntoView {
+fn event_chip(store: Store, e: CalEvent, day: &str) -> impl IntoView {
     let name = name_of(&e);
     let mark = state_mark(&e);
     let band = e.in_all_day_row();
@@ -266,7 +292,7 @@ fn event_chip(e: CalEvent, day: &str) -> impl IntoView {
     view! {
         <li class="cal-event" class:band=band class:declined=e.declined class:waiting=e.waiting style=format!("--ev:{}", e.color)>
             <button type="button" title=hint.clone() aria-label=hint data-event=e.id.clone()
-                on:click=move |_| open_event(calendar.clone(), id.clone())>
+                on:click=move |_| open_event(store, calendar.clone(), id.clone())>
                 {(!band).then(|| view! { <i class="ev-dot" aria-hidden="true"></i> })}
                 {time.map(|t| view! { <span class="ev-time">{t}</span> })}
                 <span class="ev-title">{name}</span>
@@ -593,7 +619,7 @@ fn day_cell(page: Page, day: Day, today: &str, month: &str, (shown, week): (RwSi
                 {add_button(date.clone())}
             </div>
             <ul>
-                {events.into_iter().take(event_max).map(|e| event_chip(e, &of)).collect_view()}
+                {events.into_iter().take(event_max).map(|e| event_chip(store, e, &of)).collect_view()}
                 {tasks.into_iter().take(task_max).map(|t| task_item(store, t, rev)).collect_view()}
                 {google.into_iter().take(google_max).map(|t| google_item(store, t)).collect_view()}
             </ul>
@@ -629,7 +655,7 @@ fn minutes_now() -> u32 {
 }
 
 /// A timed event in its day column.
-fn block(e: CalEvent, start: u32, place: notedeck_types::calendar::Place) -> impl IntoView {
+fn block(store: Store, e: CalEvent, start: u32, place: notedeck_types::calendar::Place) -> impl IntoView {
     let percent = |v: u32| f64::from(v) * 100.0 / f64::from(DAY_MINUTES);
     let lanes = f64::from(place.lanes);
     let style = format!(
@@ -645,7 +671,7 @@ fn block(e: CalEvent, start: u32, place: notedeck_types::calendar::Place) -> imp
     let time = clock(start);
     view! {
         <button type="button" class="week-event" class:short={place.height < 45} class:declined=e.declined class:waiting=e.waiting style=style
-            title=hint.clone() aria-label=hint data-event=e.id.clone() on:click=move |_| open_event(calendar.clone(), id.clone())>
+            title=hint.clone() aria-label=hint data-event=e.id.clone() on:click=move |_| open_event(store, calendar.clone(), id.clone())>
             <span class="ev-title">{state_mark(&e)}{name_of(&e)}</span>
             <span class="ev-time">{time}</span>
         </button>
@@ -715,7 +741,7 @@ fn week_grid(page: Page, days: Memo<Vec<String>>, today: RwSignal<String>) -> im
                     <ul>
                         {move || {
                             let d = day.get();
-                            let events = d.events.into_iter().filter(CalEvent::in_all_day_row).map(|e| event_chip(e, &d.date)).collect_view();
+                            let events = d.events.into_iter().filter(CalEvent::in_all_day_row).map(|e| event_chip(store, e, &d.date)).collect_view();
                             let tasks = d.tasks.into_iter().map(|t| task_item(store, t, rev)).collect_view();
                             let google = d.google.into_iter().map(|t| google_item(store, t)).collect_view();
                             (events, tasks, google)
@@ -777,7 +803,7 @@ fn week_grid(page: Page, days: Memo<Vec<String>>, today: RwSignal<String>) -> im
                     {move || {
                         let timed = timed.get();
                         let places = day_layout(&timed.iter().map(|(_, s)| (s.start, s.end)).collect::<Vec<_>>());
-                        timed.into_iter().zip(places).map(|((e, s), place)| block(e, s.start, place)).collect_view()
+                        timed.into_iter().zip(places).map(|((e, s), place)| block(store, e, s.start, place)).collect_view()
                     }}
                     {move || date.with(|d| *d == today.get()).then(|| view! {
                         <div class="week-now" aria-hidden="true"

@@ -106,25 +106,57 @@ pub struct Vars<'a> {
     pub date: &'a str,
     pub time: &'a str,
     pub title: &'a str,
+    /// Set for a meeting note. `{{start}}`, `{{end}}`, `{{location}}`, `{{attendees}}` and
+    /// `{{event_link}}` then have values too, and `title`, `location` and `attendees`, which
+    /// other people wrote, are escaped for where they land.
+    pub meeting: Option<&'a Meeting<'a>>,
+}
+
+/// The variables only a meeting note has. `start`, `end` and `link` are made by NoteDeck.
+#[derive(Clone, Copy, Default)]
+pub struct Meeting<'a> {
+    pub start: &'a str,
+    pub end: &'a str,
+    pub location: &'a str,
+    /// The guests, already joined.
+    pub attendees: &'a str,
+    /// An `https` address that was checked (`link_value`), or "".
+    pub link: &'a str,
 }
 
 /// Fill in `{{date}}`, `{{time}}`, `{{title}}` and remove `{{cursor}}`. Anything else stays as
-/// text. Also returns where the first `{{cursor}}` was, counted as the editor counts: UTF-16
-/// units, with every line break as one.
+/// text. Values are never expanded again. Also returns where the first `{{cursor}}` was, counted
+/// as the editor counts: UTF-16 units, with every line break as one.
 pub fn expand(template: &str, vars: &Vars) -> (String, Option<usize>) {
     let mut out = String::with_capacity(template.len());
     let mut cursor = None;
     let mut rest = template;
+    let front = if vars.meeting.is_some() { front_matter(template).map_or(0, |f| f.close) } else { 0 };
     while let Some(at) = rest.find("{{") {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let known = [("{{date}}", vars.date), ("{{time}}", vars.time), ("{{title}}", vars.title), ("{{cursor}}", "")];
-        match known.iter().find(|(name, _)| rest.starts_with(name)) {
-            Some((name, value)) => {
-                if *name == "{{cursor}}" && cursor.is_none() {
+        // (name, value, written by other people)
+        let known = [("{{date}}", vars.date, false), ("{{time}}", vars.time, false), ("{{title}}", vars.title, true), ("{{cursor}}", "", false)];
+        let meeting = vars.meeting.map(|m| {
+            [("{{start}}", m.start, false), ("{{end}}", m.end, false), ("{{location}}", m.location, true), ("{{attendees}}", m.attendees, true), ("{{event_link}}", m.link, false)]
+        });
+        match known.iter().chain(meeting.iter().flatten()).find(|(name, ..)| rest.starts_with(name)) {
+            Some(&(name, value, theirs)) => {
+                if name == "{{cursor}}" && cursor.is_none() {
                     cursor = Some(editor_len(&out));
                 }
-                out.push_str(value);
+                let pos = template.len() - rest.len();
+                if !theirs || vars.meeting.is_none() {
+                    out.push_str(value);
+                } else if pos < front {
+                    let before = line_before(template, pos);
+                    let after = rest[name.len()..].split(['\r', '\n']).next().unwrap_or("");
+                    out.push_str(&yaml_value(value, before, after));
+                } else if in_html_tag(line_before(template, pos)) {
+                    out.push_str(&attribute_value(value));
+                } else {
+                    out.push_str(&markdown_value(value));
+                }
                 rest = &rest[name.len()..];
             }
             None => {
@@ -135,6 +167,201 @@ pub fn expand(template: &str, vars: &Vars) -> (String, Option<usize>) {
     }
     out.push_str(rest);
     (out, cursor)
+}
+
+/// What stands on a placeholder's line before it.
+fn line_before(template: &str, pos: usize) -> &str {
+    &template[template[..pos].rfind('\n').map_or(0, |i| i + 1)..pos]
+}
+
+/// Is this inside an HTML tag the template opened, as in `<span title="`?
+fn in_html_tag(before: &str) -> bool {
+    before.rfind('<').is_some_and(|i| !before[i..].contains('>') && before[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// For inside a tag: nothing that could end the attribute or start another, quoted or not.
+fn attribute_value(value: &str) -> String {
+    let mut out = String::new();
+    for c in one_line(value).chars() {
+        if "&<>\"'`= /".contains(c) {
+            out.push_str(&format!("&#{};", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Where the front matter of a note is, by the rules the index reads it with.
+pub struct FrontMatter {
+    /// The first byte after the opening `---` line.
+    pub open: usize,
+    /// The first byte of the closing line.
+    pub close: usize,
+}
+
+pub fn front_matter(text: &str) -> Option<FrontMatter> {
+    let bom = if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+    let rest = &text[bom..];
+    let first = if rest.starts_with("---\r\n") { 5 } else if rest.starts_with("---\n") { 4 } else { return None };
+    let open = bom + first;
+    let mut pos = open;
+    for line in text[open..].split_inclusive('\n') {
+        if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
+            return Some(FrontMatter { open, close: pos });
+        }
+        pos += line.len();
+    }
+    None
+}
+
+/// Somebody else's text as one plain line: no line breaks, control or direction characters.
+pub fn one_line(value: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+    };
+    value.split(hidden).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Would comrak make a link of a part of this by itself?
+fn linkable(value: &str) -> bool {
+    let at = value.char_indices().any(|(i, c)| {
+        c == '@' && value[..i].chars().next_back().is_some_and(|c| !c.is_whitespace()) && value[i + 1..].chars().next().is_some_and(|c| !c.is_whitespace())
+    });
+    at || value.contains("://") || value.to_ascii_lowercase().contains("www.")
+}
+
+/// Somebody else's text for the body of a Markdown note: it shows as it is, and can't become
+/// HTML, a link, a heading, a task, a tag, a wiki link, a block ID or front matter.
+pub fn markdown_value(value: &str) -> String {
+    let value = one_line(value);
+    // An address can't be escaped against being linked; a code span keeps it exact.
+    if linkable(&value) {
+        let value = value.replace('<', "\u{2039}").replace('>', "\u{203a}").replace('|', "\u{a6}");
+        let longest = value.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(longest + 1);
+        let pad = if value.starts_with('`') || value.ends_with('`') { " " } else { "" };
+        return format!("{fence}{pad}{value}{pad}{fence}");
+    }
+    let mut out = String::with_capacity(value.len());
+    let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+    let mut last = ' ';
+    for (i, c) in value.char_indices() {
+        // Highlights, embeds and callouts are found after escapes are gone, so the pairs that
+        // start them are kept apart by an invisible joiner.
+        // A leading `[` as well: after `- `, `[ ]` is a task box even when it is escaped.
+        if matches!((last, c), ('[', '[') | ('[', '!') | ('=', '=')) || i == 0 && c == '[' {
+            out.push('\u{2060}');
+        }
+        last = c;
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' if i == 0 => out.push_str("&gt;"),
+            '&' => {
+                let entity = value[i + 1..].split_once(';').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c == '#' || c.is_ascii_alphanumeric()));
+                out.push_str(if entity { "&amp;" } else { "&" });
+            }
+            // Not `\\``: the tag and link scanners would pair it with a later code span.
+            '`' => out.push_str("&#96;"),
+            '\\' | '*' | '_' | '[' | ']' | '#' | '~' | '^' | '$' | '|' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            // (`:--` under a paragraph would make a table of the two.)
+            '-' | '+' | '=' | ':' if i == 0 => {
+                out.push('\\');
+                out.push(c);
+            }
+            '.' | ')' if i > 0 && i == digits => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// A YAML double-quoted string holding exactly `value` (made one line).
+pub fn yaml_string(value: &str) -> String {
+    format!("\"{}\"", one_line(value).replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Somebody else's text inside front matter, by what stands around it on its line.
+fn yaml_value(value: &str, before: &str, after: &str) -> String {
+    let value = one_line(value);
+    // Inside the template's own quotes?
+    let (mut quote, mut last, mut chars) = (None, None, before.chars().peekable());
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some('\'') if c == '\'' && chars.peek() == Some(&'\'') => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') && matches!(last, None | Some(':' | '-' | '[' | ',' | '{' | '?')) => quote = Some(c),
+            None => {}
+        }
+        if !c.is_whitespace() {
+            last = Some(c);
+        }
+    }
+    match quote {
+        Some('"') => value.replace('\\', "\\\\").replace('"', "\\\""),
+        Some(_) => value.replace('\'', "''"),
+        None => {
+            let lead = before.trim_end();
+            let starts = lead.is_empty()
+                || (lead.ends_with([':', '-']) && before.ends_with([' ', '\t']))
+                || lead.ends_with(['[', ',']);
+            let rest = after.trim_start();
+            let ends = rest.is_empty() || rest.starts_with([',', ']']) || (rest.starts_with('#') && after.starts_with([' ', '\t']));
+            if starts && ends {
+                yaml_string(&value)
+            } else {
+                // Part of a longer unquoted value: only what can't change its meaning stays.
+                let plain: String = value.chars().map(|c| if "\"'[]{},&*!|>%@`#:\\".contains(c) { ' ' } else { c }).collect();
+                one_line(&plain).trim_start_matches(['-', '?', ' ']).to_string()
+            }
+        }
+    }
+}
+
+/// An address that can stand in a note as it is, also inside `(...)`: nothing in it ends a
+/// Markdown link, a table cell or a line.
+pub fn link_value(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for c in url.chars() {
+        if c.is_control() || c.is_whitespace() || "\"'()[]{}<>|\\^`$*".contains(c) {
+            let mut bytes = [0; 4];
+            for b in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Longest title part of a meeting note's file name, in bytes: with the date, a number and
+/// `.md` it stays well inside the 255 of every file system.
+const MAX_TITLE_BYTES: usize = 120;
+
+/// `YYYY-MM-DD Title` for the file of a meeting note, usable on Linux and Windows. The date in
+/// front also keeps Windows' reserved names and hidden names away.
+pub fn meeting_stem(date: &str, title: &str) -> String {
+    let safe: String = one_line(title).chars().map(|c| if "\\/:*?\"<>|#^[]".contains(c) { ' ' } else { c }).collect();
+    let safe = one_line(&safe);
+    let mut end = safe.len().min(MAX_TITLE_BYTES);
+    while !safe.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = safe[..end].trim_matches([' ', '.']);
+    format!("{date} {}", if name.is_empty() { "Meeting" } else { name })
 }
 
 /// Length of a text as CodeMirror counts positions.
@@ -287,7 +514,7 @@ mod tests {
 
     #[test]
     fn template_variables() {
-        let v = Vars { date: "2026-03-05", time: "09:07", title: "Ünï 😀" };
+        let v = Vars { date: "2026-03-05", time: "09:07", title: "Ünï 😀", meeting: None };
         let (text, cursor) = expand("# {{title}}\r\n{{date}} {{time}}\r\n{{nope}} {{ date }} {x} {{\n- {{cursor}}!{{cursor}}", &v);
         assert_eq!(text, "# Ünï 😀\r\n2026-03-05 09:07\r\n{{nope}} {{ date }} {x} {{\n- !");
         // The emoji counts twice and CRLF once, as in the editor.
@@ -297,8 +524,59 @@ mod tests {
         assert_eq!(expand("{{cursor}}", &v), (String::new(), Some(0)));
         assert_eq!(expand("{{{date}}}", &v).0, "{2026-03-05}");
         // A title that looks like a variable is not expanded again.
-        let v = Vars { date: "d", time: "t", title: "{{date}}" };
+        let v = Vars { date: "d", time: "t", title: "{{date}}", meeting: None };
         assert_eq!(expand("{{title}}", &v).0, "{{date}}");
+        // Outside a meeting note nothing is escaped and the meeting names are text.
+        let v = Vars { date: "d", time: "t", title: "a [b] <c>", meeting: None };
+        let same = "---\nt: {{title}}\n---\n{{title}} {{start}} {{end}} {{location}} {{attendees}} {{event_link}}";
+        assert_eq!(expand(same, &v).0, "---\nt: a [b] <c>\n---\na [b] <c> {{start}} {{end}} {{location}} {{attendees}} {{event_link}}");
+    }
+
+    #[test]
+    fn meeting_file_names() {
+        let long = "é".repeat(200);
+        for (title, name) in [
+            ("Team sync", "Team sync"),
+            ("a/b\\c:d*e?f\"g<h>i|j", "a b c d e f g h i j"),
+            ("../../etc/passwd", "etc passwd"),
+            ("  .hidden.  ", "hidden"),
+            ("line\r\nbreak\ttab\u{7}\u{202e}x", "line break tab x"),
+            ("CON", "CON"),
+            ("#tag [x] ^y", "tag x y"),
+            ("", "Meeting"),
+            (" .. ", "Meeting"),
+            ("???", "Meeting"),
+            (long.as_str(), &long[..120]),
+            ("Ünï 😀", "Ünï 😀"),
+        ] {
+            let got = meeting_stem("2026-12-22", title);
+            assert_eq!(got, format!("2026-12-22 {name}"), "{title:?}");
+            assert!(check_rel(&format!("Meetings/{got}.md"), "x").is_ok(), "{got:?}");
+            assert!(got.len() + " 999.md".len() < 255);
+        }
+        // Cut at a character, and no dot or space is left at the end.
+        let got = meeting_stem("2026-12-22", &format!("{}. tail", "a".repeat(119)));
+        assert_eq!(got, format!("2026-12-22 {}", "a".repeat(119)));
+    }
+
+    #[test]
+    fn front_matter_values_stay_values() {
+        let title = "x\"'\\: #y [z]\n---\nevil: true";
+        let meeting = Meeting { start: "2026-03-05 09:00", end: "2026-03-05 10:00", location: title, attendees: title, link: "" };
+        let v = Vars { date: "d", time: "t", title, meeting: Some(&meeting) };
+        let template = "---\na: {{title}}\nb: \"{{title}}\"\nc: '{{title}}'\nd: Meet {{title}} now\ne: [{{location}}, two]\nf:\n  - {{attendees}}\ng: {{start}}\nh: \"say \\\" {{title}}\"\n---\n";
+        let (text, _) = expand(template, &v);
+        let flat = one_line(title);
+        let quoted = yaml_string(title);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), template.lines().count(), "{text}");
+        assert_eq!(lines[1], format!("a: {quoted}"));
+        assert_eq!(lines[2], format!("b: {quoted}"));
+        assert_eq!(lines[3], format!("c: '{}'", flat.replace('\'', "''")));
+        assert_eq!(lines[4], "d: Meet x y z --- evil true now");
+        assert_eq!(lines[5], format!("e: [{quoted}, two]"));
+        assert_eq!(lines[7], format!("  - {quoted}"));
+        assert_eq!(lines[8], "g: 2026-03-05 09:00");
     }
 
     #[test]

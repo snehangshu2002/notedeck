@@ -6,7 +6,7 @@ use notedeck_types::google::{Answer, Question, QuestionKind};
 use serde_json::{json, Value};
 
 use super::calendar_tests::{Rig, ME, TEAM};
-use super::calendar_view::local_offset;
+use super::calendar_view::{self, local_offset};
 use super::fake::{calendar_entry, Fault};
 
 /// A change at Google's API as it was asked for.
@@ -766,4 +766,63 @@ fn a_long_description_does_not_stop_other_changes_and_an_unknown_occurrence_is_n
     push(&rig);
     assert_eq!(writes(&rig).len(), 1);
     assert_eq!(questions(&rig)[0].kind, QuestionKind::EventFailed);
+}
+
+#[test]
+fn reminders_come_from_the_stored_events_with_what_waits() {
+    let rig = Rig::new();
+    let popup = |m: i64| json!({ "method": "popup", "minutes": m });
+    let email = json!({ "method": "email", "minutes": 99 });
+    rig.api().list[0]["defaultReminders"] = json!([popup(10), email]);
+    rig.api().list[1]["defaultReminders"] = json!([popup(15)]);
+    rig.api().list[1]["accessRole"] = "reader".into();
+    let with = |mut e: Value, reminders: Value| {
+        e["reminders"] = reminders;
+        e
+    };
+    let default = json!({ "useDefault": true });
+    rig.put(ME, with(mine(&rig, "default", "Default", 2), default.clone()));
+    rig.put(ME, with(mine(&rig, "own", "Own", 3), json!({ "useDefault": false, "overrides": [popup(30), popup(5), email] })));
+    rig.put(ME, with(mine(&rig, "none", "None", 3), json!({ "useDefault": false })));
+    rig.put(ME, with(mine(&rig, "moved", "Moved", 4), default.clone()));
+    rig.put(ME, with(mine(&rig, "deleted", "Deleted", 4), default.clone()));
+    let mut declined = with(mine(&rig, "declined", "Declined", 2), default.clone());
+    declined["attendees"] = json!([{ "email": ME, "self": true, "responseStatus": "declined" }]);
+    rig.put(ME, declined);
+    let mut private = with(rig.timed("busy", "Secret", 2), default.clone());
+    private["visibility"] = "private".into();
+    rig.put(TEAM, private);
+    rig.put(TEAM, with(rig.timed("team", "Team", 2), default.clone()));
+    rig.put(ME, with(rig.all_day("days", 5, 7), default));
+    rig.sync().unwrap();
+
+    let now = rig.google.now() as i64;
+    let list = || rig.store(|s, sub| calendar_view::upcoming(s, sub, now, &local_offset).unwrap());
+    let find = |id: &str| list().into_iter().find(|e| e.id.2 == id);
+    let mut ids: Vec<String> = list().into_iter().map(|e| e.id.2).collect();
+    ids.sort();
+    assert_eq!(ids, ["days", "default", "deleted", "moved", "own", "team"]);
+    assert_eq!(find("default").unwrap().minutes, [10]);
+    assert_eq!(find("own").unwrap().minutes, [30, 5]);
+    assert_eq!(find("team").unwrap().minutes, [15]);
+    let days = find("days").unwrap();
+    assert!(days.all_day && days.day == rig.day(5));
+    assert_eq!(days.start, crate::reminders::midnight(&rig.day(5), &local_offset));
+    assert_eq!(days.end, crate::reminders::midnight(&rig.day(7), &local_offset));
+
+    // Changes that wait count: a new time, a deletion, and a new event with the defaults.
+    let before = find("moved").unwrap().start;
+    let mut change = opened(&rig, "moved", EventScope::This);
+    change.form.start_date = rig.day(6);
+    change.form.end_date = rig.day(6);
+    rig.gate().save(&change, &local_offset).unwrap();
+    rig.gate().delete_event(&opened(&rig, "deleted", EventScope::This)).unwrap();
+    let new = create(&rig, 3, "Made here");
+    assert!(find("moved").unwrap().start > before + 86_400);
+    assert!(find("deleted").is_none());
+    assert_eq!(find(&new).unwrap().minutes, [10]);
+
+    // A calendar that is not shown any more reminds of nothing.
+    rig.gate().local(|s| s.choose_calendars(&rig.gate().sub, &[ME.to_string()])).unwrap();
+    assert!(find("team").is_none());
 }

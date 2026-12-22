@@ -60,7 +60,7 @@ pub fn template_library(config: &Config) -> Result<&Root, String> {
 }
 
 /// The library's `Loc`, refusing a folder that isn't there (saving would create it anew).
-fn open(libs: &Libraries, root: &Root) -> Result<Loc, String> {
+pub(crate) fn open(libs: &Libraries, root: &Root) -> Result<Loc, String> {
     let loc = libs(root)?;
     if let Loc::Local(dir) = &loc {
         if !dir.is_dir() {
@@ -70,7 +70,7 @@ fn open(libs: &Libraries, root: &Root) -> Result<Loc, String> {
     Ok(loc)
 }
 
-fn join(dir: &str, name: &str) -> String {
+pub(crate) fn join(dir: &str, name: &str) -> String {
     let dir = dir.trim_matches('/');
     if dir.is_empty() {
         name.to_string()
@@ -150,7 +150,7 @@ pub fn create_new(loc: &Loc, rel: &str, data: &[u8]) -> Result<bool, String> {
     }
 }
 
-fn read_template(config: &Config, libs: &Libraries, path: &str) -> Result<String, String> {
+pub(crate) fn read_template(config: &Config, libs: &Libraries, path: &str) -> Result<String, String> {
     let loc = open(libs, template_library(config)?)?;
     let bytes = loc.read_opt(path)?.ok_or_else(|| format!("The template \u{201c}{path}\u{201d} was not found"))?;
     if bytes.len() > MAX_TEMPLATE_BYTES {
@@ -167,7 +167,7 @@ fn stem(path: &str) -> &str {
 /// A template with its variables filled in for a note called `title`.
 pub fn expand_template(config: &Config, libs: &Libraries, template: &str, title: &str, at: &Stamp) -> Result<Expanded, String> {
     let text = read_template(config, libs, template)?;
-    let (text, cursor) = daily::expand(&text, &Vars { date: &at.date(), time: &at.time(), title });
+    let (text, cursor) = daily::expand(&text, &Vars { date: &at.date(), time: &at.time(), title, meeting: None });
     Ok(Expanded { text, cursor })
 }
 

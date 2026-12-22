@@ -42,7 +42,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
 }
 
 /// Run `f` with the config and the way to reach the libraries.
-fn with_libs<T>(app: &AppHandle, f: impl FnOnce(&Config, &daily::Libraries) -> R<T>) -> R<T> {
+pub(crate) fn with_libs<T>(app: &AppHandle, f: impl FnOnce(&Config, &daily::Libraries) -> R<T>) -> R<T> {
     let state = app.state::<AppState>();
     let libs = |root: &Root| -> R<Loc> { state.loc(root.id) };
     f(&config_of(&state), &libs)
@@ -303,6 +303,20 @@ fn set_setting(c: &mut Config, key: &str, value: &str) -> R<()> {
             let next = Config { inbox_file: value.to_string(), ..c.clone() };
             c.inbox_file = daily::inbox_path(&next)?;
         }
+        "meetingFolder" => c.meeting_folder = rel("The folder")?,
+        "meetingTemplate" => {
+            let template = rel("The template")?;
+            if !template.is_empty() && !db::is_markdown(&template) {
+                return Err("A meeting note template has to be a Markdown file".into());
+            }
+            c.meeting_template = template;
+        }
+        "eventReminders" if matches!(value, "on" | "off") => c.event_reminders_off = value == "off",
+        "taskSummary" if matches!(value, "on" | "off") => c.task_summary = value == "on",
+        "taskSummaryTime" => {
+            let minutes = crate::reminders::time_of_day(value).ok_or("Enter a time as HH:MM")?;
+            c.task_summary_time = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+        }
         _ => return Err("Unknown setting".into()),
     }
     Ok(())
@@ -364,7 +378,7 @@ mod tests {
     #[test]
     fn settings_are_checked() {
         let mut c = Config::default();
-        for (k, v) in [("dailyFolder", "../x"), ("dailyFormat", "x"), ("captureTarget", "y"), ("inboxFile", "a.pdf"), ("dailyRoot", "3"), ("other", "1")] {
+        for (k, v) in [("dailyFolder", "../x"), ("dailyFormat", "x"), ("captureTarget", "y"), ("inboxFile", "a.pdf"), ("dailyRoot", "3"), ("other", "1"), ("meetingFolder", "a/../b"), ("meetingTemplate", "Templates/a.html"), ("taskSummaryTime", "24:00"), ("taskSummaryTime", "9"), ("eventReminders", "yes")] {
             assert!(set_setting(&mut c, k, v).is_err(), "{k} {v}");
         }
         assert_eq!(c, Config::default());
@@ -372,6 +386,13 @@ mod tests {
         set_setting(&mut c, "dailyFormat", " YYYY/DD ").unwrap();
         set_setting(&mut c, "inboxFile", "in/box.txt").unwrap();
         set_setting(&mut c, "dailyTemplate", "").unwrap();
+        set_setting(&mut c, "meetingFolder", "Work/Meetings/").unwrap();
+        set_setting(&mut c, "meetingTemplate", "Templates/m.md").unwrap();
+        set_setting(&mut c, "eventReminders", "off").unwrap();
+        set_setting(&mut c, "taskSummary", "on").unwrap();
+        set_setting(&mut c, "taskSummaryTime", "7:05").unwrap();
+        assert_eq!((c.meeting_folder.as_str(), c.meeting_template.as_str(), c.task_summary_time.as_str()), ("Work/Meetings", "Templates/m.md", "07:05"));
+        assert!(c.event_reminders_off && c.task_summary);
         assert_eq!((c.daily_folder.as_str(), c.daily_format.as_str(), c.inbox_file.as_str()), ("Journal", "YYYY/DD", "in/box.txt"));
     }
 }

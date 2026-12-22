@@ -24,6 +24,7 @@ mod library;
 mod links;
 mod markdown;
 mod mdlinks;
+mod meeting;
 mod mem;
 mod meta_sync;
 mod notebook;
@@ -31,6 +32,7 @@ mod pdftext;
 mod protocol;
 mod pyenv;
 mod query;
+mod reminders;
 mod remote;
 mod saved;
 mod sftp;
@@ -105,6 +107,7 @@ fn main() {
             desktop::tray(app.handle());
             // After `desktop::start`, which takes the app lock it asks about.
             google::commands::start(app.handle().clone());
+            reminders::start(app.handle().clone());
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -300,6 +303,9 @@ fn main() {
         google::cal_commands::google_event_form,
         google::cal_commands::google_event_save,
         google::cal_commands::google_event_delete,
+        google::cal_commands::google_meeting_note,
+        google::cal_commands::google_meeting_note_create,
+        reminders::test_reminder,
         commands::reindex,
         debug_log,
     ]);
@@ -485,6 +491,9 @@ fn main() {
         google::cal_commands::google_event_form,
         google::cal_commands::google_event_save,
         google::cal_commands::google_event_delete,
+        google::cal_commands::google_meeting_note,
+        google::cal_commands::google_meeting_note_create,
+        reminders::test_reminder,
         commands::reindex,
     ]);
 

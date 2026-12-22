@@ -8,9 +8,10 @@ use notedeck_types::{add_days, day_number};
 use super::cal_queue::{Shown, EDIT};
 use super::cal_store::{CalRow, EventRow};
 use super::cal_write;
-use super::calendar_api::GAttendee;
+use super::calendar_api::{GAttendee, GReminder, GReminders};
 use super::html_text;
 use super::store::Store;
+use crate::reminders::{self, Upcoming};
 
 const FALLBACK_COLOR: &str = "#4f6bed";
 const MAX_GUESTS: usize = 100;
@@ -109,6 +110,49 @@ pub fn between(s: &Store, sub: &str, from: &str, to: &str, offset: Offsets) -> R
         })
         .collect();
     out.sort_by(|x, y| x.order().cmp(&y.order()));
+    Ok(out)
+}
+
+/// The popup reminders of an event: its own, or the calendar's.
+fn popups(e: &EventRow, c: &CalRow) -> Vec<i64> {
+    // One made here and not sent yet gets the calendar's at Google.
+    let own: GReminders = serde_json::from_str(&e.reminders).unwrap_or(GReminders { use_default: true, overrides: Vec::new() });
+    let list: Vec<GReminder> = if own.use_default { serde_json::from_str(&c.reminders).unwrap_or_default() } else { own.overrides };
+    list.into_iter().filter(|r| r.method == "popup").map(|r| r.minutes).collect()
+}
+
+/// The events that can be due for a reminder at `now`: of the shown calendars, with the waiting
+/// changes, that have not ended and start within four weeks. Not declined or "Busy" ones.
+pub fn upcoming(s: &Store, sub: &str, now: i64, offset: Offsets) -> Result<Vec<Upcoming>, String> {
+    let calendars = s.calendars(sub)?;
+    let today = wall(now, offset).0;
+    let (from, to) = (add_days(&today, -1), add_days(&today, reminders::MAX_BEFORE / 1440 + 2));
+    let mut rows = s.events_around(sub, (now - 86_400, now + reminders::MAX_BEFORE * 60 + 86_400), (&from, &to))?;
+    let ops = s.ops(sub)?;
+    for o in ops.iter().filter(|o| o.kind == EDIT) {
+        if !rows.iter().any(|r| r.calendar == o.calendar && r.id == o.event) {
+            rows.extend(s.event(sub, &o.calendar, &o.event)?);
+        }
+    }
+    let mut out = Vec::new();
+    for shown in super::cal_queue::overlay(rows, &ops) {
+        let e = shown.row;
+        let Some(c) = calendars.iter().find(|c| c.shown && c.id == e.calendar) else { continue };
+        let declined = attendees(&e).iter().any(|a| a.is_self && a.response_status == "declined");
+        if declined || busy(&e, c) || e.event_type == "workingLocation" {
+            continue;
+        }
+        let (day, start, end) = if e.all_day {
+            (e.start_date.clone(), reminders::midnight(&e.start_date, offset), reminders::midnight(&e.end_date, offset))
+        } else {
+            (wall(e.start_ts, offset).0, e.start_ts, e.end_ts)
+        };
+        let minutes = popups(&e, c);
+        if minutes.is_empty() || end.max(start + 60) <= now {
+            continue;
+        }
+        out.push(Upcoming { id: (sub.to_string(), e.calendar, e.id), title: e.title, place: e.place, all_day: e.all_day, day, start, end, minutes });
+    }
     Ok(out)
 }
 

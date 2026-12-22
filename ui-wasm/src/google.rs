@@ -219,7 +219,7 @@ fn connected(a: GoogleAccount, secret_saved: bool) -> impl IntoView {
         })}
         {(a.granted.tasks || a.granted.calendar).then(|| view! { <div class="g-settings-line"><crate::google_tasks::SyncLine calendar=true/></div> })}
         {a.granted.tasks.then(|| view! { <crate::google_tasks::TasksSettings/> })}
-        {a.granted.calendar.then(|| view! { <crate::calendar::CalendarSettings/> })}
+        {a.granted.calendar.then(|| view! { <crate::calendar::CalendarSettings/> <crate::daily::MeetingSettings/> })}
         <div class="set-actions">
             {again.then(|| view! {
                 <button class="btn primary" id="google-reconnect" on:click=move |_| connect(wanted)>"Reconnect"</button>
