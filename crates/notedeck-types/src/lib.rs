@@ -83,6 +83,18 @@ pub struct Config {
     /// Version history: largest total size in MB (0: no size limit).
     #[serde(skip_serializing_if = "is_default_history_max_mb")]
     pub history_max_mb: u32,
+    /// Searches the user named, in the order they were saved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved_searches: Vec<SavedSearch>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+    pub match_case: bool,
+    pub whole_word: bool,
 }
 
 const HISTORY_DAYS: u32 = 30;
@@ -137,6 +149,7 @@ impl Default for Config {
             latex_mains: Vec::new(),
             history_days: HISTORY_DAYS,
             history_max_mb: HISTORY_MAX_MB,
+            saved_searches: Vec::new(),
         }
     }
 }

@@ -23,6 +23,7 @@ mod protocol;
 mod pyenv;
 mod query;
 mod remote;
+mod saved;
 mod sftp;
 mod collab;
 mod git;
@@ -156,6 +157,9 @@ fn main() {
         commands::latex_forward,
         commands::latex_inverse,
         commands::search,
+        saved::saved_searches,
+        saved::save_search,
+        saved::delete_search,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,
@@ -275,6 +279,9 @@ fn main() {
         commands::latex_forward,
         commands::latex_inverse,
         commands::search,
+        saved::saved_searches,
+        saved::save_search,
+        saved::delete_search,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,
