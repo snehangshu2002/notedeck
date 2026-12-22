@@ -173,6 +173,8 @@ pub struct EventList {
     pub loading: bool,
     /// Some of the asked time is not stored (yet).
     pub missing: bool,
+    /// There are more events than are sent to the screen.
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,6 +220,11 @@ pub struct EventDetail {
     pub repeats: bool,
     /// Why Google refused the waiting change, or "".
     pub problem: String,
+    /// What `google_event_delete` takes back for this occurrence: the event as these fields
+    /// show it. "" when it can't be changed.
+    pub seen: String,
+    /// Other people are invited: ask whether Google emails them.
+    pub ask_guests: bool,
 }
 
 /// Which part of a repeating event a change is about.

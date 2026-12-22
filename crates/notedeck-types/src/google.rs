@@ -49,6 +49,8 @@ pub struct GoogleStatus {
     pub error: Option<String>,
     /// Changes not sent to Google yet; a disconnect drops them (notes keep their text).
     pub waiting: u32,
+    /// Of those, changes of events that can't be sent because Calendar is not allowed now.
+    pub calendar_blocked: u32,
 }
 
 /// What `google_disconnect` returns. The local data is gone either way.
@@ -70,6 +72,8 @@ pub struct SyncStatus {
     pub running: bool,
     /// Changes made here that Google does not have yet.
     pub waiting: u32,
+    /// Of those, changes of events that can't be sent because Calendar is not allowed now.
+    pub calendar_blocked: u32,
     /// Questions without an answer (`google_questions`).
     pub questions: u32,
     pub error: Option<String>,
@@ -164,6 +168,9 @@ pub enum QuestionKind {
     EventDeleteChanged,
     /// Google (or NoteDeck) refused a change of an event. Answers: `Retry`, `LetGo`.
     EventFailed,
+    /// A single event repeats now, or a series does not repeat as it did. Answers: `LetGo`,
+    /// and `UseNote` where the change of the series can still be made.
+    EventRepeatChanged,
 }
 
 /// One field of an event that differs.

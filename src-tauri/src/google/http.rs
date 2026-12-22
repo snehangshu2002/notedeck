@@ -15,6 +15,20 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For each request as a whole (the blocking client has no separate read timeout).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
+/// How much of a list, over all its pages, is taken. A longer one is an error, so that what
+/// was not read is never taken for deleted.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub items: usize,
+    pub bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { items: 20_000, bytes: 64 * 1024 * 1024 }
+    }
+}
+
 pub const MAX_BACKOFF: Duration = Duration::from_secs(64);
 
 /// The TLS and random-number provider. rustls marks ring as deprecated for lacking

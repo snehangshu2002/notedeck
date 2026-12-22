@@ -44,6 +44,8 @@ mod calendar_tests;
 #[cfg(test)]
 mod calendar_write_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod tests;
@@ -257,6 +259,7 @@ impl Google {
         });
         GoogleStatus {
             waiting: 0,
+            calendar_blocked: 0,
             builtin_client: self.builtin.is_some(),
             own_secret_saved: !own_id.is_empty() && (secret_saved || self.secrets.in_session(&secret_key(&own_id))),
             own_secret_session_only: !own_id.is_empty() && self.secrets.in_session(&secret_key(&own_id)),
@@ -326,33 +329,26 @@ impl Google {
             self.drop_token(signed.refresh, Some(&signed.sub), cancel);
             return Err(Error::Cancelled);
         }
-        let previous = match self.keep(&signed, parts, client.id) {
-            Ok(previous) => previous,
-            Err(e) => {
-                self.drop_token(signed.refresh, Some(&signed.sub), cancel);
-                return Err(e);
-            }
-        };
-        *auth = Some(Access { sub: signed.sub.clone(), token: signed.access, expires: signed.expires });
-        // Another account was signed in before: its sign-in is withdrawn.
-        if let Some(old) = previous.filter(|p| p.sub != signed.sub) {
-            let key = token_key(&old.sub);
-            let token = self.secrets.get(&key).ok().flatten();
-            let _ = self.secrets.remove(&key);
-            if let Some(token) = token {
-                self.revoke_later(token);
-            }
+        if let Err(e) = self.keep(&signed, parts, client.id) {
+            self.drop_token(signed.refresh, Some(&signed.sub), cancel);
+            return Err(e);
         }
+        *auth = Some(Access { sub: signed.sub, token: signed.access, expires: signed.expires });
         Ok(())
     }
 
-    /// Store a finished sign-in; returns the account that was signed in before. When it can't
-    /// be stored, no keyring entry is left that no stored account would use.
-    fn keep(&self, signed: &oauth::SignedIn, wanted: GoogleParts, client_id: String) -> Result<Option<Account>, Error> {
+    /// Store a finished sign-in. Another account than the signed-in one is refused, and
+    /// nothing changes. When it can't be stored, no keyring entry is left that no stored
+    /// account would use.
+    fn keep(&self, signed: &oauth::SignedIn, wanted: GoogleParts, client_id: String) -> Result<(), Error> {
         let _data = lock(&self.data);
-        self.epoch.fetch_add(1, Ordering::SeqCst);
         let mut store = Store::create(&self.dir)?;
         let previous = store.account()?;
+        if let Some(kept) = previous.as_ref().filter(|p| p.sub != signed.sub) {
+            let name = |email: &str| if email.is_empty() { "another account".to_string() } else { email.to_string() };
+            return Err(Error::Other(format!("You signed in as {}. Disconnect {} first", name(&signed.email), name(&kept.email))));
+        }
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let key = token_key(&signed.sub);
         let persisted = self.secrets.put(&key, &signed.refresh);
         let account = Account {
@@ -375,7 +371,9 @@ impl Google {
             }
             return Err(e.into());
         }
-        Ok(previous)
+        // Nothing of an account that was signed in once stays behind.
+        store.purge_others(&signed.sub)?;
+        Ok(())
     }
 
     /// Withdraw a token that was issued and then not used, unless that would also end a
@@ -746,7 +744,8 @@ pub async fn google_status(app: AppHandle, google: State<'_, Managed>) -> Result
     blocking(&google, move |g| {
         let mut status = g.status();
         if status.account.is_some() {
-            status.waiting = app.state::<engine::Engine>().status(g, &app.state::<AppState>()).waiting;
+            let sync = app.state::<engine::Engine>().status(g, &app.state::<AppState>());
+            (status.waiting, status.calendar_blocked) = (sync.waiting, sync.calendar_blocked);
         }
         Ok(status)
     })

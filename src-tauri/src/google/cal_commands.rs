@@ -54,15 +54,17 @@ pub async fn google_calendars(app: AppHandle) -> R<CalendarInfoList> {
 }
 
 #[tauri::command]
-pub async fn google_set_calendars(app: AppHandle, shown: Vec<String>) -> R<()> {
-    with_calendar(app, move |app, gate, _| {
-        gate.local(|s| s.choose_calendars(&gate.sub, &shown)).map_err(|e| e.to_string())?;
-        app.state::<Engine>().request_calendar();
-        gate.google.notify();
-        Ok(())
+pub async fn google_set_calendars(app: AppHandle, shown: Vec<String>, waiting: Option<bool>) -> R<Vec<String>> {
+    let asked = with_calendar(app, move |app, gate, _| {
+        let asked = gate.choose_calendars(&shown, waiting)?;
+        if asked.is_empty() {
+            app.state::<Engine>().request_calendar();
+            gate.google.notify();
+        }
+        Ok(asked)
     })
     .await?;
-    Ok(())
+    Ok(asked.unwrap_or_default())
 }
 
 /// The events on the local days `from..=to`. `opened`: the user has just turned to these days,
@@ -70,7 +72,7 @@ pub async fn google_set_calendars(app: AppHandle, shown: Vec<String>) -> R<()> {
 #[tauri::command]
 pub async fn google_events(app: AppHandle, from: String, to: String, opened: bool) -> R<EventList> {
     let got = with_calendar(app, move |app, gate, store| {
-        let events = calendar_view::between(store, &gate.sub, &from, &to, &local_offset)?;
+        let list = calendar_view::list(store, &gate.sub, &from, &to, &local_offset)?;
         let listed = store.value(&gate.sub, "cal-list-at")?.is_some();
         let mut covered = listed;
         for c in store.calendars(&gate.sub)?.into_iter().filter(|c| c.shown && c.error.is_empty()) {
@@ -90,7 +92,7 @@ pub async fn google_events(app: AppHandle, from: String, to: String, opened: boo
             }
         }
         let loading = !covered && can_fetch(app, gate) && (opened || store.value(&gate.sub, "cal-error")?.is_none());
-        Ok(EventList { events, loading, missing: !covered })
+        Ok(EventList { loading, missing: !covered, ..list })
     })
     .await?;
     Ok(got.unwrap_or_default())

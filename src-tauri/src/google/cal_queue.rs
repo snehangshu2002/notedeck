@@ -206,6 +206,9 @@ pub struct Ask {
     pub theirs: Snapshot,
     /// The fields of a conflict.
     pub fields: Vec<String>,
+    /// A deleted occurrence whose series still runs, perhaps at other times: it is not
+    /// offered to be made again.
+    pub moved: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -323,21 +326,50 @@ impl Store {
         Ok(gone == 1)
     }
 
+    /// `work` in one transaction: all of it happens, or nothing.
+    pub fn atomically<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let done = work()?;
+        tx.commit().map_err(err)?;
+        Ok(done)
+    }
+
+    /// The last answer about emails counts for everything of the same event that still waits.
+    /// Between a series and its occurrences only a no is carried over: an earlier yes never
+    /// outlives a later no, and a yes for one never sends what was answered with no for the
+    /// other. A row that changes has a new revision, so what was asked about it is stale.
+    pub fn set_email_answer(&self, sub: &str, of: &Op, email: bool, asked: &[String]) -> Result<(), String> {
+        for mut o in self.ops(sub)? {
+            let of_series = of.data.all && o.series == of.event || o.data.all && !of.series.is_empty() && o.event == of.series;
+            let related = o.calendar == of.calendar && (o.event == of.event || !email && of_series);
+            if !related || o.n == of.n || o.data.notify.is_none_or(|was| was == email) {
+                continue;
+            }
+            o.data.notify = Some(email);
+            o.data.asked.extend(asked.iter().cloned());
+            o.data.asked.sort();
+            o.data.asked.dedup();
+            self.save_op(sub, &o, false)?;
+        }
+        Ok(())
+    }
+
     /// A change of an event (or of the series) made by the user.
     pub fn queue_edit(&self, sub: &str, new: Op) -> Result<(), String> {
-        let ops = self.ops(sub)?;
-        if ops.iter().any(|o| o.kind == DELETE && o.touches(&new.calendar, &new.event, &new.series)) {
-            return Err("That event is being deleted".into());
-        }
-        if new.data.fields.is_empty() {
-            return Ok(());
-        }
-        // Only into the latest change of its series, so that nothing changes places.
-        let last = ops.into_iter().rfind(|o| o.group() == new.group());
-        if let Some(mut old) = last.filter(|o| !o.tried && o.event == new.event) {
-            // Two different answers about the guests are two changes.
-            let agree = old.data.notify.is_none() || new.data.notify.is_none() || old.data.notify == new.data.notify;
-            if agree {
+        self.atomically(|| {
+            let deleted = |o: &Op| o.kind == DELETE && o.touches(&new.calendar, &new.event, &new.series);
+            if self.ops(sub)?.iter().any(deleted) {
+                return Err("That event is being deleted".into());
+            }
+            if new.data.fields.is_empty() {
+                return Ok(());
+            }
+            if let Some(email) = new.data.notify {
+                self.set_email_answer(sub, &new, email, &new.data.asked)?;
+            }
+            // Only into the latest change of its series, so that nothing changes places.
+            let last = self.ops(sub)?.into_iter().rfind(|o| o.group() == new.group());
+            if let Some(mut old) = last.filter(|o| !o.tried && o.event == new.event) {
                 if old.kind == CREATE {
                     new.data.fields.apply(&mut old.data.shown);
                 } else {
@@ -357,28 +389,48 @@ impl Store {
                     return Ok(());
                 }
             }
-        }
-        self.add_op(sub, &new)
+            self.add_op(sub, &new)
+        })
     }
 
-    /// A deletion replaces what waits for the event; an event that was never sent just goes.
+    /// A deletion replaces what waits for the event, an earlier deletion and what was asked
+    /// about it too; an event that was never sent just goes.
     pub fn queue_delete(&self, sub: &str, new: Op) -> Result<(), String> {
-        let mine = |o: &Op| o.calendar == new.calendar && (o.event == new.event || new.data.all && o.series == new.event);
-        let ops: Vec<Op> = self.ops(sub)?.into_iter().filter(mine).collect();
-        if ops.iter().any(|o| o.kind == DELETE && o.event == new.event) {
-            return Ok(());
-        }
-        let create = ops.iter().find(|o| o.kind == CREATE);
-        for o in &ops {
-            // A new event that may have arrived is still looked for, to delete it.
-            if o.kind != CREATE || !o.tried {
-                self.remove_op(sub, o.n)?;
+        self.atomically(|| {
+            if let Some(email) = new.data.notify {
+                self.set_email_answer(sub, &new, email, &new.data.asked)?;
             }
-        }
-        if create.is_some_and(|c| !c.tried) {
-            return Ok(());
-        }
-        self.add_op(sub, &new)
+            let ops = self.ops(sub)?;
+            let of_series = |o: &Op| o.calendar == new.calendar && o.kind == DELETE && o.data.all && o.event == new.series;
+            // The whole series is going already.
+            if !new.data.all && ops.iter().any(|o| of_series(o) && o.state == PENDING) {
+                return Ok(());
+            }
+            let mine = |o: &&Op| {
+                o.calendar == new.calendar && (o.event == new.event || new.data.all && o.series == new.event) || of_series(o)
+            };
+            let ops: Vec<&Op> = ops.iter().filter(mine).collect();
+            let create = ops.iter().find(|o| o.kind == CREATE);
+            for o in &ops {
+                // A new event that may have arrived is still looked for, to delete it.
+                if o.kind != CREATE || !o.tried {
+                    self.remove_op(sub, o.n)?;
+                }
+            }
+            if create.is_some_and(|c| !c.tried) {
+                return Ok(());
+            }
+            self.add_op(sub, &new)
+        })
+    }
+
+    /// Remove a row only as it was read: what changed meanwhile stays.
+    pub fn remove_op_if(&self, sub: &str, n: i64, rev: i64) -> Result<bool, String> {
+        let gone = self
+            .conn
+            .execute("DELETE FROM cal_queue WHERE sub = ?1 AND n = ?2 AND rev = ?3", params![sub, n, rev])
+            .map_err(err)?;
+        Ok(gone == 1)
     }
 }
 
@@ -397,7 +449,7 @@ fn new_row(o: &Op) -> EventRow {
     EventRow {
         calendar: o.calendar.clone(),
         id: o.event.clone(),
-        organizer_self: true,
+        unsent: true,
         attendees: "[]".into(),
         guests_see: true,
         event_type: "default".into(),
@@ -459,9 +511,16 @@ pub fn overlay(rows: Vec<EventRow>, ops: &[Op]) -> Vec<Shown> {
 impl Store {
     /// One event as it is shown, or `None` when there is none (any more).
     pub fn shown_event(&self, sub: &str, calendar: &str, id: &str) -> Result<Option<Shown>, String> {
+        self.event_with_changes(sub, calendar, id, true)
+    }
+
+    /// `deletions`: without them, an event whose deletion waits is still there, so that it
+    /// can be deleted again with another answer about emails.
+    pub fn event_with_changes(&self, sub: &str, calendar: &str, id: &str, deletions: bool) -> Result<Option<Shown>, String> {
         let rows: Vec<EventRow> = self.event(sub, calendar, id)?.into_iter().collect();
         let recurring = rows.first().map(|r| r.recurring_id.clone()).unwrap_or_default();
-        let ops: Vec<Op> = self.ops(sub)?.into_iter().filter(|o| o.touches(calendar, id, &recurring)).collect();
+        let wanted = |o: &Op| o.touches(calendar, id, &recurring) && (deletions || o.kind != DELETE);
+        let ops: Vec<Op> = self.ops(sub)?.into_iter().filter(wanted).collect();
         Ok(overlay(rows, &ops).pop())
     }
 }

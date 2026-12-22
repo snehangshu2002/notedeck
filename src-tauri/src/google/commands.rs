@@ -50,6 +50,15 @@ fn sync(app: &AppHandle, env: &Env) {
     }
 }
 
+/// One turn of the calendar's own thread.
+pub(super) fn calendar_step(engine: &Engine, google: &Google, holds: &dyn Fn() -> bool) {
+    if engine.wait_calendar(holds) {
+        if let Err(e) = engine.sync_calendar(google, false) {
+            eprintln!("google calendar: {e}");
+        }
+    }
+}
+
 /// Run the sync in the background. Called once from `setup`.
 ///
 /// What is asked of the calendar alone (a month that was opened, a change to send) has its own
@@ -60,11 +69,7 @@ pub fn start(app: AppHandle) {
     let (handle, calendar) = (app.clone(), google.clone());
     std::thread::spawn(move || loop {
         let engine = handle.state::<Engine>();
-        if engine.wait_calendar(|| desktop::holds_app_lock(&handle)) {
-            if let Err(e) = engine.sync_calendar(&calendar, false) {
-                eprintln!("google calendar: {e}");
-            }
-        }
+        calendar_step(&engine, &calendar, &|| desktop::holds_app_lock(&handle));
     });
     std::thread::spawn(move || loop {
         let engine = app.state::<Engine>();
@@ -245,7 +250,9 @@ pub async fn google_add_to_note(app: AppHandle, id: String, note: Option<(u32, S
 pub async fn google_questions(app: AppHandle) -> R<Vec<Question>> {
     blocking(app, |app, g| {
         let Some((store, sub)) = stored(g)? else { return Ok(Vec::new()) };
-        let mut all = tasks_ops::questions(&store, &sub, &app.state::<AppState>().roots())?;
+        // The same conditions as the count in the status.
+        let tasks = g.account().map_err(|e| e.to_string())?.is_some_and(|a| super::oauth::granted(&a.scope).tasks);
+        let mut all = if tasks { tasks_ops::questions(&store, &sub, &app.state::<AppState>().roots())? } else { Vec::new() };
         if let Some(gate) = Gate::new(g).map_err(|e| e.to_string())? {
             all.extend(gate.event_questions(&local_offset)?);
         }

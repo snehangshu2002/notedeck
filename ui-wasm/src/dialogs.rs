@@ -578,6 +578,15 @@ pub async fn confirm_box(title: &str, message: &str, ok_label: &str, danger: boo
     modal(spec).await.is_some()
 }
 
+/// `confirm_box` for what can't be taken back: no button is the main one, so Cancel has the
+/// focus and Enter does not confirm.
+pub async fn confirm_safe(title: &str, message: &str, ok_label: &str) -> bool {
+    let mut spec = ModalSpec::new(title);
+    spec.message = crate::util::esc(message);
+    spec.buttons = vec![Btn::cancel(), Btn { label: ok_label.into(), value: Some("ok".into()), danger: true, ..Default::default() }];
+    modal(spec).await.is_some()
+}
+
 // ------------------------------------------------------------------ context menu
 
 pub fn context_menu(x: f64, y: f64, items: Vec<CtxItem>) {

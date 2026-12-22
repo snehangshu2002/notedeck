@@ -468,7 +468,7 @@ impl<'a> Round<'a> {
 
     pub fn api_retrying<T>(&self, retries: u32, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
         let send = |r: Request| self.send(r);
-        call(&Api { base: self.env.google.endpoints().tasks.clone(), send: &send, retries })
+        call(&Api { base: self.env.google.endpoints().tasks.clone(), send: &send, retries, limits: super::tasks_api::LIMITS })
     }
 
     pub fn now(&self) -> u64 {

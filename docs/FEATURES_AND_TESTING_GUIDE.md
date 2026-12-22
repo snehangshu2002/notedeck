@@ -572,8 +572,12 @@ people.
   and repetition are changed in Google Calendar (**Open in Google Calendar**).
 - [ ] Guests: invite your second account in Google Calendar, then edit and delete here. Try **Yes**
   and **No** at *Email the guests about this change?* and check the second mailbox.
-- [ ] As the second account, the event is read-only. So are birthdays and focus time, and events of
-  calendars you can only view.
+- [ ] As the second account, the event is read-only. So are birthdays and focus time, events of
+  calendars you can only view, and events that another person or a shared calendar you don't own
+  organises. New events can only go into calendars you own.
+- [ ] Untick a calendar that has a waiting change: you are asked to send or drop it.
+- [ ] Turn a one-off event into a repeating one in Google while a change of it waits: nothing is
+  sent and you are told.
 - [ ] Give an event a formatted description: it shows as plain text, with a warning when editing.
 
 **Offline, restart, disconnect**
@@ -583,6 +587,7 @@ people.
 - [ ] Restart: still signed in, no duplicates.
 - [ ] Remove NoteDeck's access at <https://myaccount.google.com/permissions>: after a sync it says
   to sign in again; **Reconnect** carries on.
+- [ ] While signed in, reconnect with a different account: it is refused and nothing changes.
 - [ ] **Disconnect**: it names unsent changes, then forgets the account. Notes keep their text and
   IDs. Sign in again: tasks pair up again through their markers, without duplicates.
 - [ ] On Linux without a keyring service (or if you refuse to unlock it): Settings says the sign-in
@@ -636,6 +641,7 @@ Google account. Clicking a notification is not expected to do anything.
   notification.
 - [ ] Make an event a few minutes ahead with a popup reminder: one notification, not repeated after
   a restart.
+- [ ] An invitation you have not answered gives no reminder; accepted or "maybe" does.
 - [ ] Let the computer sleep past a reminder: it shows on waking only if the event has not ended.
 - [ ] Switch the summary on and set the time a minute ahead, with a task due today: one summary
   that day.

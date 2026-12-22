@@ -46,19 +46,30 @@ fn writable(c: &CalRow) -> bool {
     matches!(c.access.as_str(), "writer" | "owner")
 }
 
+/// The event is the user's to change: this is the organizer's own copy, on a calendar the
+/// user owns. The organizer is then the calendar (for the primary one, the signed-in account
+/// `me`). Google's `organizer.self` does not say this: it is true of everything a shared
+/// calendar's own person organised. And the user's own event as it shows on another calendar
+/// is a guest's copy: changing that would not change the event.
+pub fn organizes(organizer: &str, c: &CalRow, me: &str) -> bool {
+    let is = |who: &str| !who.is_empty() && organizer.eq_ignore_ascii_case(who);
+    c.access == "owner" && (is(&c.id) || c.primary && is(me))
+}
+
 fn default_type(kind: &str) -> bool {
     matches!(kind, "" | "default")
 }
 
+const RETIMED: &str = "Google no longer has this occurrence where it was; the series may have been changed. Look at the calendar";
 const OTHERS: &str = "Somebody else organises this event, so it is read-only here";
 const SPECIAL: &str = "This kind of event (birthday, focus time and the like) can only be changed in Google Calendar";
 const VIEW: &str = "NoteDeck changes events only in calendars you own or can edit, and this is not one";
 
 /// Why an event can't be changed, or `None` when it can.
-pub fn read_only(e: &EventRow, c: &CalRow) -> Option<&'static str> {
+pub fn read_only(e: &EventRow, c: &CalRow, me: &str) -> Option<&'static str> {
     if !writable(c) {
         Some(VIEW)
-    } else if !e.organizer_self {
+    } else if !e.unsent && !organizes(&e.organizer, c, me) {
         Some(OTHERS)
     } else if !default_type(&e.event_type) {
         Some(SPECIAL)
@@ -77,11 +88,10 @@ fn text(t: &str) -> String {
 
 /// The description as the form holds it: `(text, has formatting, too long to edit)`.
 fn plain(raw: &str) -> (String, bool, bool) {
-    let shown = html_text::to_text(raw);
+    let (shown, cut) = html_text::to_text_cut(raw);
     let kept = text(raw);
     let formatted = shown != kept.trim_end();
-    let cut = shown.chars().count() > MAX_DESCRIPTION;
-    (if formatted { shown } else { kept }, formatted, cut)
+    (if formatted || cut { shown } else { kept }, formatted, cut)
 }
 
 fn form_of(calendar: &str, s: &Snapshot, offset: Offsets) -> EventForm {
@@ -109,6 +119,15 @@ fn limits(title: Option<&str>, place: Option<&str>, description: Option<&str>) -
 fn zone_name(zone: &str) -> &str {
     let ok = zone.len() <= 64 && zone.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c));
     if ok { zone } else { "" }
+}
+
+/// What `google_event_delete` is handed for one occurrence that is on screen: `shown` as the
+/// screen has it, `stored` as Google had it.
+pub fn seen_of(calendar: &str, shown: &EventRow, stored: Option<&EventRow>, offset: Offsets) -> String {
+    let mine = Snapshot::stored(shown);
+    let google = stored.map_or_else(|| mine.clone(), Snapshot::stored);
+    let seen = Seen { form: form_of(calendar, &mine, offset), shown: mine, google, exact: true };
+    serde_json::to_string(&seen).unwrap_or_default()
 }
 
 /// What the form changes of what it first held. Fields the user left alone are not in it.
@@ -253,20 +272,25 @@ impl Gate<'_> {
     /// The event as shown, if it may be changed.
     fn editable(&self, calendar: &str, id: &str) -> Result<Shown, String> {
         let (c, shown) = self
-            .local(|s| Ok((s.calendars(&self.sub)?.into_iter().find(|c| c.id == calendar), s.shown_event(&self.sub, calendar, id)?)))
+            .local(|s| {
+                let row = s.calendars(&self.sub)?.into_iter().find(|c| c.id == calendar);
+                Ok((row, s.event_with_changes(&self.sub, calendar, id, false)?))
+            })
             .map_err(|e| e.to_string())?;
         let (Some(c), Some(shown)) = (c, shown) else { return Err("The event is not there any more".into()) };
-        match read_only(&shown.row, &c) {
+        match read_only(&shown.row, &c, &self.email) {
             Some(why) => Err(why.into()),
             None => Ok(shown),
         }
     }
 
+    /// Where a new event can go: only calendars the user owns, as an event made in another's
+    /// calendar is organised by that calendar and read-only afterwards.
     fn writable_calendars(&self) -> Result<Vec<CalendarInfo>, String> {
         let all = self.local(|s| s.calendars(&self.sub)).map_err(|e| e.to_string())?;
         Ok(all
             .into_iter()
-            .filter(|c| c.shown && writable(c))
+            .filter(|c| c.shown && c.access == "owner")
             .map(|c| CalendarInfo { id: c.id, name: c.name, color: c.color, primary: c.primary, shown: true, error: None })
             .collect())
     }
@@ -311,11 +335,14 @@ impl Gate<'_> {
         let mut seen = Seen { google: stored.as_ref().map_or_else(|| mine.clone(), Snapshot::stored), shown: mine, exact: true, ..Seen::default() };
         let series = shown.row.recurring_id.clone();
         if scope == EventScope::All && !series.is_empty() {
-            let guests = seen.shown.guests.clone();
+            let row = self.calendar_row(calendar).map_err(|e| e.to_string())?.ok_or("The event is not there any more")?;
+            // Whether to email is about the series' own guests. Out of reach they are not
+            // known, and are asked about when it is sent.
+            seen.shown.guests.clear();
             seen.exact = false;
             match self.api_once(|a| a.event(calendar, &series)) {
                 Ok(master) if master.status != "cancelled" => {
-                    if !master.organizer.is_self {
+                    if !organizes(&master.organizer.email, &row, &self.email) {
                         return Err(OTHERS.into());
                     }
                     if !default_type(&master.event_type) {
@@ -334,10 +361,6 @@ impl Gate<'_> {
                 Err(Error::Api(ApiError::Offline | ApiError::Server { .. } | ApiError::RateLimited { .. })) | Err(Error::NeedsReconnect) => {}
                 Err(e) => return Err(e.to_string()),
             }
-            // Those of the occurrence would be emailed too.
-            seen.shown.guests.extend(guests);
-            seen.shown.guests.sort();
-            seen.shown.guests.dedup();
         }
         seen.form = form_of(calendar, &seen.shown, offset);
         let (_, formatted, cut) = plain(&seen.shown.description);
@@ -451,6 +474,32 @@ impl Gate<'_> {
         self.local(|s| s.queue_delete(&self.sub, op)).map_err(|e| e.to_string())
     }
 
+    /// Show these calendars from now on. `waiting`: what to do with unsent changes of those
+    /// that are hidden. Without it, when there are any, nothing is done and they are named.
+    pub fn choose_calendars(&self, shown: &[String], waiting: Option<bool>) -> Result<Vec<String>, String> {
+        self.local(|s| {
+            let ops = s.ops(&self.sub)?;
+            let hidden: Vec<CalRow> = s
+                .calendars(&self.sub)?
+                .into_iter()
+                .filter(|c| c.shown && !shown.contains(&c.id) && ops.iter().any(|o| o.calendar == c.id))
+                .collect();
+            match waiting {
+                None if !hidden.is_empty() => return Ok(hidden.into_iter().map(|c| c.name).collect()),
+                Some(false) => s.atomically(|| {
+                    for o in ops.iter().filter(|o| hidden.iter().any(|c| c.id == o.calendar)) {
+                        s.remove_op(&self.sub, o.n)?;
+                    }
+                    Ok(())
+                })?,
+                _ => {}
+            }
+            s.choose_calendars(&self.sub, shown)?;
+            Ok(Vec::new())
+        })
+        .map_err(|e| e.to_string())
+    }
+
     // ------------------------------------------------------------ sending
 
     /// Send what waits. `again`: also look again at what waits for an answer. An error that
@@ -482,23 +531,27 @@ impl Gate<'_> {
                 }
                 Err(e) => {
                     blocked.insert(op.group());
-                    self.fail(op.n, &e.to_string())?;
+                    self.fail(op, &e.to_string())?;
                 }
             }
         }
         trouble.map_or(Ok(()), Err)
     }
 
-    fn fail(&self, n: i64, why: &str) -> Result<(), Error> {
+    /// Refused: unless it changed since it was read, then it is looked at again first.
+    fn fail(&self, op: &Op, why: &str) -> Result<(), Error> {
         self.local(|s| {
-            let Some(mut o) = s.op(&self.sub, n)? else { return Ok(()) };
+            let Some(mut o) = s.op(&self.sub, op.n)?.filter(|o| o.rev == op.rev) else { return Ok(()) };
             (o.state, o.problem) = (FAILED.into(), why.into());
             s.save_op(&self.sub, &o, false).map(drop)
         })
     }
 
     fn ask(&self, op: &Op, kind: &str, theirs: Snapshot, fields: Vec<String>) -> Result<Sent, Error> {
-        let ask = Ask { kind: kind.into(), theirs, fields };
+        self.put_ask(op, Ask { kind: kind.into(), theirs, fields, moved: false })
+    }
+
+    fn put_ask(&self, op: &Op, ask: Ask) -> Result<Sent, Error> {
         self.local(|s| {
             let Some(mut now) = s.op(&self.sub, op.n)?.filter(|now| now.rev == op.rev) else { return Ok(()) };
             // Unchanged: left alone, so that a dialog that is open stays good.
@@ -520,15 +573,16 @@ impl Gate<'_> {
         }
     }
 
-    fn drop_op(&self, n: i64) -> Result<Sent, Error> {
-        self.local(|s| s.remove_op(&self.sub, n))?;
+    fn drop_op(&self, op: &Op) -> Result<Sent, Error> {
+        self.local(|s| s.remove_op_if(&self.sub, op.n, op.rev).map(drop))?;
         Ok(Sent::Done)
     }
 
-    /// Keep what Google answered and let the change go, in one step.
+    /// Keep what Google answered and let the change go, in one step. A change that was folded
+    /// in meanwhile stays, now seen against what Google has.
     fn written(&self, op: &Op, event: &GEvent) -> Result<Sent, Error> {
         self.local(|s| {
-            if op.data.all {
+            if op.data.all && !event.recurrence.is_empty() {
                 let f = &op.data.fields;
                 for (column, change) in [("title", &f.title), ("place", &f.place), ("description", &f.description)] {
                     if let Some(c) = change {
@@ -540,7 +594,17 @@ impl Gate<'_> {
             } else {
                 s.put_written(&self.sub, &op.calendar, event)?;
             }
-            s.remove_op(&self.sub, op.n)
+            if !s.remove_op_if(&self.sub, op.n, op.rev)? {
+                if let Some(mut now) = s.op(&self.sub, op.n)?.filter(|now| now.kind == EDIT) {
+                    rebase(&mut now.data.fields, &op.data.fields);
+                    if now.data.fields.is_empty() {
+                        s.remove_op_if(&self.sub, now.n, now.rev)?;
+                    } else {
+                        s.save_op(&self.sub, &now, false)?;
+                    }
+                }
+            }
+            Ok(())
         })?;
         Ok(Sent::Done)
     }
@@ -548,35 +612,81 @@ impl Gate<'_> {
     fn deleted(&self, op: &Op) -> Result<Sent, Error> {
         self.local(|s| {
             s.drop_written(&self.sub, &op.calendar, &op.event, op.data.all)?;
-            s.remove_op(&self.sub, op.n)
+            s.remove_op_if(&self.sub, op.n, op.rev).map(drop)
         })?;
         Ok(Sent::Done)
     }
 
+    /// The series has an occurrence about where `seen` was: it was not deleted there but
+    /// given other times or another ID.
+    fn still_around(&self, calendar: &str, series: &str, seen: &Time) -> Result<bool, Error> {
+        const HALF: i64 = 12 * 3600;
+        let middle = if seen.all_day {
+            day_number(&seen.start_date).zip(day_number("1970-01-01")).map_or(0, |(d, e)| (d - e) * 86_400 + 12 * 3600)
+        } else {
+            seen.start_ts
+        };
+        let half = if seen.all_day { 3600 } else { HALF };
+        let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let events = self.api(|a| a.window(calendar, &at(middle - half), &at(middle + half)))?;
+        let prefix = format!("{series}_");
+        Ok(events.iter().any(|e| {
+            let of_series = e.recurring_event_id == series || e.recurring_event_id.starts_with(&prefix);
+            let original = &e.original_start_time;
+            let near = if seen.all_day {
+                original.date.is_empty() || original.date == seen.start_date
+            } else {
+                chrono::DateTime::parse_from_rfc3339(&original.date_time).map_or(true, |t| (t.timestamp() - middle).abs() < HALF)
+            };
+            of_series && near && e.status != "cancelled"
+        }))
+    }
+
+    /// An occurrence that Google does not show: it was cancelled, or the series is gone or
+    /// was changed. `None` when it is there.
+    fn occurrence_gone(&self, op: &Op) -> Result<Option<Sent>, Error> {
+        let cancelled = match self.api(|a| a.event(&op.calendar, &op.event)) {
+            Ok(e) if e.status != "cancelled" => return Ok(None),
+            Ok(_) | Err(Error::Api(ApiError::Gone)) => true,
+            Err(Error::Api(ApiError::NotFound)) => false,
+            Err(e) => return Err(e),
+        };
+        let series = self.read(&op.calendar, &op.series)?;
+        let moved = match &series {
+            None => false,
+            Some(_) => !cancelled || self.still_around(&op.calendar, &op.series, &op.data.google.time)?,
+        };
+        let sent = if op.kind != DELETE {
+            self.put_ask(op, Ask { kind: "deleted".into(), moved, ..Ask::default() })?
+        } else if moved {
+            self.fail(op, RETIMED)?;
+            Sent::Held
+        } else {
+            self.deleted(op)?
+        };
+        Ok(Some(sent))
+    }
+
     fn send(&self, op: &Op, then_deleted: bool) -> Result<Sent, Error> {
         // Rights are checked again: the calendar's may have changed since.
-        if !self.calendar_row(&op.calendar)?.is_some_and(|c| writable(&c)) {
-            self.fail(op.n, VIEW)?;
+        let Some(calendar) = self.calendar_row(&op.calendar)?.filter(writable) else {
+            self.fail(op, VIEW)?;
             return Ok(Sent::Held);
-        }
+        };
         if op.kind == CREATE {
             return self.send_create(op, then_deleted);
         }
         for _ in 0..ROUNDS {
-            // An occurrence that was cancelled is still answered for. One that Google does not
-            // know at all is likely of a series whose times changed: the deletion is not taken
-            // as done then.
-            if op.kind == DELETE && op.data.instance {
-                if let Err(Error::Api(ApiError::NotFound)) = self.api(|a| a.event(&op.calendar, &op.event)) {
-                    self.fail(op.n, "Google no longer has this occurrence; the series may have been changed. Look at the calendar")?;
-                    return Ok(Sent::Held);
+            if op.data.instance {
+                if let Some(sent) = self.occurrence_gone(op)? {
+                    return Ok(sent);
                 }
             }
             let Some(fresh) = self.read(&op.calendar, &op.event)? else {
                 // Deleted on both sides.
                 return if op.kind == DELETE { self.deleted(op) } else { self.ask(op, "deleted", Snapshot::default(), Vec::new()) };
             };
-            let why = if !fresh.organizer.is_self {
+            let why = if !organizes(&fresh.organizer.email, &calendar, &self.email) {
                 Some(OTHERS)
             } else if !default_type(&fresh.event_type) {
                 Some(SPECIAL)
@@ -584,14 +694,26 @@ impl Gate<'_> {
                 None
             };
             if let Some(why) = why {
-                self.fail(op.n, why)?;
+                self.fail(op, why)?;
                 return Ok(Sent::Held);
             }
             let theirs = Snapshot::of(&fresh);
+            // What was changed as one event must still be one, and a series the one that was
+            // seen: a rule that was never seen can't be compared.
+            let repeats = !theirs.recurrence.is_empty();
+            if !op.data.all && !op.data.instance && repeats {
+                return self.ask(op, "repeats", theirs, Vec::new());
+            }
+            let seen_rule = &op.data.google.recurrence;
+            let other_rule = if repeats { op.data.exact && theirs.recurrence != *seen_rule } else { !(op.data.exact && seen_rule.is_empty()) };
+            // A deletion that saw the series itself is held against it below, rule and all.
+            if op.data.all && other_rule && !(op.kind == DELETE && op.data.exact) {
+                return self.ask(op, "rule", theirs, Vec::new());
+            }
             let mut body = serde_json::Map::new();
             if op.kind == EDIT {
                 if op.data.all && op.data.fields.time.is_some() {
-                    self.fail(op.n, "The time of a whole series is changed in Google Calendar")?;
+                    self.fail(op, "The time of a whole series is changed in Google Calendar")?;
                     return Ok(Sent::Held);
                 }
                 let conflicts;
@@ -650,15 +772,15 @@ impl Gate<'_> {
         // be reached the event stays one that was never sent.
         match self.api(|a| a.event(&op.calendar, &op.event)) {
             // It arrived, and may have been deleted again since.
-            Ok(e) if e.status == "cancelled" => return self.drop_op(op.n),
+            Ok(e) if e.status == "cancelled" => return self.drop_op(op),
             Ok(e) => return self.written(op, &e),
             Err(Error::Api(ApiError::NotFound)) => {}
-            Err(Error::Api(ApiError::Gone)) => return self.drop_op(op.n),
+            Err(Error::Api(ApiError::Gone)) => return self.drop_op(op),
             Err(e) => return Err(e),
         }
         if then_deleted {
             // Never there, and not wanted: the deletion finds nothing either.
-            return self.drop_op(op.n);
+            return self.drop_op(op);
         }
         if !self.local(|s| s.set_tried(&self.sub, op.n, op.rev, true))? {
             return Ok(Sent::Held);
@@ -668,7 +790,7 @@ impl Gate<'_> {
             Ok(event) => self.written(op, &event),
             // The ID is ours, so it arrived.
             Err(Error::Api(ApiError::Conflict)) => match self.api(|a| a.event(&op.calendar, &op.event))? {
-                e if e.status == "cancelled" => self.drop_op(op.n),
+                e if e.status == "cancelled" => self.drop_op(op),
                 e => self.written(op, &e),
             },
             Err(e) => {
@@ -692,7 +814,7 @@ impl Gate<'_> {
     /// `n`: the question's number; `shown`: its revision as the user saw it.
     pub fn answer_event(&self, n: i64, shown: &str, answer: &Answer) -> Result<(), String> {
         const STALE: &str = "This changed since you looked at it. Look at the question again";
-        self.local(|s| {
+        self.local(|s| s.atomically(|| {
             let mut o = s.op(&self.sub, -n)?.filter(|o| o.state != PENDING).ok_or("That question is settled already")?;
             if revision(&o) != shown {
                 return Err(STALE.into());
@@ -701,7 +823,7 @@ impl Gate<'_> {
             // The change and the later ones of the same event.
             let and_later = |s: &super::store::Store| -> Result<(), String> {
                 for later in ops.iter().filter(|x| x.n >= o.n && x.calendar == o.calendar && x.event == o.event) {
-                    s.remove_op(&self.sub, later.n)?;
+                    s.remove_op_if(&self.sub, later.n, later.rev)?;
                 }
                 Ok(())
             };
@@ -728,6 +850,7 @@ impl Gate<'_> {
                 ("guests", Answer::Email(email)) => {
                     o.data.notify = Some(*email);
                     o.data.asked = o.ask.theirs.guests.clone();
+                    s.set_email_answer(&self.sub, &o, *email, &o.data.asked)?;
                 }
                 ("changed", Answer::DeleteInGoogle) => {
                     o.data.google = o.ask.theirs.clone();
@@ -737,7 +860,15 @@ impl Gate<'_> {
                     // asked about next.
                 }
                 ("changed", Answer::UseGoogle) => return s.remove_op(&self.sub, o.n),
-                ("deleted" | "guests" | "failed", Answer::LetGo) => return and_later(s),
+                ("deleted" | "guests" | "failed" | "repeats" | "rule", Answer::LetGo) => return and_later(s),
+                // The series as it is now is what is meant.
+                ("rule", Answer::UseNote) => {
+                    o.data.google = o.ask.theirs.clone();
+                    if o.kind == DELETE {
+                        o.data.shown = o.ask.theirs.clone();
+                    }
+                    o.data.exact = true;
+                }
                 ("deleted", Answer::CreateAgain) if can_create_again(&o) => {
                     let mut shown = o.data.shown.clone();
                     for later in ops.iter().filter(|x| x.n >= o.n && x.calendar == o.calendar && x.event == o.event) {
@@ -766,9 +897,25 @@ impl Gate<'_> {
                 return Err(STALE.into());
             }
             Ok(())
-        })
+        }))
         .map_err(|e| e.to_string())
     }
+}
+
+/// `now` holds newer wishes than `sent`, which Google has: they are seen against that.
+fn rebase(now: &mut Fields, sent: &Fields) {
+    fn one<T: Clone>(now: &mut Option<Change<T>>, sent: &Option<Change<T>>, same: impl Fn(&T, &T) -> bool) {
+        if let (Some(n), Some(s)) = (now.as_mut(), sent) {
+            n.base = s.to.clone();
+            if same(&n.base, &n.to) {
+                *now = None;
+            }
+        }
+    }
+    one(&mut now.title, &sent.title, String::eq);
+    one(&mut now.place, &sent.place, String::eq);
+    one(&mut now.description, &sent.description, String::eq);
+    one(&mut now.time, &sent.time, |a, b| a == b);
 }
 
 fn decide<T: Clone>(change: &mut Option<Change<T>>, theirs: &T, shown: &mut T, mine: bool) {
@@ -781,8 +928,8 @@ fn decide<T: Clone>(change: &mut Option<Change<T>>, theirs: &T, shown: &mut T, m
 }
 
 fn can_create_again(o: &Op) -> bool {
-    // A series would come back as one event.
-    o.kind == EDIT && !o.data.all
+    // A series would come back as one event, and an occurrence that moved is still there.
+    o.kind == EDIT && !o.data.all && !(o.state == ASK && o.ask.moved)
 }
 
 /// What was asked, as one value: an answer only counts for the question it was given to.
@@ -820,6 +967,7 @@ fn question(o: &Op, offset: Offsets) -> Question {
         (_, "conflict") => QuestionKind::EventConflict,
         (_, "deleted") => QuestionKind::EventDeleted,
         (_, "guests") => QuestionKind::EventGuests,
+        (_, "repeats" | "rule") => QuestionKind::EventRepeatChanged,
         _ => QuestionKind::EventDeleteChanged,
     };
     let mut mine = o.data.shown.clone();
@@ -849,7 +997,17 @@ fn question(o: &Op, offset: Offsets) -> Question {
         (_, true) => "Your change of the whole series",
         _ => "Your change",
     };
-    let detail = if failed { format!("{what} did not work. {}.", o.problem) } else { format!("{what} waits. When: {when}.") };
+    let mut detail = match o.ask.kind.as_str() {
+        _ if failed => format!("{what} did not work. {}.", o.problem),
+        "repeats" => "This event repeats now in Google Calendar. Your change was meant for one event, so nothing was sent.".to_string(),
+        "rule" => "The way this series repeats changed in Google Calendar after you made your change, so nothing was sent.".to_string(),
+        _ => format!("{what} waits. When: {when}."),
+    };
+    if kind == QuestionKind::EventDeleted && o.ask.moved {
+        detail.push_str(" The series is still there, or its times were changed, so this occurrence can't be made again. Look at the calendar.");
+    } else if kind == QuestionKind::EventDeleted && o.data.instance {
+        detail.push_str(" Creating it again makes a single event, outside the series.");
+    }
     Question {
         id: -o.n,
         revision: revision(o),
@@ -859,6 +1017,7 @@ fn question(o: &Op, offset: Offsets) -> Question {
         detail,
         fields,
         can_create_again: can_create_again(o),
+        can_use_note: o.state == ASK && o.ask.kind == "rule",
         ..Question::default()
     }
 }

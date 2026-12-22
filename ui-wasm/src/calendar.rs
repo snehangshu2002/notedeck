@@ -273,7 +273,7 @@ fn open_event(store: Store, calendar: String, id: String) {
                 }
             }
             Some("edit") => event_form::edit(calendar, id, d.repeats, d.can_open).await,
-            Some("delete") => event_form::delete(calendar, id, d.repeats, name_of(&d.event)).await,
+            Some("delete") => event_form::delete(calendar, id, d.repeats, name_of(&d.event), d.seen, d.ask_guests).await,
             Some("answer") => google::answer_questions().await,
             Some("note") => meeting_note(store, calendar, id, note).await,
             _ => {}
@@ -562,10 +562,11 @@ pub fn CalendarView() -> impl IntoView {
                     }>"New event"</button>
                 })}
                 <span class="cal-state muted" role="status">{move || {
-                    let (loading, missing) = events.with(|e| (e.loading, e.missing));
-                    match (loading, missing) {
-                        (true, _) => "Loading events\u{2026}",
-                        (false, true) => "Events for this time are not stored yet.",
+                    let (loading, missing, truncated) = events.with(|e| (e.loading, e.missing, e.truncated));
+                    match (loading, missing, truncated) {
+                        (_, _, true) => "Not everything is shown: there are too many events in this time.",
+                        (true, ..) => "Loading events\u{2026}",
+                        (false, true, _) => "Events for this time are not stored yet.",
                         _ => "",
                     }
                 }}</span>
@@ -834,6 +835,30 @@ fn week_grid(page: Page, days: Memo<Vec<String>>, today: RwSignal<String>) -> im
     }
 }
 
+/// Show these calendars. When one that goes has changes that are not sent, the user says what
+/// becomes of them.
+async fn choose_shown(shown: Vec<String>) -> Result<(), String> {
+    let names: Vec<String> = invoke("google_set_calendars", &json!({ "shown": shown, "waiting": null })).await?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut spec = ModalSpec::new("Changes not sent yet");
+    spec.message = format!(
+        "<span class=\"q-text\">Events in {} have changes that are not sent to Google yet.</span>\
+         <span class=\"q-text\"><b>Send them</b> hides the calendar and still sends the changes.</span>\
+         <span class=\"q-text\"><b>Drop them</b> hides the calendar and loses the changes.</span>",
+        esc(&names.join(", "))
+    );
+    spec.buttons = vec![
+        Btn::cancel(),
+        Btn { label: "Drop them".into(), value: Some("drop".into()), danger: true, ..Default::default() },
+        Btn::plain("Send them", "send"),
+    ];
+    let Some(choice) = modal(spec).await else { return Ok(()) };
+    let waiting = choice.button == "send";
+    invoke::<_, Vec<String>>("google_set_calendars", &json!({ "shown": shown, "waiting": waiting })).await.map(drop)
+}
+
 /// Settings > Google, once Calendar is allowed: which calendars are shown.
 #[component]
 pub fn CalendarSettings() -> impl IntoView {
@@ -855,7 +880,7 @@ pub fn CalendarSettings() -> impl IntoView {
         let shown: Vec<String> = now.calendars.iter().filter(|c| c.shown).map(|c| c.id.clone()).collect();
         list.set(Some(Ok(now)));
         spawn(async move {
-            if let Err(e) = invoke_unit("google_set_calendars", &json!({ "shown": shown })).await {
+            if let Err(e) = choose_shown(shown).await {
                 toast_err(e);
             }
             google::refresh().await;
@@ -876,7 +901,7 @@ pub fn CalendarSettings() -> impl IntoView {
                         let id = c.id.clone();
                         view! {
                             <label>
-                                <input type="checkbox" checked=c.shown on:change=move |ev| choose(id.clone(), event_target_checked(&ev))/>
+                                <input type="checkbox" prop:checked=c.shown on:change=move |ev| choose(id.clone(), event_target_checked(&ev))/>
                                 <i class="ev-swatch" style=format!("--ev:{}", c.color) aria-hidden="true"></i>
                                 <span>{c.name}</span>
                                 {c.error.map(|e| view! { <small class="g-error">{e}</small> })}

@@ -68,6 +68,8 @@ pub(super) fn stops(e: &Error) -> bool {
 pub struct Gate<'a> {
     pub google: &'a Google,
     pub sub: String,
+    /// The account's address.
+    pub email: String,
     epoch: u64,
     generation: String,
     /// The sign-in is usable.
@@ -83,7 +85,7 @@ impl<'a> Gate<'a> {
             return Ok(None);
         }
         let generation = google.generation(&account.sub)?;
-        Ok(Some(Gate { google, sub: account.sub, epoch, generation, online: !account.reconnect }))
+        Ok(Some(Gate { google, sub: account.sub, email: account.email, epoch, generation, online: !account.reconnect }))
     }
 
     pub fn local<T>(&self, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, Error> {
@@ -101,7 +103,7 @@ impl<'a> Gate<'a> {
 
     fn api_with<T>(&self, retries: u32, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
         let send = |r: Request| self.google.authorized_while(&self.sub, r, &|| self.local(|_| Ok(())).is_ok());
-        call(&Api { base: self.google.endpoints().calendar.clone(), send: &send, retries })
+        call(&Api { base: self.google.endpoints().calendar.clone(), send: &send, retries, limits: Default::default() })
     }
 
     fn read_list(&self) -> Result<(), Error> {
@@ -132,8 +134,9 @@ impl<'a> Gate<'a> {
         }
         // Changes go first, so that what is read afterwards has them. What Google's own trouble
         // or one event's left behind does not keep the calendars from being read.
+        // A write that Google refuses (a quota, a lost right) says nothing about reading.
         let unsent = match self.push(feeds) {
-            Err(e) if stops(&e) => return Err(e),
+            Err(e) if stops(&e) && !matches!(e, Error::Api(ApiError::Rejected { .. } | ApiError::RateLimited { .. })) => return Err(e),
             other => other,
         };
         let wanted = self.wanted(today)?;

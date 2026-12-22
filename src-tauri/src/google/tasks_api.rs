@@ -2,13 +2,15 @@
 
 use serde::Deserialize;
 
-use super::http::{ApiError, Body, Method, Request, Response};
+use super::http::{ApiError, Limits, Body, Method, Request, Response};
 use super::Error;
 
 /// Google's own limits.
 pub const MAX_TITLE: usize = 1024;
 pub const MAX_NOTES: usize = 8192;
 const PAGE: &str = "100";
+/// Google allows 100,000 tasks in all, and deleted ones are listed too.
+pub const LIMITS: Limits = Limits { items: 200_000, bytes: 128 * 1024 * 1024 };
 /// A list with more pages than this is not believed.
 const MAX_PAGES: usize = 1000;
 
@@ -54,6 +56,7 @@ pub struct Api<'a> {
     pub send: &'a dyn Fn(Request) -> Result<Response, Error>,
     /// How often a request is repeated when Google asks to slow down.
     pub retries: u32,
+    pub limits: Limits,
 }
 
 impl Api<'_> {
@@ -87,6 +90,7 @@ impl Api<'_> {
         let url = self.url(parts)?;
         let mut all = Vec::new();
         let mut token: Option<String> = None;
+        let mut bytes = 0usize;
         for _ in 0..MAX_PAGES {
             let mut request = Request::new(Method::GET, url.clone());
             request.query = query.clone();
@@ -94,8 +98,13 @@ impl Api<'_> {
                 request.query.push(("pageToken", token.clone()));
             }
             request.retries = self.retries;
-            let page: Page<T> = (self.send)(request)?.json()?;
+            let response = (self.send)(request)?;
+            bytes += response.body.len();
+            let page: Page<T> = response.json()?;
             all.extend(page.items);
+            if all.len() > self.limits.items || bytes > self.limits.bytes {
+                return Err(Error::Api(ApiError::BadReply("too much to take")));
+            }
             token = page.next_page_token.filter(|t| !t.is_empty());
             if token.is_none() {
                 return Ok(all);

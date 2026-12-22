@@ -233,7 +233,13 @@ impl Engine {
             // Changes of events that wait count whatever is allowed now: a disconnect drops them.
             let events = store.ops(sub)?;
             out.waiting = events.len() as u32;
-            out.questions = events.iter().filter(|o| o.state != super::cal_queue::PENDING).count() as u32;
+            // Only what the questions dialog can open is counted as a question; without the
+            // right to use Calendar the changes just wait, and that is said.
+            if granted.calendar {
+                out.questions = events.iter().filter(|o| o.state != super::cal_queue::PENDING).count() as u32;
+            } else {
+                out.calendar_blocked = events.len() as u32;
+            }
             if granted.calendar {
                 out.calendar_last_sync = store.value(sub, "cal-last-sync")?.and_then(|v| v.parse().ok());
                 out.calendar_error = store.value(sub, "cal-error")?.or(calendar_problem(&store, sub)?);

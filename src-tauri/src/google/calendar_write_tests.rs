@@ -11,15 +11,15 @@ use super::fake::{calendar_entry, Fault};
 
 /// A change at Google's API as it was asked for.
 #[derive(Debug)]
-struct Write {
-    method: String,
-    id: String,
-    send_updates: String,
-    if_match: Option<String>,
-    body: Value,
+pub(super) struct Write {
+    pub(super) method: String,
+    pub(super) id: String,
+    pub(super) send_updates: String,
+    pub(super) if_match: Option<String>,
+    pub(super) body: Value,
 }
 
-fn writes(rig: &Rig) -> Vec<Write> {
+pub(super) fn writes(rig: &Rig) -> Vec<Write> {
     rig.fake
         .all()
         .into_iter()
@@ -34,19 +34,19 @@ fn writes(rig: &Rig) -> Vec<Write> {
         .collect()
 }
 
-fn keys(v: &Value) -> Vec<&str> {
+pub(super) fn keys(v: &Value) -> Vec<&str> {
     v.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default()
 }
 
 /// An event the user organises.
-fn mine(rig: &Rig, id: &str, title: &str, n: i64) -> Value {
+pub(super) fn mine(rig: &Rig, id: &str, title: &str, n: i64) -> Value {
     let mut e = rig.timed(id, title, n);
-    e["organizer"] = json!({ "self": true });
+    e["organizer"] = json!({ "email": ME });
     e["eventType"] = "default".into();
     e
 }
 
-fn with_guests(mut e: Value, emails: &[&str]) -> Value {
+pub(super) fn with_guests(mut e: Value, emails: &[&str]) -> Value {
     let mut list = vec![json!({ "email": ME, "self": true, "organizer": true, "responseStatus": "accepted" })];
     list.extend(emails.iter().map(|g| json!({ "email": g, "responseStatus": "needsAction" })));
     e["attendees"] = list.into();
@@ -54,7 +54,7 @@ fn with_guests(mut e: Value, emails: &[&str]) -> Value {
 }
 
 /// A rig that has read `events` of the primary calendar.
-fn rig_with(events: impl FnOnce(&Rig) -> Vec<Value>) -> Rig {
+pub(super) fn rig_with(events: impl FnOnce(&Rig) -> Vec<Value>) -> Rig {
     let rig = Rig::new();
     for e in events(&rig) {
         rig.put(ME, e);
@@ -63,20 +63,20 @@ fn rig_with(events: impl FnOnce(&Rig) -> Vec<Value>) -> Rig {
     rig
 }
 
-fn new_form(rig: &Rig, n: i64, title: &str) -> EventSave {
+pub(super) fn new_form(rig: &Rig, n: i64, title: &str) -> EventSave {
     let draft = rig.gate().new_event(&rig.day(n), Some((600, 660)), &local_offset).unwrap();
     let mut form = draft.form;
     form.title = title.into();
     EventSave { form, zone: "Europe/Berlin".into(), ..EventSave::default() }
 }
 
-fn create(rig: &Rig, n: i64, title: &str) -> String {
+pub(super) fn create(rig: &Rig, n: i64, title: &str) -> String {
     rig.gate().save(&new_form(rig, n, title), &local_offset).unwrap();
     rig.store(|s, sub| s.ops(sub).unwrap().last().unwrap().event.clone())
 }
 
 /// Open the form of an event, and hand it back changed.
-fn opened(rig: &Rig, id: &str, scope: EventScope) -> EventSave {
+pub(super) fn opened(rig: &Rig, id: &str, scope: EventScope) -> EventSave {
     let draft = rig.gate().draft(ME, id, scope, &local_offset).unwrap();
     EventSave {
         id: Some(id.into()),
@@ -89,45 +89,45 @@ fn opened(rig: &Rig, id: &str, scope: EventScope) -> EventSave {
     }
 }
 
-fn edit(rig: &Rig, id: &str, change: impl FnOnce(&mut EventForm)) {
+pub(super) fn edit(rig: &Rig, id: &str, change: impl FnOnce(&mut EventForm)) {
     edit_as(rig, id, EventScope::This, None, change);
 }
 
-fn edit_as(rig: &Rig, id: &str, scope: EventScope, notify: Option<bool>, change: impl FnOnce(&mut EventForm)) {
+pub(super) fn edit_as(rig: &Rig, id: &str, scope: EventScope, notify: Option<bool>, change: impl FnOnce(&mut EventForm)) {
     let mut save = opened(rig, id, scope);
     change(&mut save.form);
     save.notify = notify.or(save.notify);
     rig.gate().save(&save, &local_offset).unwrap();
 }
 
-fn delete(rig: &Rig, id: &str, scope: EventScope) {
+pub(super) fn delete(rig: &Rig, id: &str, scope: EventScope) {
     let save = opened(rig, id, scope);
     rig.gate().delete_event(&save).unwrap();
 }
 
-fn push(rig: &Rig) {
+pub(super) fn push(rig: &Rig) {
     rig.fetch_missing().unwrap();
 }
 
-fn queued(rig: &Rig) -> usize {
+pub(super) fn queued(rig: &Rig) -> usize {
     rig.store(|s, sub| s.ops(sub).unwrap().len())
 }
 
-fn questions(rig: &Rig) -> Vec<Question> {
+pub(super) fn questions(rig: &Rig) -> Vec<Question> {
     rig.gate().event_questions(&local_offset).unwrap()
 }
 
-fn answer(rig: &Rig, answer: Answer) {
+pub(super) fn answer(rig: &Rig, answer: Answer) {
     let q = questions(rig).remove(0);
     rig.gate().answer_event(q.id, &q.revision, &answer).unwrap();
 }
 
-fn at_google(rig: &Rig, id: &str) -> Value {
+pub(super) fn at_google(rig: &Rig, id: &str) -> Value {
     rig.api().get(ME, id).unwrap()
 }
 
 /// Google can be reached again.
-fn back(rig: &Rig) {
+pub(super) fn back(rig: &Rig) {
     rig.fake.route(|_| None);
 }
 
@@ -178,7 +178,7 @@ fn a_lost_reply_to_an_insert_makes_one_event() {
     let id = twice.clone();
     let day = rig.timed("", "", 2);
     rig.api().before_write = Some(Box::new(move |c| {
-        c.put(ME, json!({ "id": id, "summary": "Twice", "start": day["start"], "end": day["end"], "organizer": { "self": true } }));
+        c.put(ME, json!({ "id": id, "summary": "Twice", "start": day["start"], "end": day["end"], "organizer": { "email": ME } }));
     }));
     push(&rig);
     assert_eq!((queued(&rig), rig.api().alive(ME).len()), (0, 2));
@@ -497,7 +497,7 @@ fn read_only_events_are_never_written_even_by_a_direct_command() {
     assert!(writes(&rig).is_empty());
     // Rights taken away after a change was queued: still nothing is written.
     edit(&rig, "ok", |f| f.title = "Too late".into());
-    rig.api().change(ME, "ok", json!({ "organizer": { "self": false } }));
+    rig.api().change(ME, "ok", json!({ "organizer": { "email": "boss@example.com" } }));
     push(&rig);
     assert!(writes(&rig).is_empty());
     assert_eq!(questions(&rig)[0].kind, QuestionKind::EventFailed);
@@ -576,7 +576,7 @@ fn the_queue_outlives_an_expired_token_and_a_restart_and_goes_with_a_disconnect(
     assert_eq!(rig.status().waiting, 0);
 }
 
-fn daily(rig: &Rig) -> Value {
+pub(super) fn daily(rig: &Rig) -> Value {
     let mut m = mine(rig, "r", "Standup", 1);
     m["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=4"]);
     m["start"]["timeZone"] = "Europe/Berlin".into();
@@ -735,7 +735,7 @@ fn changes_of_one_series_keep_their_order_and_fold_only_the_latest() {
 }
 
 #[test]
-fn a_change_of_the_calendar_does_not_wait_behind_tasks() {
+fn a_calendar_request_is_taken_only_by_the_process_that_syncs() {
     let engine = super::engine::Engine::default();
     assert!(!engine.wait_calendar(|| true));
     engine.request_calendar();

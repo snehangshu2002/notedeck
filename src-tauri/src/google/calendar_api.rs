@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::http::{ApiError, Body, Method, Request, Response};
+use super::http::{ApiError, Limits, Body, Method, Request, Response};
 use super::Error;
 
 /// A list with more pages than this is not believed.
@@ -16,6 +16,9 @@ const MAX_PAGES: usize = 1000;
 /// Events per page of a window. Full events can be large and a reply is limited to 8 MiB
 /// (`http::MAX_RESPONSE`), so a page that is still too large is asked for again in smaller ones.
 const WINDOW_PAGES: [&str; 3] = ["500", "100", "20"];
+/// The change feed only gives IDs and nothing of it is kept, and without a token it goes
+/// through every event of the calendar: it may be much longer than the other lists.
+const FEED_LIMITS: Limits = Limits { items: 1_000_000, bytes: 64 * 1024 * 1024 };
 /// Of an event with more guests, Google sends only the signed-in user.
 const MAX_ATTENDEES: &str = "100";
 /// The change feed is only asked whether something changed. A token belongs to its query, so
@@ -28,7 +31,7 @@ const FEED: [(&str, &str); 3] =
 macro_rules! event_fields {
     () => {
         "id,etag,status,summary,description,location,colorId,visibility,recurringEventId,originalStartTime,start,end,\
-         organizer(self),creator(self),attendees(email,displayName,self,responseStatus,organizer,resource),attendeesOmitted,\
+         organizer(self,email),creator(self),attendees(email,displayName,self,responseStatus,organizer,resource),attendeesOmitted,\
          eventType,htmlLink,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),reminders,\
          guestsCanModify,guestsCanInviteOthers,guestsCanSeeOtherGuests,updated,recurrence"
     };
@@ -80,6 +83,7 @@ pub struct GTime {
 pub struct GPerson {
     #[serde(rename = "self")]
     pub is_self: bool,
+    pub email: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -172,6 +176,7 @@ pub struct Api<'a> {
     pub send: &'a dyn Fn(Request) -> Result<Response, Error>,
     /// How often a request is repeated when Google asks to slow down.
     pub retries: u32,
+    pub limits: Limits,
 }
 
 impl Api<'_> {
@@ -199,9 +204,15 @@ impl Api<'_> {
     }
 
     /// Every page, or an error: never a part of a list. Returns the last page's sync token.
-    fn pages<T: serde::de::DeserializeOwned>(&self, parts: &[&str], query: &[(&'static str, String)]) -> Result<(Vec<T>, String), Error> {
+    fn pages<T: serde::de::DeserializeOwned>(
+        &self,
+        parts: &[&str],
+        query: &[(&'static str, String)],
+        limits: Limits,
+    ) -> Result<(Vec<T>, String), Error> {
         let url = self.url(parts)?;
         let mut all = Vec::new();
+        let mut bytes = 0usize;
         let mut token: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut query = query.to_vec();
@@ -209,8 +220,13 @@ impl Api<'_> {
                 query.push(("pageToken", token.clone()));
             }
             // A page can be short, or empty, and still have a next one.
-            let page: Page<T> = self.get_url(&url, query)?.json()?;
+            let response = self.get_url(&url, query)?;
+            bytes += response.body.len();
+            let page: Page<T> = response.json()?;
             all.extend(page.items);
+            if all.len() > limits.items || bytes > limits.bytes {
+                return Err(Error::Api(ApiError::BadReply("too much to take")));
+            }
             token = page.next_page_token.filter(|t| !t.is_empty());
             if token.is_none() {
                 return Ok((all, page.next_sync_token.unwrap_or_default()));
@@ -220,7 +236,7 @@ impl Api<'_> {
     }
 
     pub fn calendars(&self) -> Result<Vec<GCalendar>, Error> {
-        Ok(self.pages(&["users", "me", "calendarList"], &[("maxResults", "250".to_string())])?.0)
+        Ok(self.pages(&["users", "me", "calendarList"], &[("maxResults", "250".to_string())], self.limits)?.0)
     }
 
     /// The changes of a calendar since `token`; without one, only a token to start from.
@@ -230,7 +246,7 @@ impl Api<'_> {
         if let Some(token) = token {
             query.push(("syncToken", token.to_string()));
         }
-        let (items, next) = self.pages::<Id>(&["calendars", calendar, "events"], &query)?;
+        let (items, next) = self.pages::<Id>(&["calendars", calendar, "events"], &query, FEED_LIMITS)?;
         if next.is_empty() {
             return Err(Error::Api(ApiError::BadReply("no sync token")));
         }
@@ -251,7 +267,7 @@ impl Api<'_> {
                 ("maxAttendees", MAX_ATTENDEES.into()),
                 ("fields", WINDOW_FIELDS.into()),
             ];
-            match self.pages(&["calendars", calendar, "events"], &query) {
+            match self.pages(&["calendars", calendar, "events"], &query, self.limits) {
                 Err(Error::Api(ApiError::BadReply("too large"))) if sizes.peek().is_some() => {}
                 other => return Ok(other?.0),
             }

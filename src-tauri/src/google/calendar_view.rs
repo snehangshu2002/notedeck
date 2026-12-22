@@ -2,7 +2,7 @@
 //! than is shown.
 
 use chrono::{Offset, TimeZone};
-use notedeck_types::calendar::{CalEvent, CalendarInfo, EventDetail, Guest, GuestResponse};
+use notedeck_types::calendar::{CalEvent, CalendarInfo, EventDetail, EventList, Guest, GuestResponse};
 use notedeck_types::{add_days, day_number};
 
 use super::cal_queue::{Shown, EDIT};
@@ -15,6 +15,8 @@ use crate::reminders::{self, Upcoming};
 
 const FALLBACK_COLOR: &str = "#4f6bed";
 const MAX_GUESTS: usize = 100;
+/// Events sent to the screen at once.
+const MAX_EVENTS: usize = 2000;
 
 /// Seconds east of UTC at an instant: the zone of the computer, or a test's.
 pub type Offsets<'a> = &'a dyn Fn(i64) -> i64;
@@ -113,6 +115,19 @@ pub fn between(s: &Store, sub: &str, from: &str, to: &str, offset: Offsets) -> R
     Ok(out)
 }
 
+/// `between`, as much of it as goes to the screen.
+pub fn list(s: &Store, sub: &str, from: &str, to: &str, offset: Offsets) -> Result<EventList, String> {
+    let mut events = between(s, sub, from, to, offset)?;
+    let truncated = events.len() > MAX_EVENTS;
+    events.truncate(MAX_EVENTS);
+    Ok(EventList { events, truncated, ..EventList::default() })
+}
+
+/// The signed-in account's address.
+fn me(s: &Store) -> Result<String, String> {
+    Ok(s.account()?.map(|a| a.email).unwrap_or_default())
+}
+
 /// The popup reminders of an event: its own, or the calendar's.
 fn popups(e: &EventRow, c: &CalRow) -> Vec<i64> {
     // One made here and not sent yet gets the calendar's at Google.
@@ -134,12 +149,16 @@ pub fn upcoming(s: &Store, sub: &str, now: i64, offset: Offsets) -> Result<Vec<U
             rows.extend(s.event(sub, &o.calendar, &o.event)?);
         }
     }
+    let me = me(s)?;
     let mut out = Vec::new();
     for shown in super::cal_queue::overlay(rows, &ops) {
         let e = shown.row;
         let Some(c) = calendars.iter().find(|c| c.shown && c.id == e.calendar) else { continue };
-        let declined = attendees(&e).iter().any(|a| a.is_self && a.response_status == "declined");
-        if declined || busy(&e, c) || e.event_type == "workingLocation" {
+        let answer = attendees(&e).into_iter().find(|a| a.is_self).map(|a| a.response_status).unwrap_or_default();
+        // An invitation not answered yet does not remind, unless the user organises it.
+        let mine = e.unsent || e.organizer.eq_ignore_ascii_case(&me) || cal_write::organizes(&e.organizer, c, &me);
+        let open = answer == "needsAction" && !mine;
+        if answer == "declined" || open || busy(&e, c) || e.event_type == "workingLocation" {
             continue;
         }
         let (day, start, end) = if e.all_day {
@@ -170,7 +189,7 @@ pub fn detail(s: &Store, sub: &str, calendar: &str, id: &str, offset: Offsets) -
     let Some(shown) = s.shown_event(sub, calendar, id)? else { return Ok(None) };
     let event = marked(&shown, &c, offset);
     let e = shown.row;
-    let read_only = cal_write::read_only(&e, &c);
+    let read_only = cal_write::read_only(&e, &c, &me(s)?);
     let mut out = EventDetail {
         start_ts: e.start_ts,
         end_ts: e.end_ts,
@@ -186,6 +205,10 @@ pub fn detail(s: &Store, sub: &str, calendar: &str, id: &str, offset: Offsets) -
     };
     if out.event.busy {
         return Ok(Some(out));
+    }
+    if out.editable {
+        out.seen = cal_write::seen_of(calendar, &e, s.event(sub, calendar, id)?.as_ref(), offset);
+        out.ask_guests = !super::cal_queue::Snapshot::stored(&e).guests.is_empty();
     }
     let people: Vec<Guest> = attendees(&e)
         .into_iter()

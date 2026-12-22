@@ -584,7 +584,7 @@ fn one_event_can_be_asked_for_by_itself_also_a_deleted_one() {
     rig.put(TEAM, rig.timed("b", "Gone", 1));
     rig.api().delete(TEAM, "b");
     let send = |r| rig.google.authorized_while(&rig.gate().sub, r, &|| true);
-    let api = super::calendar_api::Api { base: rig.google.endpoints().calendar.clone(), send: &send, retries: 0 };
+    let api = super::calendar_api::Api { base: rig.google.endpoints().calendar.clone(), send: &send, retries: 0, limits: Default::default() };
     assert_eq!(api.event(TEAM, "a").unwrap().summary, "Mine");
     assert_eq!(api.event(TEAM, "b").unwrap().status, "cancelled");
     assert_eq!(api.event(TEAM, "c"), Err(Error::Api(super::http::ApiError::NotFound)));

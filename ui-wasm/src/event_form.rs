@@ -46,7 +46,7 @@ async fn guests_question(ask: bool) -> Option<Option<bool>> {
     }
     let mut spec = ModalSpec::new("Email the guests about this change?");
     spec.message = "Google Calendar can send the guests of this event an email.".into();
-    spec.buttons = vec![Btn { label: "Cancel".into(), start: true, ..Default::default() }, Btn::plain("No", "no"), Btn::primary("Yes", "yes")];
+    spec.buttons = vec![Btn { label: "Cancel".into(), start: true, ..Default::default() }, Btn::plain("No", "no"), Btn::plain("Yes", "yes")];
     Some(Some(modal(spec).await?.button == "yes"))
 }
 
@@ -149,11 +149,18 @@ async fn fill(heading: &str, draft: EventDraft, event: Option<(String, String)>,
     }
 }
 
-/// Ask, and delete.
-pub async fn delete(calendar: String, id: String, repeats: bool, name: String) {
+/// Ask, and delete. For one occurrence, `seen` and `ask_guests` are those of the event as the
+/// user saw it (`name`); for a series, the series is read and shown first.
+pub async fn delete(calendar: String, id: String, repeats: bool, name: String, seen: String, ask_guests: bool) {
     let Some(scope) = which(repeats, "Delete a repeating event").await else { return };
-    let Some(draft) = form_of(&calendar, Some(&id), scope, "", None).await else { return };
     let all = scope == EventScope::All;
+    let (name, seen, ask_guests) = if all {
+        let Some(draft) = form_of(&calendar, Some(&id), scope, "", None).await else { return };
+        let title = Some(draft.form.title.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "(No title)".into());
+        (title, draft.seen, draft.ask_guests)
+    } else {
+        (name, seen, ask_guests)
+    };
     let mut spec = ModalSpec::new(if all { "Delete all events?" } else { "Delete this event?" });
     let what = if all { "Every event of this series is removed" } else { "It is removed" };
     spec.message = format!(
@@ -164,8 +171,8 @@ pub async fn delete(calendar: String, id: String, repeats: bool, name: String) {
     if modal(spec).await.is_none() {
         return;
     }
-    let Some(notify) = guests_question(draft.ask_guests).await else { return };
-    let delete = EventSave { id: Some(id), calendar, scope, seen: draft.seen, form: draft.form, zone: zone(), notify };
+    let Some(notify) = guests_question(ask_guests).await else { return };
+    let delete = EventSave { id: Some(id), calendar, scope, seen, zone: zone(), notify, ..EventSave::default() };
     if let Err(e) = invoke_unit("google_event_delete", &json!({ "delete": delete })).await {
         toast_err(e);
     }

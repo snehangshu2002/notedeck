@@ -3,6 +3,8 @@
 
 /// Longer descriptions are cut.
 const MAX_CHARS: usize = 8000;
+/// No more of the HTML than this is looked at.
+const MAX_INPUT: usize = 256 * 1024;
 
 /// Tags that start a new line.
 const BLOCK: [&str; 16] =
@@ -23,8 +25,10 @@ struct Tag<'a> {
     len: usize,
 }
 
-/// The tag at the start of `s` (which begins with `<`).
-fn tag(s: &str) -> Option<Tag<'_>> {
+/// The tag at the start of `s` (which begins with `<`). `budget`: how many more bytes may be
+/// searched for the end of a tag, so that tags that never end cost no more than the input's
+/// length a few times over.
+fn tag<'a>(s: &'a str, budget: &mut usize) -> Option<Tag<'a>> {
     let mut rest = &s[1..];
     let closing = rest.starts_with('/');
     if closing {
@@ -39,6 +43,10 @@ fn tag(s: &str) -> Option<Tag<'_>> {
     // A `>` inside a quoted value does not end the tag.
     let mut quote = None;
     for (i, c) in after.char_indices() {
+        if *budget == 0 {
+            return None;
+        }
+        *budget = budget.saturating_sub(c.len_utf8());
         match (quote, c) {
             (None, '"' | '\'') => quote = Some(c),
             (Some(q), _) if c == q => quote = None,
@@ -113,6 +121,20 @@ fn decode(s: &str) -> String {
 }
 
 pub fn to_text(html: &str) -> String {
+    to_text_cut(html).0
+}
+
+/// The text, and whether something was left out of it.
+pub fn to_text_cut(html: &str) -> (String, bool) {
+    let mut end = html.len().min(MAX_INPUT);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cut = end < html.len();
+    let html = &html[..end];
+    // Once, not at every hidden tag; positions stay the same.
+    let lower = html.to_ascii_lowercase();
+    let mut budget = html.len() * 4 + 4096;
     let mut out = String::new();
     let mut rest = html;
     // The open link: its address and where its text began.
@@ -131,7 +153,7 @@ pub fn to_text(html: &str) -> String {
             continue;
         }
         let known = |t: &Tag| [&BLOCK[..], &INLINE[..], &HIDDEN[..]].iter().any(|set| set.contains(&t.name.as_str()));
-        let Some(found) = tag(rest).filter(known) else {
+        let Some(found) = tag(rest, &mut budget).filter(known) else {
             out.push('<');
             rest = &rest[1..];
             continue;
@@ -139,7 +161,8 @@ pub fn to_text(html: &str) -> String {
         rest = &rest[found.len..];
         let name = found.name.as_str();
         if HIDDEN.contains(&name) && !found.closing {
-            let end = rest.to_ascii_lowercase().find(&format!("</{name}"));
+            let at = html.len() - rest.len();
+            let end = lower[at..].find(&format!("</{name}"));
             rest = end.map_or("", |end| &rest[end..]);
         } else if name == "a" && !found.closing {
             link = attribute(found.attributes, "href").map(|href| (href, out.len()));
@@ -174,9 +197,12 @@ pub fn to_text(html: &str) -> String {
         lines.push(line);
     }
     let text = lines.join("\n").trim_end().to_string();
+    // Tags that never ended used up the search: what followed was not read as HTML.
+    cut |= budget == 0;
     match text.char_indices().nth(MAX_CHARS) {
-        Some((i, _)) => format!("{}\u{2026}", &text[..i]),
-        None => text,
+        Some((i, _)) => (format!("{}\u{2026}", &text[..i]), true),
+        None if cut => (format!("{text}\u{2026}"), true),
+        None => (text, false),
     }
 }
 
@@ -196,6 +222,28 @@ mod tests {
         // Plain text is left as it is.
         let plain = "Ask <john@example.com> if a < b\nand <Bob> too";
         assert_eq!(to_text(plain), plain);
+    }
+
+    // 16
+    #[test]
+    fn hostile_html_takes_time_in_proportion_to_its_size() {
+        const MB: usize = 1 << 20;
+        let many = |part: &str| part.repeat(MB / part.len());
+        let began = std::time::Instant::now();
+        for input in [many("<a x=\""), many("<b '"), many("<script>"), many("<style>x"), many("<a x=\"<a x=\"'"), many("<!--"), many("&#"), many("<a href=x>y")] {
+            assert!(to_text(&input).chars().count() <= 8001);
+        }
+        // Linear work takes well under a second even in a debug build; quadratic takes hours.
+        assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:?}", began.elapsed());
+    }
+
+    // 16: what was not all looked at must not pass for the whole.
+    #[test]
+    fn a_cut_input_is_said_to_be_cut() {
+        let hidden = format!("seen<script>{}</script>unseen", "x".repeat(1 << 20));
+        let (text, cut) = super::to_text_cut(&hidden);
+        assert!(cut && text.starts_with("seen") && !text.contains("unseen"), "{cut} {}", text.len());
+        assert!(!super::to_text_cut("<p>short</p>").1);
     }
 
     #[test]

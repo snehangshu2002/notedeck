@@ -109,7 +109,11 @@ impl KeyringStore {
                 None => slot.insert((self.connect)().map_err(|_| Unavailable)?).clone(),
             }
         };
-        Entry::new_in_store(&store, SERVICE, key).map_err(|_| Unavailable)
+        #[cfg(windows)]
+        let entry = Entry::new_in_store_with_modifiers(&store, SERVICE, key, &modifiers());
+        #[cfg(not(windows))]
+        let entry = Entry::new_in_store(&store, SERVICE, key);
+        entry.map_err(|_| Unavailable)
     }
 }
 
@@ -136,6 +140,13 @@ impl TokenStore for KeyringStore {
 }
 
 /// How long a keyring call may take, unlock prompt included.
+/// What an entry is made with on Windows: kept on this computer. The crate's default,
+/// Enterprise, lets the sign-in roam to the other computers of a domain account.
+#[cfg(any(windows, test))]
+fn modifiers() -> std::collections::HashMap<&'static str, &'static str> {
+    std::collections::HashMap::from([("persistence", "Local")])
+}
+
 pub const KEYRING_LIMIT: Duration = Duration::from_secs(60);
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -270,6 +281,12 @@ impl Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 19
+    #[test]
+    fn windows_entries_stay_on_this_computer() {
+        assert_eq!(modifiers().get("persistence"), Some(&"Local"));
+    }
 
     #[test]
     fn keyring_store_keeps_reads_and_forgets() {

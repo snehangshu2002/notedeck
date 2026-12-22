@@ -325,7 +325,7 @@ fn invalid_grant_asks_to_reconnect_and_keeps_the_data() {
 }
 
 #[test]
-fn another_account_never_gets_the_old_ones_rows() {
+fn another_account_is_refused_while_one_is_connected() {
     let rig = Rig::new();
     let google = rig.google();
     google.connect(BOTH, &browser).unwrap();
@@ -334,13 +334,20 @@ fn another_account_never_gets_the_old_ones_rows() {
         s.sub = "200".into();
         s.email = "bob@example.com".into();
     });
+    let error = google.connect(BOTH, &browser).unwrap_err();
+    assert_eq!(error.to_string(), "You signed in as bob@example.com. Disconnect ada@example.com first");
+    assert_eq!(google.status().error.as_deref(), Some("You signed in as bob@example.com. Disconnect ada@example.com first"));
+    let store = Store::existing(&rig.dir.join("google")).unwrap().unwrap();
+    assert_eq!(store.account().unwrap().unwrap().sub, "100");
+    assert_eq!(store.value("100", "cursor").unwrap().as_deref(), Some("7"));
+    assert!(rig.keyring.get(&token_key("100")).unwrap().is_some());
+    assert_eq!(rig.keyring.get(&token_key("200")), Ok(None));
+    // After a disconnect the other account can sign in, and finds nothing of the first.
+    google.disconnect().unwrap();
     google.connect(BOTH, &browser).unwrap();
     let store = Store::existing(&rig.dir.join("google")).unwrap().unwrap();
-    let account = store.account().unwrap().unwrap();
-    assert_eq!((account.sub.as_str(), account.email.as_str()), ("200", "bob@example.com"));
-    assert_eq!(store.value(&account.sub, "cursor").unwrap(), None);
-    assert_eq!(rig.keyring.get(&token_key("100")), Ok(None));
-    assert!(rig.keyring.get(&token_key("200")).unwrap().is_some());
+    assert_eq!(store.account().unwrap().unwrap().sub, "200");
+    assert_eq!(store.value("100", "cursor").unwrap(), None);
 }
 
 #[test]
@@ -744,7 +751,7 @@ fn a_sign_in_that_cannot_be_stored_leaves_nothing() {
 }
 
 #[test]
-fn switching_account_withdraws_the_old_one_only() {
+fn a_refused_account_has_only_its_own_new_token_withdrawn() {
     let rig = Rig::new();
     let google = rig.google();
     google.connect(BOTH, &browser).unwrap();
@@ -752,9 +759,9 @@ fn switching_account_withdraws_the_old_one_only() {
     settle();
     assert!(revoked(&rig).is_empty(), "the same account keeps its grant");
     rig.fake.set(|s| s.sub = "200".into());
-    google.connect(BOTH, &browser).unwrap();
-    eventually("the revoke", || revoked(&rig) == ["refresh-token-2"]);
-    assert_eq!(rig.keyring.get(&token_key("100")), Ok(None));
+    assert!(google.connect(BOTH, &browser).is_err());
+    eventually("the revoke", || revoked(&rig) == ["refresh-token-3"]);
+    assert!(rig.keyring.get(&token_key("100")).unwrap().is_some());
 }
 
 #[test]

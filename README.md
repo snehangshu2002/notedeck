@@ -241,8 +241,10 @@ both. A build without its own Google client needs yours: see
   changed the same thing, you are asked. Deleting a task in Google never deletes note text. Tasks
   made in Google are listed too, and can be ticked, re-dated, deleted or added to a note.
 * **Calendar:** events of the calendars you tick show in the month and week views. You can change
-  events you organise in calendars you can edit; others are read-only. For events with guests you
+  events that your account organises (in a calendar you can edit), and those a calendar you own
+  organises; others are read-only. New events go into calendars you own. For events with guests you
   choose whether Google emails them. Changes made offline wait and are sent later.
+* One Google account at a time: to use another, disconnect the first.
 * Tasks in SSH libraries can't be sent.
 
 **What goes over the network.** Google is not contacted until you sign in. After that NoteDeck

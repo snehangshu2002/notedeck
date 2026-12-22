@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::history::{private_dir, restrict};
 
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 const FILE: &str = "sync.db";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +109,15 @@ impl Store {
         if found < 4 {
             tx.execute_batch(super::cal_queue::SCHEMA).map_err(err)?;
         }
+        if found < 5 {
+            // Who organises an event. Until it is read again it is not known, and the event
+            // is read-only.
+            tx.execute_batch(
+                "ALTER TABLE cal_events ADD COLUMN organizer_email TEXT NOT NULL DEFAULT '';
+                 UPDATE cal_windows SET stale = 1;",
+            )
+            .map_err(err)?;
+        }
         tx.pragma_update(None, "user_version", VERSION).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -161,6 +170,22 @@ impl Store {
         }
         .map(|_| ())
         .map_err(err)
+    }
+
+    /// No rows of another account than `sub` stay: every table that has accounts.
+    pub fn purge_others(&mut self, sub: &str) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(err)?;
+        let tables: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c ON c.name = 'sub' WHERE m.type = 'table'")
+                .map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(err)?
+        };
+        for table in tables {
+            tx.execute(&format!("DELETE FROM {table} WHERE sub <> ?1"), [sub]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
     }
 
     /// Remove everything. Open `Store`s must be dropped first.
@@ -295,12 +320,31 @@ mod tests {
         let dir = tempdir("v3");
         drop(Store::create(&dir).unwrap());
         let conn = Connection::open(file(&dir)).unwrap();
-        conn.execute_batch("DROP TABLE cal_queue; INSERT INTO cal_extra VALUES ('a', 'x', 'y', 1); PRAGMA user_version = 3;").unwrap();
+        conn.execute_batch("DROP TABLE cal_queue; ALTER TABLE cal_events DROP COLUMN organizer_email; INSERT INTO cal_extra VALUES ('a', 'x', 'y', 1); PRAGMA user_version = 3;").unwrap();
         drop(conn);
         let store = Store::existing(&dir).unwrap().unwrap();
         assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
         assert!(store.ops("a").unwrap().is_empty());
         assert_eq!(store.extra_windows("a").unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_4_database_gets_the_organizer_and_reads_its_events_again() {
+        let dir = tempdir("v4");
+        drop(Store::create(&dir).unwrap());
+        let conn = Connection::open(file(&dir)).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE cal_events DROP COLUMN organizer_email;
+             INSERT INTO cal_windows VALUES ('a', 'c', 'x', 'y', 1, 0);
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::existing(&dir).unwrap().unwrap();
+        assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
+        assert!(store.windows("a", "c").unwrap()[0].stale);
+        assert!(store.events_around("a", (0, 1), ("x", "y")).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

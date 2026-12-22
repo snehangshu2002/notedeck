@@ -41,6 +41,15 @@ fn minutes(text: &str) -> Result<u32, String> {
 pub fn from_form(form: &EventForm, seen: Option<(&EventForm, &Time)>, zone: &str, offset: Offsets) -> Result<Time, String> {
     let (first, last) = (date(&form.start_date)?, date(&form.end_date)?);
     if form.all_day {
+        // An end at midnight does not reach into that day: made all-day, the event stays on
+        // the days it was on.
+        let midnight = |f: &EventForm| f.end_time == "00:00" && f.end_date == form.end_date;
+        let ends_at_midnight = match seen {
+            Some((was, t)) => !t.all_day && midnight(was),
+            None => midnight(form) && form.end_date == add_days(first, 1),
+        };
+        let last = if ends_at_midnight && last > first { add_days(last, -1) } else { last.to_string() };
+        let last = last.as_str();
         if last < first {
             return Err("The event ends before it starts".into());
         }
@@ -129,6 +138,23 @@ mod tests {
         assert_eq!((time.start_ts, time.end_ts), (old.start_ts, at("2027-11-07T08:00:00Z")));
         // Its own zone is kept.
         assert_eq!((time.start_zone.as_str(), time.end_zone.as_str()), ("Asia/Tokyo", "Asia/Tokyo"));
+    }
+
+    // 12
+    #[test]
+    fn an_event_that_ends_at_midnight_is_one_day_when_made_all_day() {
+        let old = Time { start_ts: at("2027-05-05T22:00:00-04:00"), end_ts: at("2027-05-06T00:00:00-04:00"), ..Time::default() };
+        let mut shown = EventForm::default();
+        to_form(&old, &mut shown, &eastern);
+        assert_eq!((shown.end_date.as_str(), shown.end_time.as_str()), ("2027-05-06", "00:00"));
+        let mut new = shown.clone();
+        new.all_day = true;
+        let time = from_form(&new, Some((&shown, &old)), "", &eastern).unwrap();
+        assert_eq!((time.start_date.as_str(), time.end_date.as_str()), ("2027-05-05", "2027-05-06"));
+        // A new one, dragged to the end of the day.
+        let mut drawn = form(("2027-05-05", "22:00"), ("2027-05-06", "00:00"));
+        drawn.all_day = true;
+        assert_eq!(from_form(&drawn, None, "", &eastern).unwrap().end_date, "2027-05-06");
     }
 
     #[test]

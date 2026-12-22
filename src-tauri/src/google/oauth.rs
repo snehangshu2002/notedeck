@@ -3,8 +3,9 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -28,6 +29,8 @@ pub const SIGN_IN_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MAX_REQUEST: usize = 64 * 1024;
 const CONNECTION_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 16;
+/// The request line is to arrive within this: a browser sends it at once.
+const LINE_LIMIT: Duration = Duration::from_secs(2);
 
 /// An OAuth client. A desktop client's secret is not truly secret, but it is treated as one.
 #[derive(Clone, Debug)]
@@ -226,7 +229,9 @@ fn wait_for_code(listener: TcpListener, state: &str, cancel: &AtomicBool, limit:
     let listen_error = |e: std::io::Error| Error::Other(format!("Can't listen for the browser: {e}"));
     listener.set_nonblocking(true).map_err(listen_error)?;
     let (tx, rx) = mpsc::channel();
-    let open = Arc::new(AtomicUsize::new(0));
+    // The connections being served, the oldest first.
+    let open: Arc<Mutex<VecDeque<(u64, TcpStream)>>> = Arc::default();
+    let mut number = 0u64;
     let end = Instant::now() + limit;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -243,16 +248,26 @@ fn wait_for_code(listener: TcpListener, state: &str, cancel: &AtomicBool, limit:
         match listener.accept() {
             Ok((stream, _)) => {
                 // Each on its own thread, so a connection that says nothing holds nobody up.
-                if open.load(Ordering::SeqCst) < MAX_CONNECTIONS {
-                    open.fetch_add(1, Ordering::SeqCst);
-                    let (tx, open, state) = (tx.clone(), open.clone(), state.to_string());
-                    std::thread::spawn(move || {
-                        if let Some(answer) = serve(stream, &state) {
-                            let _ = tx.send(answer);
+                // When there are too many, the oldest goes, never the newest: connections
+                // that sit idle can't keep the browser out.
+                let Ok(handle) = stream.try_clone() else { continue };
+                number += 1;
+                {
+                    let mut all = open.lock().unwrap_or_else(|e| e.into_inner());
+                    all.push_back((number, handle));
+                    if all.len() > MAX_CONNECTIONS {
+                        if let Some((_, oldest)) = all.pop_front() {
+                            let _ = oldest.shutdown(Shutdown::Both);
                         }
-                        open.fetch_sub(1, Ordering::SeqCst);
-                    });
+                    }
                 }
+                let (tx, open, state, mine) = (tx.clone(), open.clone(), state.to_string(), number);
+                std::thread::spawn(move || {
+                    if let Some(answer) = serve(stream, &state) {
+                        let _ = tx.send(answer);
+                    }
+                    open.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _)| *n != mine);
+                });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(30)),
             // A connection that was dropped before it was accepted is no reason to give up.
@@ -265,11 +280,12 @@ fn wait_for_code(listener: TcpListener, state: &str, cancel: &AtomicBool, limit:
 /// The request head, or `None` if it is too long, too slow or cut off.
 fn read_head(stream: &mut TcpStream) -> Option<Vec<u8>> {
     stream.set_nonblocking(false).ok()?;
-    let end = Instant::now() + CONNECTION_LIMIT;
+    let began = Instant::now();
     let mut head = Vec::new();
     let mut chunk = [0u8; 4096];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        let left = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        let limit = if head.windows(2).any(|w| w == b"\r\n") { CONNECTION_LIMIT } else { LINE_LIMIT };
+        let left = (began + limit).checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
         stream.set_read_timeout(Some(left)).ok()?;
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => return None,

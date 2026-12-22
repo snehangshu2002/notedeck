@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use notedeck_types::google::{GoogleAccount, GoogleDisconnected, GoogleParts, GoogleStatus};
 use serde_json::json;
 
-use crate::dialogs::confirm_box;
+use crate::dialogs::confirm_safe;
 use crate::settings::SetRow;
 use crate::tauri::{invoke, invoke_unit, listen, NoArgs};
 use crate::util::{spawn, toast_err};
@@ -91,7 +91,7 @@ fn disconnect() {
 /// Delete the Google data after asking.
 fn remove(title: &'static str, ask: String, ok: &'static str) {
     spawn(async move {
-        if !confirm_box(title, &ask, ok, true).await {
+        if !confirm_safe(title, &ask, ok).await {
             return;
         }
         match invoke::<_, GoogleDisconnected>("google_disconnect", &NoArgs {}).await {
@@ -119,6 +119,10 @@ pub fn GooglePage() -> impl IntoView {
     let unreadable = Memo::new(move |_| status().with(|s| s.as_ref().is_some_and(|s| s.unreadable)));
     view! {
         <p class="set-intro">"Google Tasks and Calendar are optional. Nothing is sent to Google until you choose to."</p>
+        {move || Some(error()).filter(|e| !e.is_empty()).map(|e| view! { <p class="google-notice error" id="google-error" role="alert">{e}</p> })}
+        {move || status().with(|s| s.as_ref().map(|s| s.calendar_blocked)).filter(|n| *n > 0).map(|n| view! {
+            <p class="google-notice error" id="google-blocked" role="alert">{crate::google_tasks::blocked_notice(n)}</p>
+        })}
         {move || {
             if !loaded.get() {
                 return ().into_any();
@@ -173,7 +177,6 @@ pub fn GooglePage() -> impl IntoView {
         {move || need_client.get().then(|| view! {
             <p class="google-notice" id="google-need-client" role="alert">"This build of NoteDeck has no Google client of its own. Add your own client ID below, then sign in."</p>
         })}
-        {move || Some(error()).filter(|e| !e.is_empty()).map(|e| view! { <p class="google-notice error" id="google-error" role="alert">{e}</p> })}
         {move || warning().get().map(|w| view! { <p class="google-notice" id="google-warning" role="alert">{w}</p> })}
         <button class="btn small google-advanced" id="google-advanced" aria-expanded=move || advanced.get().to_string()
             on:click=move |_| advanced.update(|a| *a = !*a)>"Advanced: use my own client ID"</button>

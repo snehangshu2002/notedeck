@@ -90,14 +90,17 @@ pub struct EventRow {
     pub end_zone: String,
     /// The series of an occurrence of a repeating event, or "".
     pub recurring_id: String,
-    pub organizer_self: bool,
+    /// The organizer's address (of a calendar, its ID).
+    pub organizer: String,
+    /// Made here and not at Google yet.
+    pub unsent: bool,
     pub event_type: String,
     /// JSON of `GReminders`; "" for one that is not at Google yet.
     pub reminders: String,
 }
 
 const EVENT: &str = "SELECT calendar, id, title, place, description, all_day, start_ts, end_ts, start_date, end_date, start_zone, \
-                     attendees, attendees_omitted, guests_see, visibility, html_link, end_zone, recurring_id, organizer_self, \
+                     attendees, attendees_omitted, guests_see, visibility, html_link, end_zone, recurring_id, organizer_email, \
                      event_type, reminders FROM cal_events";
 
 fn event(r: &Row) -> rusqlite::Result<EventRow> {
@@ -120,7 +123,8 @@ fn event(r: &Row) -> rusqlite::Result<EventRow> {
         html_link: r.get(15)?,
         end_zone: r.get(16)?,
         recurring_id: r.get(17)?,
-        organizer_self: r.get(18)?,
+        organizer: r.get(18)?,
+        unsent: false,
         event_type: r.get(19)?,
         reminders: r.get(20)?,
     })
@@ -149,7 +153,7 @@ fn insert_event(conn: &Connection, sub: &str, calendar: &str, e: &GEvent) -> Res
     let mut put = conn
         .prepare_cached(
             "INSERT OR REPLACE INTO cal_events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
+             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
         )
         .map_err(err)?;
     put.execute(params![
@@ -183,7 +187,8 @@ fn insert_event(conn: &Connection, sub: &str, calendar: &str, e: &GEvent) -> Res
         e.guests_can_invite_others,
         e.guests_can_see_other_guests,
         video.unwrap_or(&e.hangout_link),
-        e.updated
+        e.updated,
+        e.organizer.email
     ])
     .map_err(err)?;
     Ok(true)

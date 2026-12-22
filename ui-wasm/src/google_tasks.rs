@@ -13,7 +13,7 @@ use notedeck_types::google::{
 use notedeck_types::{Node, TaskRef};
 use serde_json::json;
 
-use crate::dialogs::{confirm_box, context_menu, modal, prompt_try, toast_action, Btn, Choice, CtxItem, Field, ModalRow, ModalSpec};
+use crate::dialogs::{confirm_box, confirm_safe, context_menu, modal, prompt_try, toast_action, Btn, Choice, CtxItem, Field, ModalRow, ModalSpec};
 use crate::settings::SetRow;
 use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit, listen, NoArgs};
@@ -113,6 +113,12 @@ fn ago(then: u64) -> String {
     }
 }
 
+/// Of the waiting changes, those of events when Calendar is not allowed any more.
+pub fn blocked_notice(n: u32) -> String {
+    let what = count(n, "change of an event is", "changes of events are");
+    format!("{what} not sent: NoteDeck may not use Google Calendar now. Sign in again and allow Calendar.")
+}
+
 /// Last sync, what waits, the questions and "Sync now". `calendar`: the page shows events, so
 /// the line is about Google Calendar too, when that is connected.
 #[component]
@@ -162,6 +168,7 @@ pub fn SyncLine(#[prop(default = false)] calendar: bool) -> impl IntoView {
     // The counts are of both parts: a change of an event can wait while the Tasks page is shown.
     let waiting = Memo::new(move |_| if tasks.get() || events.get() { all.with_value(|s| s.with(|s| s.waiting)) } else { 0 });
     let questions = Memo::new(move |_| if tasks.get() || events.get() { all.with_value(|s| s.with(|s| s.questions)) } else { 0 });
+    let blocked = Memo::new(move |_| all.with_value(|s| s.with(|s| s.calendar_blocked)));
     let errors = Memo::new(move |_| {
         let (tasks, events) = (tasks.get(), events.get());
         let (a, b) = all.with_value(|s| s.with(|s| (s.error.clone().filter(|_| tasks), s.calendar_error.clone().filter(|_| events))));
@@ -185,6 +192,7 @@ pub fn SyncLine(#[prop(default = false)] calendar: bool) -> impl IntoView {
             {move || (waiting.get() > 0).then(|| view! {
                 <span class="g-waiting">{count(waiting.get(), "change waiting", "changes waiting")}</span>
             })}
+            {move || (blocked.get() > 0).then(|| view! { <span class="g-error" role="alert">{blocked_notice(blocked.get())}</span> })}
             {move || (questions.get() > 0).then(|| view! {
                 <button class="btn small g-questions" id="google-questions" on:click=move |_| spawn(answer_questions())>
                     {count(questions.get(), "question to answer", "questions to answer")}
@@ -306,7 +314,11 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
             buttons.push(answer("Use my change", "note"));
         }
         QuestionKind::EventDeleted => {
-            body.push_str("<span class=\"q-text\">This event was deleted in Google Calendar, and you have a change of it that was not sent.</span>");
+            body.push_str(if q.can_create_again {
+                "<span class=\"q-text\">This event was deleted in Google Calendar, and you have a change of it that was not sent.</span>"
+            } else {
+                "<span class=\"q-text\">Google Calendar no longer has this as it was, and you have a change of it that was not sent.</span>"
+            });
             body.push_str("<span class=\"q-text\"><b>Let go</b> drops your change.</span>");
             buttons.push(answer("Let go of the change", "letgo"));
             if q.can_create_again {
@@ -327,6 +339,17 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
             body.push_str("<span class=\"q-text\">The title and time above are what Google has now.</span>");
             buttons.push(answer("Keep it", "google"));
             buttons.push(delete);
+        }
+        QuestionKind::EventRepeatChanged => {
+            buttons.push(answer("Drop change", "letgo"));
+            // A change of a whole series can still be made to the series as it is now.
+            if q.can_use_note {
+                if q.field == "delete" {
+                    buttons.push(Btn { label: "Delete it".into(), value: Some("note".into()), danger: true, ..Default::default() });
+                } else {
+                    buttons.push(answer("Apply to the series", "note"));
+                }
+            }
         }
         QuestionKind::EventFailed => {
             buttons.push(answer("Let go of the change", "letgo"));
@@ -580,7 +603,7 @@ pub fn change_date(t: GoogleTask) {
 fn delete(t: GoogleTask) {
     spawn(async move {
         let ask = format!("\u{201c}{}\u{201d} is deleted from Google Tasks. NoteDeck can\u{2019}t bring it back.", t.title);
-        if confirm_box("Delete in Google?", &ask, "Delete in Google", true).await {
+        if confirm_safe("Delete in Google?", &ask, "Delete in Google").await {
             edit(&t.id, GoogleTaskChange::Delete).await;
         }
     });

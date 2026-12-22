@@ -66,6 +66,8 @@ pub struct State {
     /// (code, challenge, redirect, client, scope) of the open consent.
     pending: Vec<(String, String, String, String, String)>,
     route: Option<Route>,
+    /// Requests whose path starts with this wait until it is released.
+    held: Option<String>,
     /// Beside `route`, for the Calendar API.
     calendar: Option<Route>,
 }
@@ -84,6 +86,7 @@ impl Default for State {
             issued: 0,
             pending: Vec::new(),
             route: None,
+            held: None,
             calendar: None,
         }
     }
@@ -127,6 +130,11 @@ impl Fake {
         lock(&self.state).route = Some(Box::new(route));
     }
 
+    /// Keep the answers to paths that start with `prefix` back, until `None`.
+    pub fn hold(&self, prefix: Option<&str>) {
+        lock(&self.state).held = prefix.map(str::to_string);
+    }
+
     /// The requests to `path` so far.
     pub fn seen(&self, path: &str) -> Vec<Seen> {
         lock(&self.seen).iter().filter(|s| s.path == path).cloned().collect()
@@ -144,6 +152,9 @@ impl Fake {
     fn serve(&self, mut stream: TcpStream) {
         let Some(seen) = read(&mut stream) else { return };
         lock(&self.seen).push(seen.clone());
+        while lock(&self.state).held.as_ref().is_some_and(|p| seen.path.starts_with(p.as_str())) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let reply = {
             let mut state = lock(&self.state);
             let done = state.route.as_mut().and_then(|r| r(&seen)).or_else(|| state.calendar.as_mut().and_then(|r| r(&seen)));
@@ -455,8 +466,21 @@ pub struct Calendars {
     pub bloat_above: usize,
     /// (method, fault) for a change (`POST`, `PATCH`, `DELETE`); each used once, in order.
     pub write_faults: Vec<(&'static str, Fault)>,
+    /// Run once, before the next event is answered by itself.
+    pub before_get: Option<Box<dyn FnOnce(&mut Calendars) + Send>>,
     /// Run once, before the next change is looked at: somebody else is quicker.
     pub before_write: Option<Box<dyn FnOnce(&mut Calendars) + Send>>,
+}
+
+/// Of an event with more guests than asked for, Google sends only the signed-in user.
+fn cut_guests(mut event: Value, seen: &Seen) -> Value {
+    let max: usize = seen.field("maxAttendees").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+    if event["attendees"].as_array().is_some_and(|a| a.len() > max) {
+        let mine: Vec<Value> = event["attendees"].as_array().into_iter().flatten().filter(|a| a["self"] == true).cloned().collect();
+        event["attendees"] = mine.into();
+        event["attendeesOmitted"] = true.into();
+    }
+    event
 }
 
 fn hang_up() -> Reply {
@@ -514,6 +538,9 @@ impl Calendars {
             event["status"] = "confirmed".into();
         }
         event["etag"] = format!("\"{}\"", self.seq).into();
+        if let Some(email) = event["organizer"]["email"].as_str() {
+            event["organizer"]["self"] = (email == calendar).into();
+        }
         self.events.insert((calendar.to_string(), id), (self.seq, event));
     }
 
@@ -580,7 +607,8 @@ impl Calendars {
                 return Reply::error(409, "duplicate");
             }
             let mut event = body;
-            event["organizer"] = json!({ "self": true });
+            // The calendar it is put into organises it.
+            event["organizer"] = json!({ "email": calendar });
             event["eventType"] = "default".into();
             self.put(calendar, event);
             return Reply::json(200, self.events[&(calendar.to_string(), id)].1.clone());
@@ -687,8 +715,11 @@ impl Calendars {
                     return Some(self.write(seen, calendar, rest.get(1).copied()));
                 }
                 if let Some(id) = rest.get(1) {
+                    if let Some(run) = self.before_get.take() {
+                        run(self);
+                    }
                     return Some(match self.get(calendar, id) {
-                        Some(e) => Reply::json(200, e),
+                        Some(e) => Reply::json(200, cut_guests(e, seen)),
                         None => Reply::error(404, "notFound"),
                     });
                 }
@@ -715,7 +746,8 @@ impl Calendars {
                     }
                     let at = |name: &str| DateTime::parse_from_rfc3339(seen.field(name).unwrap()).unwrap().timestamp();
                     let (min, max) = (at("timeMin"), at("timeMax"));
-                    let items = self.single(calendar).into_iter().filter(|e| instant(&e["end"]) > min && instant(&e["start"]) < max).collect();
+                    let items: Vec<Value> = self.single(calendar).into_iter().filter(|e| instant(&e["end"]) > min && instant(&e["start"]) < max).collect();
+                    let items = items.into_iter().map(|e| cut_guests(e, seen)).collect();
                     self.page(items, seen, json!({}))
                 } else {
                     let items = self
