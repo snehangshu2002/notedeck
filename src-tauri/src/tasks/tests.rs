@@ -331,6 +331,24 @@ fn an_edit_saves_the_line_keeps_the_old_note_and_updates_the_index() {
 }
 
 #[test]
+fn ticks_made_together_are_both_kept() {
+    for _ in 0..20 {
+        let (root, db) = library(&[("n.md", "- [ ] a\n- [ ] b\n")]);
+        let kept = Kept::new(&root);
+        let loc = Loc::Local(root.clone());
+        let text = "- [ ] a\n- [ ] b\n";
+        std::thread::scope(|s| {
+            for n in [0, 1] {
+                let (loc, db, keeper) = (&loc, &db, kept.next_command());
+                s.spawn(move || edit(loc, &keeper, db, &reference(text, n), &TaskChange::Checked(true)).unwrap());
+            }
+        });
+        assert_eq!(fs::read_to_string(root.join("n.md")).unwrap(), "- [x] a\n- [x] b\n");
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+#[test]
 fn a_window_with_unsaved_text_is_known_until_it_closes() {
     let u = Unsaved::default();
     u.set("tab-1", Some((1, "a.md".into())));

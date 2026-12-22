@@ -626,6 +626,10 @@ pub async fn tasks_calendar(app: AppHandle, from: String, to: String) -> R<Calen
 /// Read the note again, change the one line, save it over exactly what was read, and bring the
 /// note's tasks up to date whether or not that worked.
 pub fn edit(loc: &Loc, keeper: &crate::history::Keeper, db: &Db, wanted: &TaskRef, change: &TaskChange) -> R<()> {
+    // One change at a time: the save checks the version and then renames, so two changes made
+    // together would both pass and one would be lost.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let path = &wanted.path;
     if !db::is_markdown(path) {
         return Err(GONE.into());
