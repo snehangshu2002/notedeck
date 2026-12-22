@@ -96,6 +96,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              item TEXT NOT NULL,
              PRIMARY KEY(path, mtime, size));",
     )?;
+    crate::tasks::init_schema(conn)?;
     // Migrate pre-Phase-1 `tags` table that lacked the `source` column.
     let has_source: bool = {
         let mut stmt = conn.prepare("PRAGMA table_info(tags)")?;
@@ -214,6 +215,7 @@ pub fn remove_index(conn: &Connection, path: &str) -> rusqlite::Result<()> {
         "DELETE FROM tags WHERE source = 'inline' AND (path = ?1 OR substr(path, 1, ?2) = ?3)",
         params![path, prefix_len, prefix],
     )?;
+    crate::tasks::forget(conn, path)?;
     Ok(())
 }
 
@@ -366,6 +368,8 @@ pub fn rename_path(conn: &mut Connection, old: &str, new: &str) -> rusqlite::Res
         "UPDATE OR REPLACE note_props SET path = ?1 || substr(path, ?2) WHERE substr(path, 1, ?2) = ?3",
         params![new, old_len, old_prefix],
     )?;
+
+    crate::tasks::renamed(&tx, old, new)?;
 
     tx.commit()?;
     Ok(())

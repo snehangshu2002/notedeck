@@ -29,6 +29,7 @@ mod docx;
 mod pptx;
 mod sheets;
 mod synctex;
+mod tasks;
 mod texroot;
 mod theme;
 mod state;
@@ -74,6 +75,7 @@ fn main() {
             app.manage(kernel::KernelManager::default());
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
+            app.manage(tasks::Unsaved::default());
             app.manage(git::GitSync::default());
             git::start_auto_sync(app.handle().clone());
             for root in roots {
@@ -107,6 +109,10 @@ fn main() {
         commands::read_text,
         commands::write_text,
         commands::history_list,
+        tasks::set_unsaved,
+        tasks::tasks_list,
+        tasks::tasks_calendar,
+        tasks::task_edit,
         commands::history_keep_disk,
         commands::file_version,
         commands::diff_with_disk,
@@ -226,6 +232,10 @@ fn main() {
         commands::read_text,
         commands::write_text,
         commands::history_list,
+        tasks::set_unsaved,
+        tasks::tasks_list,
+        tasks::tasks_calendar,
+        tasks::task_edit,
         commands::history_keep_disk,
         commands::file_version,
         commands::diff_with_disk,
@@ -338,6 +348,7 @@ fn main() {
             }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                 handle.state::<kernel::KernelManager>().shutdown_window(&label);
+                handle.state::<tasks::Unsaved>().set(&label, None);
             }
             _ => {}
         }

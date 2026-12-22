@@ -18,6 +18,7 @@ use crate::mem;
 use crate::meta_sync;
 use crate::pdftext;
 use crate::state::{to_rel, Db};
+use crate::tasks;
 
 const MAX_TEXT: usize = 2_000_000; // chars stored per file
 // Files are parsed in memory, so the index only looks at this much of them.
@@ -99,12 +100,26 @@ pub fn index_file(root: &Path, db: &Db, abs: &Path) {
     index_file_inner(root, db, abs, true);
 }
 
+/// The Markdown note's tasks, when they were never looked for or the file may have changed.
+fn index_tasks(db: &Db, abs: &Path, rel: &str) {
+    if kind_of(abs) == "markdown" {
+        tasks::index_note(db, rel, abs);
+    }
+}
+
 fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     let Some(rel) = to_rel(root, abs) else { return };
     let Some((mtime, size)) = stamp(abs) else { return };
     {
         let conn = db.lock().unwrap_or_else(|e| e.into_inner());
         if db::file_stamp(&conn, &rel) == Some((mtime, size)) && db::has_file_meta(&conn, &rel) {
+            // An event for this very file, or a library indexed before tasks were: look at the
+            // tasks all the same (a quick rewrite can keep the size and the time).
+            let tasks_due = resolve_after || !tasks::scanned(&conn, &rel);
+            drop(conn);
+            if tasks_due {
+                index_tasks(db, abs, &rel);
+            }
             return;
         }
     }
@@ -116,6 +131,8 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     let Content { props, links, inline_tags, body, file_meta } = content;
     let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 
+    // Before the stamp is stored: a note with a current stamp has its tasks looked for.
+    index_tasks(db, abs, &rel);
     let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
     let _ = db::upsert_file(&conn, &rel, mtime, size, &name, &body);
     let _ = db::upsert_file_meta(&conn, &file_meta);
