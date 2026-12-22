@@ -2499,17 +2499,12 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .graph-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-side);
   flex: none;
-}
-.graph-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  margin-right: 4px;
 }
 .graph-select,
 .graph-filter {
@@ -2527,12 +2522,20 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
+.graph-select { max-width: 160px; }
 .graph-filter {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 90px;
   max-width: 280px;
 }
+.graph-toolbar .seg { flex: none; }
+.graph-toolbar .seg-btn:disabled { opacity: 0.45; cursor: default; }
 .graph-stats {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
@@ -2550,25 +2553,25 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   height: 100%;
   cursor: grab;
 }
-.graph-canvas:active {
-  cursor: grabbing;
-}
+.graph-canvas.over-file { cursor: pointer; }
+.graph-canvas.dragging { cursor: grabbing; }
+.graph-canvas:focus { outline: none; }
+.graph-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .graph-empty {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-  color: var(--fg-muted);
-  pointer-events: none;
+  overflow: auto;
+  background: var(--bg);
 }
+/* In a corner, so it never covers the files around the pointer. */
 .graph-tooltip {
   position: absolute;
+  top: 12px;
+  left: 12px;
   pointer-events: none;
   z-index: 10;
-  max-width: 260px;
+  width: max-content;
+  max-width: min(320px, calc(100% - 24px));
   padding: 6px 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -2576,6 +2579,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   box-shadow: var(--shadow);
   font-size: 12px;
 }
+.graph-tooltip.right { left: auto; right: 12px; }
 .graph-tt-title {
   font-weight: 600;
   color: var(--fg);
@@ -2592,44 +2596,36 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   font-size: 11px;
   margin-top: 2px;
 }
-.graph-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-sunken);
-  flex: none;
-}
-.graph-mode-btn {
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font: 500 11.5px/1 var(--sans);
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-.graph-mode-btn:hover { color: var(--fg); }
-.graph-mode-btn.active {
-  background: var(--bg-elev);
-  color: var(--accent);
-  box-shadow: var(--shadow-sm);
-}
 .graph-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 72px);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-side);
+  gap: 4px 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
   font-size: 11px;
   color: var(--fg-muted);
-  flex: none;
+  pointer-events: none;
+}
+.graph-legend[hidden], .graph-zoom[hidden] { display: none; }
+.graph-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
 }
 .graph-legend-item {
   display: inline-flex;
@@ -2642,6 +2638,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   border-radius: 999px;
   flex: none;
 }
+.graph-legend-dot.ring { border: 2px solid var(--accent); width: 10px; height: 10px; }
 
 /* ---------------------------------------------------------- Folder-as-a-Database views */
 .fdb-title-row {
