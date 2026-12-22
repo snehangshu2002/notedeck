@@ -273,9 +273,13 @@ impl Move<'_> {
 
     /// Cheap check: can this text link to what moved? A relative link from outside names it.
     pub fn may_be_linked(&self, text: &str) -> bool {
+        if !text.contains("](") && !text.contains("]:") {
+            return false;
+        }
         let name = self.old.rsplit('/').next().unwrap_or(self.old);
+        // Only links to notes may leave the extension out.
         let name = match name.rsplit_once('.') {
-            Some((stem, _)) if !self.is_dir && !stem.is_empty() => stem,
+            Some((stem, "md" | "markdown")) if !self.is_dir && !stem.is_empty() => stem,
             _ => name,
         };
         unescape(&percent_decode_str(text).decode_utf8_lossy()).contains(name)
@@ -431,6 +435,10 @@ mod tests {
         let got = run(text, "n/n.md", "pics", "My Pics", true, &["My Pics/a.png", "My Pics", "pics2/a.png"]);
         assert_eq!(got.as_deref(), Some("![](../My%20Pics/a.png) [f](../My%20Pics/) [other](../pics2/a.png)"));
         let m = Move { old: "pics", new: "My Pics", is_dir: true };
-        assert!(m.may_be_linked(text) && !m.may_be_linked("nothing"));
+        assert!(m.may_be_linked(text) && !m.may_be_linked("pics, no link"));
+        let m = Move { old: "d/a.png", new: "d/b.png", is_dir: false };
+        assert!(m.may_be_linked("[x]: a.png") && !m.may_be_linked("![a](c.png)"));
+        let m = Move { old: "d/a.md", new: "d/b.md", is_dir: false };
+        assert!(m.may_be_linked("[x](a)"));
     }
 }
