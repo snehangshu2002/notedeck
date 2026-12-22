@@ -650,11 +650,20 @@ impl Store {
                 if name.is_empty() {
                     return Err("Enter a name".into());
                 }
-                self.flush_notes_save().await;
-                invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await
+                if !self.hold_note().await {
+                    return Err("Not renamed: the companion note could not be saved".into());
+                }
+                let res = invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await;
+                if res.is_err() {
+                    self.release_note().await;
+                }
+                res
             }
         })
         .await;
+        if res.as_ref().is_some_and(|r| r.path == path) {
+            self.release_note().await;
+        }
         match res.filter(|r| r.path != path) {
             Some(res) => {
                 let np = res.path;
@@ -690,7 +699,7 @@ impl Store {
                     }
                 }
                 self.update_title();
-                self.reload_note().await;
+                self.release_note().await;
                 self.load_overview().await;
                 if res.updated_links > 0 {
                     let s = if res.updated_links == 1 { "" } else { "s" };
@@ -713,14 +722,6 @@ impl Store {
         }
     }
 
-    /// A rename or move may have rewritten links in companion notes: show what is stored now, or
-    /// the next keystroke would save the old text over it.
-    async fn reload_note(self) {
-        if !self.notes_dirty.get_value() {
-            self.sync_notes_drawer().await;
-        }
-    }
-
     pub async fn move_entry(self, root: u32, path: &str, dest_dir: &str) {
         self.move_entry_undoable(root, path, dest_dir, true).await;
     }
@@ -730,7 +731,10 @@ impl Store {
         if self.dirty.get_untracked() && !self.save(true).await {
             return;
         }
-        self.flush_notes_save().await;
+        if !self.hold_note().await {
+            toast_err("Not moved: the companion note could not be saved");
+            return;
+        }
         match invoke::<_, notedeck_types::RenameResult>("move_entry", &json!({"root": root, "path": path, "destDir": dest_dir})).await {
             Ok(res) => {
                 let np = res.path;
@@ -741,7 +745,7 @@ impl Store {
                     e.insert(key(root, dest_dir));
                 });
                 self.load_tree(root).await;
-                self.reload_note().await;
+                self.release_note().await;
                 self.load_overview().await;
                 self.scroll_tree_to(root, &np);
                 let mut msg = format!("Moved to {}", self.place_name(root, dest_dir));
@@ -760,7 +764,10 @@ impl Store {
                     toast(msg, "info");
                 }
             }
-            Err(e) => toast_err(e),
+            Err(e) => {
+                self.release_note().await;
+                toast_err(e);
+            }
         }
     }
 

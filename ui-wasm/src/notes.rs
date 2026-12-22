@@ -64,11 +64,40 @@ impl Store {
         self.save_note_now(target, self.notes_body.get_untracked()).await;
     }
 
+    /// Before a rename or move, which may rewrite links in the companion note: save what was
+    /// typed and take no more until `release_note`, so that no save is left that would go to the
+    /// old path or bring the old links back. False when saving failed; the text stays and the
+    /// rename must not happen.
+    pub async fn hold_note(self) -> bool {
+        set_note_locked(true);
+        self.flush_notes_save().await;
+        self.notes_timer.with_value(|t| t.clear());
+        if !self.notes_dirty.get_value() {
+            return true;
+        }
+        set_note_locked(false);
+        if let Some(target) = self.notes_target.get_untracked() {
+            self.edit_note(target, self.notes_body.get_untracked()); // try again later
+        }
+        false
+    }
+
+    /// After the rename or move: show what is stored now and take typing again.
+    pub async fn release_note(self) {
+        if !self.notes_dirty.get_value() {
+            self.sync_notes_drawer().await;
+        }
+        set_note_locked(false);
+    }
+
     pub async fn save_note_now(self, target: (u32, String), body: String) {
         match invoke::<_, bool>("save_file_note", &json!({"root": target.0, "path": target.1, "body": body})).await {
             Ok(has_note) => {
                 if self.notes_target.get_untracked().as_ref() == Some(&target) {
-                    self.notes_dirty.set_value(false);
+                    // Text typed while this was being saved is not saved yet.
+                    if self.notes_body.with_untracked(|now| *now == body) {
+                        self.notes_dirty.set_value(false);
+                    }
                     self.notes_status.set(if has_note { format!("Saved {}", time_hm()) } else { "Empty".into() });
                 }
                 if self.is_current(target.0, &target.1) {
@@ -145,6 +174,7 @@ impl Store {
     fn note_ready(self, target: &(u32, String)) -> bool {
         self.notes_open.get_untracked()
             && self.notes_target.get_untracked().as_ref() == Some(target)
+            && !note_area().is_some_and(|a| a.read_only())
             && !self.notes_status.with_untracked(|s| s.starts_with("Loading") || s == "Unavailable")
     }
 
@@ -249,6 +279,13 @@ impl Store {
             let links = add_dropped_images(target.0, &target.1, paths).await;
             self.insert_into_note(target, links, before);
         });
+    }
+}
+
+/// Stop or allow typing in the companion note.
+pub fn set_note_locked(on: bool) {
+    if let Some(area) = note_area() {
+        area.set_read_only(on);
     }
 }
 
