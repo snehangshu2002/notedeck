@@ -87,6 +87,7 @@ export class EditorCore {
   }
 
   revealLine(line) {
+    this.placing = null; // being sent to a line wins over a restore that is still going on
     this.handle?.revealLine(line);
   }
 
@@ -174,8 +175,9 @@ export class EditorCore {
     const top = () => (moved ? 0 : s.offset || 0) + v.lineBlockAt(from).top;
     v.dispatch({ effects: v.constructor.scrollIntoView(from, { y: "start" }) });
     // Heights of lines not drawn yet are estimates: set the exact position once they are.
+    const turn = (this.placing = {});
     const exact = (n) => requestAnimationFrame(() => {
-      if (!this.handle) return;
+      if (!this.handle || this.placing !== turn) return;
       v.scrollDOM.scrollTop = top();
       v.scrollDOM.scrollLeft = moved ? 0 : s.left || 0;
       if (n) exact(n - 1);
