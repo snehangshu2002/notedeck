@@ -1632,7 +1632,11 @@ pub async fn search(state: State<'_, AppState>, query: String, match_case: Optio
             }
             if let Some(db) = db {
                 let conn = lock(&db);
-                let (found, total) = finder::search(&conn, root_id, &parsed, opts, limit).map_err(e)?;
+                // One damaged index must not stop the search of the other libraries.
+                let (found, total) = finder::search(&conn, root_id, &parsed, opts, limit).unwrap_or_else(|err| {
+                    eprintln!("search: library #{root_id}: {err}");
+                    Default::default()
+                });
                 missed += total.saturating_sub(found.len());
                 hits.extend(found);
             }

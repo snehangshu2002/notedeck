@@ -285,9 +285,15 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
     let mut out = BulkPreview::default();
     let mut listed = 0usize;
     let (mut unlisted, mut unlisted_files, mut left_alone) = (0usize, 0usize, 0usize);
+    // A library inside another one: each file is listed once.
+    let mut seen = HashSet::new();
     for lib in libs {
         let mut stored = stored_tags(op, lib)?;
         for (rel, abs) in files(op, lib, &mut out.skipped) {
+            if !seen.insert(abs.clone()) {
+                stored.remove(&rel);
+                continue;
+            }
             let found = read_whole(&abs).and_then(|(text, version)| places(op, &text).map(|(p, alone)| (text, version, p, alone)));
             let (text, version, places, alone) = match found {
                 Ok(f) => f,
@@ -499,7 +505,7 @@ fn mirror(libs: &[Lib], changed: &HashSet<u32>, notes: &mut Vec<String>) {
 }
 
 /// Change the ticked places. The record holds what was changed, for `undo`.
-pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<(u32, String)>) -> Result<(BulkReport, Record), String> {
+pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<PathBuf>) -> Result<(BulkReport, Record), String> {
     let op = &normalised(op);
     check(op)?;
     let mut report = BulkReport::default();
@@ -512,7 +518,7 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<(u
             report.skipped.push(skip(pick.root, &pick.path, "its library is not open"));
             continue;
         };
-        if unsaved.contains(&(pick.root, pick.path.clone())) {
+        if unsaved.contains(&lib.dir.join(&pick.path)) {
             report.skipped.push(skip(pick.root, &pick.path, UNSAVED));
             continue;
         }
@@ -571,7 +577,7 @@ fn undo_file(lib: &Lib, path: &str, file: &UndoFile, why: &str) -> Result<(), St
 }
 
 /// Undo what `record` holds. What could not be undone stays in it.
-pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<(u32, String)>) -> BulkReport {
+pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<PathBuf>) -> BulkReport {
     let mut report = BulkReport::default();
     let mut left = Vec::new();
     let mut tagged = HashSet::new();
@@ -579,7 +585,7 @@ pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<(u32, String)>)
         let lib = libs.iter().find(|l| l.root == entry.root);
         let result = match lib {
             None => Err("its library is not open".to_string()),
-            Some(_) if unsaved.contains(&(entry.root, entry.path.clone())) => Err(UNSAVED.to_string()),
+            Some(lib) if unsaved.contains(&lib.dir.join(&entry.path)) => Err(UNSAVED.to_string()),
             Some(lib) => (|| {
                 let mut count = 0;
                 if let Some(f) = &entry.file {
@@ -633,10 +639,16 @@ fn libs(state: &AppState, root: Option<u32>) -> Result<(Vec<Lib>, Vec<BulkSkip>)
     Ok((out, skipped))
 }
 
-/// Files with unsaved text in a window that is still there.
-fn unsaved_files(app: &AppHandle) -> HashSet<(u32, String)> {
+/// Files with unsaved text in a window that is still there, as paths on disk: the same file
+/// can be in two libraries, one inside the other.
+fn unsaved_files(app: &AppHandle) -> HashSet<PathBuf> {
     let windows = app.webview_windows();
-    lock(&app.state::<BulkState>().unsaved).iter().filter(|(label, _)| windows.contains_key(*label)).map(|(_, f)| f.clone()).collect()
+    let state = app.state::<AppState>();
+    let open: Vec<(u32, String)> =
+        lock(&app.state::<BulkState>().unsaved).iter().filter(|(label, _)| windows.contains_key(*label)).map(|(_, f)| f.clone()).collect();
+    open.into_iter()
+        .filter_map(|(root, rel)| Some(Path::new(&state.root_string(root).ok()?).canonicalize().ok()?.join(rel)))
+        .collect()
 }
 
 /// Each window says which file has text that isn't on disk yet (`None`: none).
@@ -902,13 +914,21 @@ mod tests {
         let c = Case::new(&[("a.md", b"cat")]);
         let op = replace("cat", "dog");
         let p = c.preview(&op);
-        let unsaved = HashSet::from([(1, "a.md".to_string())]);
+        let unsaved = HashSet::from([c.dir.join("a.md")]);
         let (report, _) = apply(&op, &c.libs(), &picks(&p), &unsaved).unwrap();
         assert_eq!(c.read("a.md"), b"cat");
         assert!(reasons(&report).contains("unsaved"));
         let (_, mut record) = c.apply(&op, &picks(&p));
         assert!(undo(&mut record, &c.libs(), &unsaved).can_undo);
         assert_eq!(c.read("a.md"), b"dog");
+    }
+
+    #[test]
+    fn a_file_in_two_libraries_is_listed_once() {
+        let c = Case::new(&[("sub/a.md", b"cat")]);
+        let mut libs = c.libs();
+        libs.push(Lib { root: 2, dir: c.dir.join("sub"), keeper: c.kept.next_command(), db: None });
+        assert_eq!(preview(&replace("cat", "dog"), &libs).unwrap().files.len(), 1);
     }
 
     #[test]
