@@ -377,8 +377,10 @@ async fn print_docx(store: Store, root: u32, path: &str) -> Result<(), String> {
     let page = format!(
         r#"<!DOCTYPE html><html data-theme="light"><head><meta charset="utf-8"><title>{}</title><link rel="stylesheet" href="{}"><style>
 html, body {{ height: auto; overflow: visible; background: #fff; color: #000; }}
-.docx-doc {{ padding: 0; }} .docx-page {{ box-shadow: none; border: 0; margin: 0 auto; max-width: 100%; }}
-@page {{ margin: 12mm; }}
+/* No @page margin (see PRINT_PAGE_CSS in the backend); the padding each page has on screen is too much. */
+.docx-doc {{ padding: 0; }}
+.docx-page {{ box-shadow: none; border: 0; margin: 0; padding: 0 12mm !important; width: auto; max-width: none; min-height: 0; }}
+.docx-page + .docx-page {{ break-before: page; }}
 h1, h2, h3, h4, h5, h6 {{ break-after: avoid; }} img, tr {{ break-inside: avoid; }}
 </style></head><body><div class="docx-doc">{}</div></body></html>"#,
         esc(title),

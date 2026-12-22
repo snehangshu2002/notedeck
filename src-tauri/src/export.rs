@@ -56,7 +56,6 @@ body { padding-bottom: 3rem; }
 .nd-nb-out { margin: .4em 0; }
 pre.nd-nb-text, pre.nd-nb-error { background: none; border-left: 3px solid var(--border); border-radius: 0; white-space: pre-wrap; }
 pre.nd-nb-error { border-left-color: #dc2626; }
-@page { margin: 16mm; }
 @media print {
   html, body { background: #fff; }
   body { max-width: none; margin: 0; padding: 0; font-size: 11pt; }
@@ -71,6 +70,12 @@ pre.nd-nb-error { border-left-color: #dc2626; }
   .katex-display, .nd-math-block, .nd-embed-card { overflow: visible; }
 }
 "#;
+
+/// For a browser that prints the exported file.
+const FILE_PAGE_CSS: &str = "@page { margin: 16mm; }";
+/// For the app's own printing. No `@page` margin: WebKitGTK then makes the pages too tall for the
+/// paper and the last line of a page is lost. The print dialog's margins apply, and these.
+const PRINT_PAGE_CSS: &str = "@media print { body { padding: 0 10mm; } }";
 
 /// Reads a picture of the library by its relative path.
 pub type ImageReader = Arc<dyn Fn(&str) -> R<Vec<u8>> + Send + Sync>;
@@ -438,10 +443,11 @@ pub fn document(title: &str, body: &str, for_print: bool) -> String {
     } else {
         format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{EXPORT_CSP}\">\n")
     };
+    let page_css = if for_print { PRINT_PAGE_CSS } else { FILE_PAGE_CSS };
     let body = if for_print { Cow::Owned(body.replace("<details", "<details open")) } else { Cow::Borrowed(body) };
     let katex = if body.contains("class=\"katex") { KATEX_CSS } else { "" };
     format!(
-        "<!DOCTYPE html>\n<html data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n{csp}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>{}</style>\n<style>{EXPORT_CSS}</style>\n<style>{katex}</style>\n</head>\n<body>\n{body}\n</body>\n</html>\n",
+        "<!DOCTYPE html>\n<html data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n{csp}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>{}</style>\n<style>{EXPORT_CSS}{page_css}</style>\n<style>{katex}</style>\n</head>\n<body>\n{body}\n</body>\n</html>\n",
         escape(title),
         markdown::page_css(),
     )

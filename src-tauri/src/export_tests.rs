@@ -129,6 +129,8 @@ fn the_document_is_light_escaped_and_locked() {
     assert!(!page.contains("<script") && !page.contains("<details open"));
     assert!(!page.contains("font/woff2"), "no KaTeX CSS without math");
     let printed = document("t", "<span class=\"katex\"></span><details></details>", true);
+    // A page margin here makes WebKitGTK lose the last line of a page.
+    assert!(!printed.contains("@page") && page.contains("@page"));
     assert!(printed.contains("font/woff2") && printed.contains("<details open>") && !printed.contains("Content-Security"));
 }
 
