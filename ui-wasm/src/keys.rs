@@ -144,7 +144,8 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 s.toggle_zen();
                 true
             }),
-            viewer("Ctrl+Plus / Ctrl+Minus / Ctrl+0", "Zoom a PDF in, out, to page width"),
+            viewer("Ctrl+Plus / Ctrl+Minus / Ctrl+0", "Zoom a PDF or picture in, out, to fit"),
+            viewer("Ctrl+Wheel", "Zoom a PDF or picture at the pointer"),
         ],
     ),
     (
@@ -169,6 +170,9 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             viewer("Ctrl+Click", "LaTeX: in the PDF, go to the source line"),
             viewer("Shift+Enter", "Notebook: run the cell and go to the next"),
             viewer("Alt+Enter", "Notebook: run the cell and add one below"),
+            viewer("F2 / Enter", "Spreadsheet: edit the cell"),
+            viewer("Ctrl+C / Ctrl+X / Ctrl+V", "Spreadsheet: copy, cut, paste cells"),
+            viewer("Ctrl+Z / Ctrl+Y", "Spreadsheet: undo, redo"),
         ],
     ),
 ];

@@ -13,10 +13,10 @@ use wasm_bindgen::JsCast;
 
 use super::latex_doc::{in_project, Doc};
 use super::latex_keys::LATEX_TOOLS;
-use super::latex_ui::{confirm_box, toast, Diag};
+use super::latex_ui::{confirm_box, Diag};
 use crate::dialogs::{context_menu, CtxItem};
 use crate::tauri::invoke;
-use crate::util::{base_name, icon};
+use crate::util::{base_name, icon, toast};
 
 #[wasm_bindgen(module = "/src/viewers/latex_glue.js")]
 extern "C" {

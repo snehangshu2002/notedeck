@@ -1,13 +1,9 @@
-//! Small UI pieces of the LaTeX viewers: toast, confirm dialog, status chip and the problems
-//! panel (ui/latex.js `problemsPanel`, `chip`; ui/util.js `toast`, `confirmBox`).
-//! OWNER: pdf-latex agent. (The shell stage may provide shared toast/modal helpers later;
-//! these write to the same `#toast` / `#modal-root` elements with the same classes.)
+//! Small UI pieces of the LaTeX viewers: confirm dialog, status chip and the problems panel
+//! (ui/latex.js `problemsPanel`, `chip`; ui/util.js `confirmBox`). The dialog writes to the
+//! shared `#modal-root` element with the same classes as `dialogs.rs`.
 
-use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
-use leptos::leptos_dom::helpers::set_timeout;
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -17,40 +13,6 @@ use crate::util::icon;
 
 fn document() -> web_sys::Document {
     web_sys::window().and_then(|w| w.document()).expect("document")
-}
-
-thread_local! {
-    static TOAST_GEN: Cell<u32> = const { Cell::new(0) };
-}
-
-/// util.js `toast`: text in `#toast` with class `show <type>`.
-pub fn toast(msg: &str, kind: &str) {
-    let doc = document();
-    let el = doc.get_element_by_id("toast").unwrap_or_else(|| {
-        let e = doc.create_element("div").expect("div");
-        e.set_id("toast");
-        if let Some(b) = doc.body() {
-            let _ = b.append_child(&e);
-        }
-        e
-    });
-    el.set_text_content(Some(msg));
-    el.set_class_name(&format!("show {kind}"));
-    let gen = TOAST_GEN.with(|g| {
-        g.set(g.get() + 1);
-        g.get()
-    });
-    let ms = if kind == "error" { 5000 } else { 2600 };
-    set_timeout(
-        move || {
-            if TOAST_GEN.with(|g| g.get()) == gen {
-                if let Some(e) = document().get_element_by_id("toast") {
-                    e.set_class_name("");
-                }
-            }
-        },
-        Duration::from_millis(ms),
-    );
 }
 
 /// util.js `confirmBox(title, message, okLabel)`: Cancel / OK modal; true when confirmed.

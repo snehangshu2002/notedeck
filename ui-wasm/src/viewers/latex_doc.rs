@@ -16,11 +16,11 @@ use leptos::task::spawn_local;
 use notedeck_types::{CompileResult, Diagnostic, LatexOutline, LatexProject, SourceLoc};
 use serde_json::json;
 
-use super::latex_ui::{diag_error, toast, Chip, ChipState, Problems};
+use super::latex_ui::{diag_error, Chip, ChipState, Problems};
 use super::pdf::{ParkedPdf, PdfHandle};
 use super::ViewerCtx;
 use crate::tauri::{invoke, invoke_bytes, invoke_unit, NoArgs};
-use crate::util::{base_name, storage_get, storage_set};
+use crate::util::{base_name, storage_get, storage_set, toast};
 
 const FIRST_RUN_TEXT: &str = "Downloading LaTeX packages (first time only, may take a few minutes)…";
 /// Projects whose pane is kept for the way back, and for how long.
