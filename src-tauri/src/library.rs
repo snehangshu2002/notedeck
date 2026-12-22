@@ -33,6 +33,11 @@ pub fn kind_of(path: &Path) -> &'static str {
     }
 }
 
+/// Whether NoteDeck has an editor for this file (`EDITABLE` in the UI's viewers).
+pub fn is_editable(path: &Path) -> bool {
+    matches!(kind_of(path), "markdown" | "html" | "text" | "sheet" | "latex" | "notebook")
+}
+
 pub fn is_hidden(name: &str) -> bool {
     name.starts_with('.') || name.starts_with("~$")
 }

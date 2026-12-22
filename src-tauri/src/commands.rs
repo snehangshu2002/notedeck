@@ -425,12 +425,12 @@ pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R
 }
 
 /// The version history of a library, for a command that writes its files.
-fn keeper(state: &AppState, root: u32) -> R<Keeper> {
+pub(crate) fn keeper(state: &AppState, root: u32) -> R<Keeper> {
     Ok(Keeper::new(&state.history, &state.root_string(root)?, state.history_limits(), db::now()))
 }
 
 /// Show what the history has to tell, if anything. Does not wait for the answer.
-fn tell_history(app: &AppHandle, keeper: &Keeper) {
+pub(crate) fn tell_history(app: &AppHandle, keeper: &Keeper) {
     if let Some(message) = keeper.take_notice() {
         app.dialog().message(message).title("Version history").kind(MessageDialogKind::Warning).show(|_| {});
     }

@@ -12,15 +12,24 @@
 //! terminal: that leaves the repository's hooks, filters, merge drivers, credential helpers,
 //! signing program, submodule settings and `remote.*.uploadpack`/`receivepack` able to run
 //! commands, so those buttons are only as safe as running git in that folder.
+//!
+//! Before a pull or a discard changes files, their content goes into the version history
+//! ([`keep_before_pull`], [`keep_before_discard`]). Content that git has no copy of must be kept
+//! or nothing happens; what git has only gets a warning. Where a file and a folder have changed
+//! places, git would delete what is there without a word, so that stops both, unless a pull has
+//! it in the index ([`check_in_place`]). All the looking is done in `ReadOnly` mode.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::Command;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::commands::{keeper, tell_history};
+use crate::history::{Keeper, Unkept};
+use crate::library::is_editable;
 use crate::remote::shell_quote;
 use crate::state::{AppState, Loc};
 use notedeck_types::{GitFile, GitStatus};
@@ -114,17 +123,22 @@ fn invocation(mode: Mode, args: &[&str]) -> (Vec<String>, Vec<(&'static str, &'s
     (argv.into_iter().map(str::to_string).collect(), env)
 }
 
-fn output_of(mut cmd: Command, what: &str) -> R<Out> {
-    let out = cmd.output().map_err(|e| format!("{what} ({e})"))?;
-    Ok(Out {
+const NO_GIT: &str = "Cannot run git. Is git installed?";
+
+fn command_output(mut cmd: Command, what: &str) -> R<Output> {
+    cmd.output().map_err(|e| format!("{what} ({e})"))
+}
+
+fn decoded(out: Output) -> Out {
+    Out {
         ok: out.status.success(),
         code: out.status.code(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    }
 }
 
-fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> R<Out> {
+fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> Command {
     let (argv, env) = invocation(mode, args);
     let mut cmd = Command::new("git");
     cmd.current_dir(dir).args(argv).envs(env);
@@ -132,7 +146,7 @@ fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> R<Out> {
     #[cfg(test)]
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     crate::sftp::hide_window(&mut cmd);
-    output_of(cmd, "Cannot run git. Is git installed?")
+    cmd
 }
 
 /// The shell line that runs git in folder `base` on a server.
@@ -150,22 +164,195 @@ fn remote_test_script(base: &str, flag: &str, paths: &[String]) -> String {
     format!("cd {} && sh -c {} sh {}", shell_quote(base), shell_quote(&each), paths.join(" "))
 }
 
-fn ssh(lib: &crate::remote::RemoteLib, script: String) -> R<Out> {
+/// What is at a path, without following a link.
+#[derive(Clone, Copy, PartialEq)]
+enum There {
+    Nothing,
+    /// A file, or a link.
+    File,
+    Folder,
+    EmptyFolder,
+}
+
+/// The shell line that prints what is at each path relative to `base`: n, f, d or e (empty).
+fn remote_look_script(base: &str, paths: &[String]) -> String {
+    let each = "for p; do if test -h \"$p\"; then echo f; elif test -d \"$p\"; then \
+                if l=$(ls -A -- \"$p\") && test -z \"$l\"; then echo e; else echo d; fi; \
+                elif test -e \"$p\"; then echo f; else echo n; fi; done";
+    let paths: Vec<String> = paths.iter().map(|p| shell_quote(p)).collect();
+    format!("cd {} && sh -c {} sh {}", shell_quote(base), shell_quote(each), paths.join(" "))
+}
+
+fn there(answer: &str) -> There {
+    match answer.trim() {
+        "f" => There::File,
+        "d" => There::Folder,
+        "e" => There::EmptyFolder,
+        _ => There::Nothing,
+    }
+}
+
+/// What is at each of these paths, relative to the library folder (`../` leads out of it).
+fn look(loc: &Loc, paths: &[String]) -> R<Vec<There>> {
+    match loc {
+        Loc::Local(dir) => Ok(paths
+            .iter()
+            .map(|p| {
+                let p = dir.join(p);
+                match p.symlink_metadata() {
+                    Ok(m) if m.is_dir() => {
+                        if std::fs::read_dir(&p).is_ok_and(|mut d| d.next().is_none()) {
+                            There::EmptyFolder
+                        } else {
+                            There::Folder
+                        }
+                    }
+                    Ok(_) => There::File,
+                    Err(_) => There::Nothing,
+                }
+            })
+            .collect()),
+        Loc::Remote(lib) => {
+            let mut found = Vec::new();
+            for some in paths.chunks(AT_ONCE) {
+                let out = ssh(lib, remote_look_script(&lib.base()?, some))?;
+                let answers: Vec<There> = out.stdout.lines().map(there).collect();
+                if !out.ok || answers.len() != some.len() {
+                    return Err(format!("Cannot check the repository on the server: {}", last_lines(&out.stderr)));
+                }
+                found.extend(answers);
+            }
+            Ok(found)
+        }
+    }
+}
+
+/// The path and each folder above it: `a`, `a/b`, `a/b/c`.
+fn lineage(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i]).chain([path])
+}
+
+/// What is at every path in `paths` and above them; `base` leads from the library to where the
+/// paths start.
+fn look_along<'a>(loc: &Loc, base: &str, paths: impl Iterator<Item = &'a str>) -> R<HashMap<&'a str, There>> {
+    let all: Vec<&str> = paths.flat_map(lineage).collect::<BTreeSet<_>>().into_iter().collect();
+    let found = look(loc, &all.iter().map(|p| format!("{base}{p}")).collect::<Vec<_>>())?;
+    Ok(all.into_iter().zip(found).collect())
+}
+
+/// A tracked file that is missing under a name that is not UTF-8 cannot be looked for, so what
+/// has taken its place is not known.
+fn check_names(missing: &[Change]) -> R<()> {
+    match missing.iter().find(|c| c.deleted && c.path.contains('\u{FFFD}')) {
+        Some(c) => Err(format!(
+            "{} is missing and its name is not UTF-8 text, so NoteDeck cannot check what is in its place. \
+             Restore or commit it in a terminal, then try again. Nothing was changed.",
+            c.path
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What the index holds, as far as a pull's autostash carries it through: plain files. One
+/// marked "assume unchanged" or "skip worktree", a conflict or a submodule is not carried.
+struct Index {
+    carried: BTreeSet<String>,
+    not_carried: BTreeSet<String>,
+}
+
+impl Index {
+    /// Of the whole repository, with paths from its top folder.
+    fn read(loc: &Loc) -> R<Index> {
+        let listed = run_ok(loc, Mode::ReadOnly, &["ls-files", "-s", "-v", "-z", "--full-name", "--", ":/"])?;
+        let mut index = Index { carried: BTreeSet::new(), not_carried: BTreeSet::new() };
+        // "<tag> <mode> <id> <stage>\t<path>"
+        for (info, path) in listed.split_terminator('\0').filter_map(|e| e.split_once('\t')) {
+            if info.starts_with("H ") && !info.starts_with("H 160000 ") {
+                index.carried.insert(path.to_string());
+            } else {
+                index.not_carried.insert(path.to_string());
+            }
+        }
+        Ok(index)
+    }
+
+    /// Whether everything in the folder is carried: nothing in it is untracked or ignored (but
+    /// for NoteDeck's own files), or in the index in another way.
+    fn carries_folder(&self, loc: &Loc, folder: &str) -> R<bool> {
+        let inside = format!("{folder}/");
+        if self.not_carried.range(inside.clone()..).next().is_some_and(|p| p.starts_with(&inside)) {
+            return Ok(false);
+        }
+        let spec = format!(":(top,literal){folder}");
+        let untracked = run_ok(loc, Mode::ReadOnly, &["ls-files", "-z", "--others", "--full-name", "--", &spec])?;
+        Ok(untracked.split_terminator('\0').all(is_own_file))
+    }
+}
+
+/// `paths` are files git tracks and may write back. Where one is now a folder, or one of its
+/// folders is now a file, git deletes what is there and says nothing. With `stashed`, what is
+/// there may be something git puts aside first and brings back, as a pull does with what is in
+/// the index; then `paths` start at the top of the repository.
+fn check_in_place(loc: &Loc, base: &str, paths: &BTreeSet<String>, stashed: bool) -> R<()> {
+    let found = look_along(loc, base, paths.iter().map(String::as_str))?;
+    let mut index = None;
+    for path in paths {
+        for p in lineage(path) {
+            let folder = match found[p] {
+                There::File if p != path => false,
+                There::Folder if p == path => true,
+                _ => continue,
+            };
+            if stashed {
+                if index.is_none() {
+                    index = Some(Index::read(loc)?);
+                }
+                let index = index.as_ref().expect("just read");
+                if if folder { index.carries_folder(loc, p)? } else { index.carried.contains(p) } {
+                    continue;
+                }
+            }
+            let what = if folder { "a folder, where git has a file" } else { "a file, where git has a folder" };
+            return Err(format!("{p} is now {what} to write back. Move or rename it, then try again. Nothing was changed."));
+        }
+    }
+    Ok(())
+}
+
+fn ssh_output(lib: &crate::remote::RemoteLib, script: String) -> R<Output> {
     let mut cmd = lib.target.command();
     cmd.arg(&lib.target.dest).arg(script);
-    let out = output_of(cmd, "Cannot run ssh")?;
-    if out.code == Some(255) && out.stderr.contains("ssh") {
-        return Err(crate::sftp::explain_ssh_error(&out.stderr));
+    let out = command_output(cmd, "Cannot run ssh")?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(255) && stderr.contains("ssh") {
+        return Err(crate::sftp::explain_ssh_error(&stderr));
     }
     Ok(out)
+}
+
+fn ssh(lib: &crate::remote::RemoteLib, script: String) -> R<Out> {
+    ssh_output(lib, script).map(decoded)
 }
 
 /// Run git in the library folder (here or on the server).
 fn run(loc: &Loc, mode: Mode, args: &[&str]) -> R<Out> {
     match loc {
-        Loc::Local(dir) => local_git(dir, mode, args),
+        Loc::Local(dir) => command_output(local_git(dir, mode, args), NO_GIT).map(decoded),
         Loc::Remote(lib) => ssh(lib, remote_script(&lib.base()?, mode, args)),
     }
+}
+
+/// The exact bytes of a blob, as git stores it.
+fn blob(loc: &Loc, id: &str) -> R<Vec<u8>> {
+    let args = ["cat-file", "blob", id];
+    let out = match loc {
+        Loc::Local(dir) => command_output(local_git(dir, Mode::ReadOnly, &args), NO_GIT)?,
+        Loc::Remote(lib) => ssh_output(lib, remote_script(&lib.base()?, Mode::ReadOnly, &args))?,
+    };
+    if !out.status.success() {
+        return Err(last_lines(&String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(out.stdout)
 }
 
 fn run_ok(loc: &Loc, mode: Mode, args: &[&str]) -> R<String> {
@@ -270,7 +457,7 @@ fn is_lfs_command(var: &str, value: &str) -> bool {
 
 /// `-c` options that switch off the content filters the repository defines.
 fn overrides_for(config: &[(String, String)]) -> R<Vec<String>> {
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = BTreeSet::new();
     for (key, value) in config {
         match filter_key(key) {
             Some((name, var)) if !is_lfs_command(var, value) => names.insert(name),
@@ -601,9 +788,374 @@ fn unstage(loc: &Loc, paths: &[String]) -> R<()> {
     run_ok(loc, Mode::User, &args).map(drop)
 }
 
-fn discard(loc: &Loc, paths: &[String]) -> R<()> {
+/// How many paths go into one command.
+const AT_ONCE: usize = 200;
+
+/// A file in one of git's diffs. The modes are git's ("120000" a symbolic link, "160000" a
+/// submodule, "000000" no file); `new_id` is the blob of the new side.
+struct Change {
+    path: String,
+    old_mode: String,
+    new_mode: String,
+    new_id: String,
+    deleted: bool,
+}
+
+/// Whether a file of this git mode has content of its own.
+fn holds_content(mode: &str) -> bool {
+    !matches!(mode, "120000" | "160000")
+}
+
+/// `--raw -z` output: ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+fn parse_raw(raw: &str) -> R<Vec<Change>> {
+    let mut records = raw.split_terminator('\0');
+    let mut found = Vec::new();
+    while let (Some(info), Some(path)) = (records.next(), records.next()) {
+        let fields: Vec<&str> = info.trim_start_matches([':', '\n']).split(' ').collect();
+        let [old, new, _, new_id, status] = fields[..] else {
+            return Err("Cannot read what git says has changed".into());
+        };
+        found.push(Change {
+            path: path.into(),
+            old_mode: old.into(),
+            new_mode: new.into(),
+            new_id: new_id.into(),
+            deleted: status == "D",
+        });
+    }
+    Ok(found)
+}
+
+/// The files in one diff: the worktree against the index, or what `what` says. With `whole`,
+/// those of the whole repository, relative to its top folder; else those of the pathspecs,
+/// relative to the library and without NoteDeck's own.
+fn changes(loc: &Loc, overrides: &[String], what: &[&str], specs: &[&str], whole: bool) -> R<Vec<Change>> {
+    let mut args = refs(overrides);
+    args.extend(["diff", "--raw", "-z", "--no-renames", "--no-abbrev"]);
+    args.push(if whole { "--no-relative" } else { "--relative" });
+    args.extend(DIFF_FLAGS);
+    args.extend_from_slice(what);
+    args.push("--");
+    args.extend_from_slice(if whole { &[":/"] } else { specs });
+    let mut found = parse_raw(&run_ok(loc, Mode::ReadOnly, &args)?)?;
+    if !whole {
+        found.retain(|c| !is_own_file(&c.path));
+    }
+    Ok(found)
+}
+
+/// The files marked "assume unchanged", which no diff lists, among the pathspecs.
+fn assumed_unchanged(loc: &Loc, specs: &[&str]) -> R<Vec<String>> {
+    let mut args = vec!["ls-files", "-v", "-z", "--"];
+    args.extend_from_slice(specs);
+    let listed = run_ok(loc, Mode::ReadOnly, &args)?;
+    Ok(listed
+        .split_terminator('\0')
+        .filter_map(|entry| entry.split_once(' '))
+        .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_lowercase()))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+/// Whether there can be no file at `path` because a folder stands there, or a file stands where
+/// one of its folders was.
+fn displaced(loc: &Loc, path: &str) -> R<bool> {
+    let found = look_along(loc, "", std::iter::once(path))?;
+    Ok(found.iter().any(|(p, there)| match there {
+        There::File => *p != path,
+        There::Folder | There::EmptyFolder => *p == path,
+        There::Nothing => false,
+    }))
+}
+
+/// Why a listed path was not found: git's output is decoded as UTF-8, which a name need not be.
+fn not_found(path: &str) -> String {
+    if path.contains('\u{FFFD}') {
+        "Its name is not UTF-8 text.".into()
+    } else {
+        "It was not found.".into()
+    }
+}
+
+/// Keep what `discard` is about to overwrite. An error means: discard nothing.
+fn keep_before_discard(loc: &Loc, specs: &[&str], keeper: &Keeper) -> R<()> {
+    let assumed = assumed_unchanged(loc, specs)?;
+    let listed = changes(loc, &filter_overrides(loc)?, &[], specs, false)?;
+    // Before reading: git deletes what has taken a file's place.
+    check_names(&listed)?;
+    let restored: BTreeSet<String> =
+        listed.iter().filter(|c| c.old_mode != "160000").map(|c| c.path.clone()).chain(assumed.iter().cloned()).collect();
+    // `git restore` keeps nothing, so whatever is there stops it. (What is only staged is not
+    // among these: the index has no file where it has a folder.)
+    check_in_place(loc, "", &restored, false)?;
+
+    // Path -> whether it must be there to be read.
+    let mut files: BTreeMap<String, bool> = assumed.into_iter().filter(|p| !is_own_file(p)).map(|p| (p, false)).collect();
+    for c in listed {
+        if !c.deleted && holds_content(&c.new_mode) {
+            files.insert(c.path, true);
+        }
+    }
+    for (path, listed) in files {
+        let kept = match loc.read_opt(&path) {
+            Ok(Some(bytes)) => keeper.force(&path, &bytes, "git-discard").map_err(Unkept::reason),
+            Ok(None) if !listed => Ok(()),
+            Ok(None) => Err(not_found(&path)),
+            Err(e) => Err(e),
+        };
+        kept.map_err(|e| format!("NoteDeck could not keep {path} in the version history, so nothing was discarded. {e}"))?;
+    }
+    Ok(())
+}
+
+/// A pull puts uncommitted changes aside by resetting the worktree, even when nothing comes in
+/// (with local commits), so this looks at the whole repository before anything else happens.
+fn check_uncommitted_in_place(loc: &Loc) -> R<()> {
+    let cdup = show_cdup(loc)?;
+    let mut tracked = BTreeSet::new();
+    for c in changes(loc, &[], &["--cached"], &[], true)? {
+        if c.old_mode != "160000" && c.new_mode != "160000" {
+            tracked.insert(c.path);
+        }
+    }
+    let unstaged = changes(loc, &filter_overrides(loc)?, &[], &[], true)?;
+    check_names(&unstaged)?;
+    for c in unstaged {
+        if c.old_mode != "160000" {
+            tracked.insert(c.path);
+        }
+    }
+    // Listed relative to the library, so only those in it.
+    let prefix = show_prefix(loc)?;
+    tracked.extend(assumed_unchanged(loc, &["."])?.into_iter().map(|p| format!("{prefix}{p}")));
+    check_in_place(loc, &cdup, &tracked, true)
+}
+
+/// The way from the library folder to the top of the repository ("" there, else `../`s).
+fn show_cdup(loc: &Loc) -> R<String> {
+    Ok(run_ok(loc, Mode::ReadOnly, &["rev-parse", "--show-cdup"])?.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// The paths a pull writes: what differs from the upstream, and what the local commits that are
+/// replayed on it touch (a file they add or remove is written and removed again).
+fn pull_writes(loc: &Loc, incoming: &[Change], has_head: bool) -> R<BTreeSet<String>> {
+    let writes = |c: &&Change| !c.deleted && c.new_mode != "160000";
+    let mut paths: BTreeSet<String> = incoming.iter().filter(writes).map(|c| c.path.clone()).collect();
+    if has_head {
+        let mut args = vec!["log", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-relative", "--no-show-signature", "--format="];
+        args.extend(DIFF_FLAGS);
+        args.extend(["@{upstream}..HEAD", "--"]);
+        let replayed = parse_raw(&run_ok(loc, Mode::ReadOnly, &args)?)?;
+        paths.extend(replayed.iter().filter(writes).map(|c| c.path.clone()));
+    }
+    Ok(paths)
+}
+
+/// Ignored files that the pull would overwrite or delete without a word; git has no copy of
+/// them. (What is untracked and not ignored makes git refuse by itself.) Returns the files to
+/// keep, relative to the repository's top folder. NoteDeck's own files don't count. Where one is in the way of a folder, or a
+/// folder holding some is in the way of a file, there is nothing to do but stop.
+fn ignored_in_the_way(loc: &Loc, cdup: &str, writes: &BTreeSet<String>) -> R<Vec<String>> {
+    let tracked = run_ok(loc, Mode::ReadOnly, &["ls-files", "-z", "--full-name", "--", ":/"])?;
+    let tracked: HashSet<&str> = tracked.split_terminator('\0').collect();
+    let new: Vec<&str> = writes.iter().map(String::as_str).filter(|p| !tracked.contains(p)).collect();
+    let found = look_along(loc, cdup, new.iter().copied())?;
+
+    // (what is in the way, the path the pull writes)
+    let mut in_the_way = Vec::new();
+    // A name that is not UTF-8 cannot be looked for; it can only be searched among the ignored.
+    let mut unreadable_name = false;
+    for path in new {
+        if path.contains('\u{FFFD}') {
+            unreadable_name = true;
+            in_the_way.push((path, path));
+            continue;
+        }
+        for p in lineage(path) {
+            match found[p] {
+                There::Folder if p != path => continue,
+                There::File if !tracked.contains(p) => in_the_way.push((p, path)),
+                There::Folder => in_the_way.push((p, path)),
+                _ => {}
+            }
+            break;
+        }
+    }
+    if in_the_way.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let specs: Vec<String> = if unreadable_name {
+        vec![":/".into()]
+    } else {
+        in_the_way.iter().map(|(p, _)| format!(":(top,literal){p}")).collect()
+    };
+    let mut ignored = BTreeSet::new();
+    for some in specs.chunks(AT_ONCE) {
+        let mut args = vec!["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--full-name", "--"];
+        args.extend(refs(some));
+        ignored.extend(run_ok(loc, Mode::ReadOnly, &args)?.split_terminator('\0').map(str::to_string));
+    }
+    let mut keep = Vec::new();
+    for (p, path) in in_the_way {
+        // NoteDeck rebuilds its own files: nothing to keep, and nothing to stop for.
+        if ignored.contains(p) && is_own_file(p) {
+            continue;
+        }
+        let inside = format!("{p}/");
+        let holds_ignored =
+            ignored.range(inside.clone()..).take_while(|i| i.starts_with(&inside)).any(|i| !is_own_file(i));
+        if ignored.contains(p) && p == path {
+            keep.push(p.to_string());
+        } else if ignored.contains(p) || holds_ignored {
+            return Err(format!(
+                "{p} holds files that are not in git, and the pull would delete them to write {path}, so nothing was \
+                 pulled. Move or rename it, then try again."
+            ));
+        }
+    }
+    Ok(keep)
+}
+
+/// What the pull would destroy in the library's history: first what git has no copy of (ignored
+/// files in its way, staged content that the autostash drops), then the other uncommitted
+/// changes, then the editable files that the incoming commits change. Call it after the fetch.
+/// An error means: don't pull.
+fn keep_before_pull(loc: &Loc, keeper: &Keeper) -> R<()> {
+    let upstream = rev(loc, "@{upstream}")?;
+    let head = rev(loc, "HEAD")?;
+    // Then the pull changes nothing. Counting incoming commits is not enough: after a force-push
+    // that removed some, the pull takes files back.
+    if upstream.is_some() && upstream == head {
+        return Ok(());
+    }
+    let stop = |path: &str, e: String| {
+        format!("NoteDeck could not keep {path} in the version history, so nothing was pulled and nothing was changed. {e}")
+    };
+    let prefix = show_prefix(loc)?;
+    let cdup = show_cdup(loc)?;
+    // A path from the top folder, as the library's history names it.
+    let in_library = |path: &str| path.strip_prefix(&prefix).filter(|rel| !is_own_file(rel)).map(str::to_string);
+
+    // What the pull brings. With no upstream, nothing is known and the pull will say so.
+    let incoming = match &upstream {
+        Some(_) => {
+            let from = match &head {
+                Some(_) => "HEAD".to_string(),
+                None => run_ok(loc, Mode::ReadOnly, &["hash-object", "-t", "tree", "/dev/null"])?.trim().to_string(),
+            };
+            changes(loc, &[], &[&from, "@{upstream}"], &[], true)?
+        }
+        None => Vec::new(),
+    };
+    let mut done = HashSet::new();
+    if upstream.is_some() {
+        let writes = pull_writes(loc, &incoming, head.is_some())?;
+        for path in ignored_in_the_way(loc, &cdup, &writes)? {
+            let Some(rel) = in_library(&path) else {
+                return Err(format!(
+                    "{path} is not in git and the pull would overwrite it. It is outside this library, so its history \
+                     cannot keep it, and nothing was pulled. Move or rename it, then try again."
+                ));
+            };
+            let bytes = loc.read_opt(&rel).map_err(|e| stop(&rel, e))?.ok_or_else(|| stop(&rel, not_found(&rel)))?;
+            keeper.force_repeatable(&rel, &bytes, "git-pull").map_err(|e| stop(&rel, e.reason()))?;
+            done.insert(rel);
+        }
+    }
+
+    // Path -> (the staged blob, whether there is a file to keep). The worktree has the last word.
+    let mut uncommitted: BTreeMap<String, (Option<String>, bool)> = BTreeMap::new();
+    for c in changes(loc, &[], &["--cached"], &[], true)? {
+        if let Some(rel) = in_library(&c.path) {
+            let blob = (!c.deleted && holds_content(&c.new_mode)).then_some(c.new_id);
+            uncommitted.insert(rel, (blob, holds_content(&c.new_mode)));
+        }
+    }
+    let mut edited = HashSet::new();
+    for c in changes(loc, &filter_overrides(loc)?, &[], &[], true)? {
+        if let Some(rel) = in_library(&c.path) {
+            uncommitted.entry(rel.clone()).or_default().1 = !c.deleted && holds_content(&c.new_mode);
+            edited.insert(rel);
+        }
+    }
+    // Staged and then edited again: the autostash comes back without what was staged.
+    for (path, (staged, _)) in &uncommitted {
+        if let Some(id) = staged.as_ref().filter(|_| edited.contains(path)) {
+            let bytes = blob(loc, id).map_err(|e| stop(path, e))?;
+            keeper.force_staged(path, &bytes, "git-pull").map_err(|e| stop(path, e.reason()))?;
+        }
+    }
+    let mut not_kept = Vec::new();
+    for (path, (_, on_disk)) in &uncommitted {
+        if !on_disk || done.contains(path) {
+            continue;
+        }
+        let read = match loc.read_opt(path) {
+            // Reorganised: the file is not there to be read.
+            Err(_) if displaced(loc, path)? => continue,
+            read => read.map_err(|e| stop(path, e))?,
+        };
+        match read {
+            Some(bytes) => match keeper.force_repeatable(path, &bytes, "git-pull") {
+                Ok(()) => {}
+                Err(Unkept::TooLarge(e)) => not_kept.push(format!("{path} ({e})")),
+                Err(Unkept::Store(e)) => return Err(stop(path, e)),
+            },
+            // Removed from the index only, unless the name could not be read.
+            None if path.contains('\u{FFFD}') => not_kept.push(format!("{path} ({})", not_found(path))),
+            None => {}
+        }
+    }
+    if !not_kept.is_empty() {
+        keeper.warn(format!(
+            "Uncommitted changes not kept in the version history: {}. Git carries them through the pull.",
+            name_list(&not_kept)
+        ));
+    }
+
+    let mut warned = false;
+    for c in &incoming {
+        let Some(path) = in_library(&c.path) else { continue };
+        if c.old_mode == "000000"
+            || !holds_content(&c.old_mode)
+            || !is_editable(Path::new(&path))
+            || done.contains(&path)
+            || uncommitted.contains_key(&path)
+        {
+            continue;
+        }
+        let failed = match loc.read_opt(&path) {
+            Ok(Some(bytes)) => match keeper.force_repeatable(&path, &bytes, "git-pull") {
+                Ok(()) => continue,
+                Err(e) => e,
+            },
+            Ok(None) if path.contains('\u{FFFD}') => Unkept::TooLarge(not_found(&path)),
+            Ok(None) => continue,
+            Err(_) if displaced(loc, &path)? => continue,
+            Err(e) => Unkept::TooLarge(e),
+        };
+        let store_down = matches!(failed, Unkept::Store(_));
+        if !std::mem::replace(&mut warned, true) {
+            keeper.warn(format!(
+                "NoteDeck could not keep the version of {path} from before the pull in the version history; \
+                 git still has what was committed. {}",
+                failed.reason()
+            ));
+        }
+        if store_down {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Throw away unstaged changes, after keeping them in the version history.
+fn discard(loc: &Loc, paths: &[String], keeper: &Keeper) -> R<()> {
     let specs = literal(paths);
-    let mut args = vec!["restore", "--"];
+    keep_before_discard(loc, &refs(&specs), keeper)?;
+    // With `submodule.recurse`, restore would also reset what was edited inside a submodule.
+    let mut args = vec!["restore", "--no-recurse-submodules", "--"];
     args.extend(refs(&specs));
     run_ok(loc, Mode::User, &args).map(drop)
 }
@@ -674,7 +1226,7 @@ pub async fn git_discard(app: AppHandle, root: u32, paths: Vec<String>) -> R<()>
         return Err("Choose the files to discard".into());
     }
     with_loc(app, root, move |app, loc| {
-        discard(loc, &paths)?;
+        discard(loc, &paths, &keeper(&app.state::<AppState>(), root)?)?;
         changed(app, root);
         Ok(())
     })
@@ -697,10 +1249,30 @@ pub async fn git_commit(app: AppHandle, root: u32, message: String, include_outs
     .await
 }
 
+/// Whether the current branch is set to follow another.
+fn has_upstream(loc: &Loc) -> R<bool> {
+    let branch = run(loc, Mode::ReadOnly, &["symbolic-ref", "-q", "--short", "HEAD"])?;
+    if !branch.ok {
+        return Ok(false);
+    }
+    let key = format!("branch.{}.merge", branch.stdout.trim());
+    Ok(run(loc, Mode::ReadOnly, &["config", "--get", &key])?.ok)
+}
+
 /// Pull with rebase, keeping uncommitted edits (autostash), and report truthfully where the
 /// repository ends up: git exits 0 even when putting the edits back conflicts.
-fn pull(loc: &Loc, mode: Mode, identity: &[String]) -> R<String> {
+fn pull(loc: &Loc, mode: Mode, identity: &[String], keeper: &Keeper) -> R<String> {
     check_idle(loc)?;
+    check_uncommitted_in_place(loc)?;
+    // What comes in has to be known before it does. Auto-sync has fetched already.
+    if mode == Mode::User {
+        let fetch = run(loc, mode, &["fetch", "--quiet"])?;
+        // With no upstream to fetch from, the pull says what is missing.
+        if !fetch.ok && has_upstream(loc)? {
+            return Err(format!("Pull failed (your files are unchanged): {}", last_lines(&fetch.stderr)));
+        }
+    }
+    keep_before_pull(loc, keeper)?;
     let head = rev(loc, "HEAD")?;
     let stash = rev(loc, "refs/stash")?;
     let mut args = refs(identity);
@@ -811,7 +1383,9 @@ fn last_lines(s: &str) -> String {
 #[tauri::command]
 pub async fn git_pull(app: AppHandle, root: u32) -> R<String> {
     with_loc(app, root, move |app, loc| {
-        let r = pull(loc, Mode::User, &identity_args(app, loc));
+        let keeper = keeper(&app.state::<AppState>(), root)?;
+        let r = pull(loc, Mode::User, &identity_args(app, loc), &keeper);
+        tell_history(app, &keeper);
         changed(app, root);
         let _ = app.emit("library-changed", root);
         r
@@ -861,7 +1435,18 @@ pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: 
 /// One automatic sync: fetch, then pull if behind (rebasing local commits if both sides
 /// moved) and push if ahead. Uncommitted edits are kept (autostash) and never committed.
 /// `pulled` is set once a pull has been tried, which may have changed files even if it failed.
-fn auto_sync(loc: &Loc, identity: &[String], pulled: &mut bool) -> R<Option<String>> {
+/// Nobody is watching, so what the version history has to say becomes part of the result.
+fn auto_sync(loc: &Loc, identity: &[String], keeper: &Keeper, pulled: &mut bool) -> R<Option<String>> {
+    let result = sync_steps(loc, identity, keeper, pulled);
+    let Some(warning) = keeper.take_notice() else { return result };
+    match result {
+        Ok(Some(done)) => Ok(Some(format!("{done}. {warning}"))),
+        Ok(None) => Ok(Some(warning)),
+        Err(e) => Err(format!("{e} {warning}")),
+    }
+}
+
+fn sync_steps(loc: &Loc, identity: &[String], keeper: &Keeper, pulled: &mut bool) -> R<Option<String>> {
     let st = repo_status(loc)?;
     if !st.is_repo || !st.has_remote {
         return Ok(None);
@@ -881,7 +1466,7 @@ fn auto_sync(loc: &Loc, identity: &[String], pulled: &mut bool) -> R<Option<Stri
     let mut did = Vec::new();
     if st.behind > 0 {
         *pulled = true;
-        pull(loc, Mode::Auto, identity)?;
+        pull(loc, Mode::Auto, identity, keeper)?;
         did.push(format!("pulled {}", commits(st.behind)));
     }
     let st = repo_status(loc)?;
@@ -907,7 +1492,8 @@ fn auto_sync_once(app: &AppHandle, root: u32) -> R<Option<String>> {
     let lock = app.state::<GitSync>().lock_for(root);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut pulled = false;
-    let result = auto_sync(&loc, &identity_args(app, &loc), &mut pulled);
+    let history = keeper(&app.state::<AppState>(), root)?;
+    let result = auto_sync(&loc, &identity_args(app, &loc), &history, &mut pulled);
     if pulled {
         let _ = app.emit("library-changed", root);
     }
@@ -958,6 +1544,7 @@ pub fn start_auto_sync(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::testing::Kept;
 
     #[test]
     fn parses_porcelain_status() {
@@ -1063,6 +1650,11 @@ mod tests {
         assert_eq!(got, [("A", " "), ("D", " ")]);
     }
 
+    /// A history for the tests that are about git alone.
+    fn unkept() -> Kept {
+        Kept::new(&std::env::temp_dir())
+    }
+
     /// A temporary folder, removed when dropped.
     struct Tmp(PathBuf);
 
@@ -1166,9 +1758,9 @@ mod tests {
         assert!(!try_git(&a, &["rebase", "other"]).status.success());
         let before = (head(&a), read(&a, "f"));
         let loc = Loc::Local(a.clone());
-        let err = pull(&loc, Mode::User, &[]).unwrap_err();
+        let err = pull(&loc, Mode::User, &[], &unkept().keeper).unwrap_err();
         assert!(err.contains("rebase") && err.contains("nothing was changed"), "{err}");
-        let err = auto_sync(&loc, &[], &mut false).unwrap_err();
+        let err = auto_sync(&loc, &[], &unkept().keeper, &mut false).unwrap_err();
         assert!(err.contains("rebase"), "{err}");
         assert!(a.join(".git/rebase-merge").exists() || a.join(".git/rebase-apply").exists());
         assert_eq!((head(&a), read(&a, "f")), before);
@@ -1183,7 +1775,7 @@ mod tests {
         for dir in [&a, &linked] {
             assert!(!try_git(dir, &["merge", "other"]).status.success());
             let before = read(dir, "f");
-            let err = pull(&Loc::Local(dir.clone()), Mode::User, &[]).unwrap_err();
+            let err = pull(&Loc::Local(dir.clone()), Mode::User, &[], &unkept().keeper).unwrap_err();
             assert!(err.contains("merge") && err.contains("nothing was changed"), "{err}");
             assert_eq!(read(dir, "f"), before);
             git(dir, &["rev-parse", "--verify", "MERGE_HEAD"]);
@@ -1198,7 +1790,7 @@ mod tests {
         save(&a, "f", "mine\n");
         write(&a, "g", "uncommitted\n");
         let before = head(&a);
-        let err = pull(&Loc::Local(a.clone()), Mode::User, &[]).unwrap_err();
+        let err = pull(&Loc::Local(a.clone()), Mode::User, &[], &unkept().keeper).unwrap_err();
         assert!(err.contains("your files are unchanged"), "{err}");
         assert_eq!(head(&a), before);
         assert_eq!((read(&a, "f"), read(&a, "g")), ("mine\n".into(), "uncommitted\n".into()));
@@ -1220,11 +1812,11 @@ mod tests {
             let remote_before = head(&bare);
             let loc = Loc::Local(a.clone());
             let mut pulled = false;
-            let err = auto_sync(&loc, &[], &mut pulled).unwrap_err();
+            let err = auto_sync(&loc, &[], &unkept().keeper, &mut pulled).unwrap_err();
             assert!(pulled && err.contains("The pull went through") && err.contains("in: f.") && err.contains("git stash"), "{err}");
             assert!(git(&a, &["stash", "show", "-p"]).contains("+my edit"));
             assert_eq!(head(&bare), remote_before);
-            let err = auto_sync(&loc, &[], &mut false).unwrap_err();
+            let err = auto_sync(&loc, &[], &unkept().keeper, &mut false).unwrap_err();
             assert!(err.contains("unresolved conflicts in f"), "{err}");
             assert_eq!(head(&bare), remote_before);
         }
@@ -1237,7 +1829,7 @@ mod tests {
         git(&b, &["push", "-q"]);
         save(&a, "g", "mine\n");
         write(&a, "f.new", "uncommitted\n");
-        let done = auto_sync(&Loc::Local(a.clone()), &[], &mut false).unwrap();
+        let done = auto_sync(&Loc::Local(a.clone()), &[], &unkept().keeper, &mut false).unwrap();
         assert_eq!(done.as_deref(), Some("pulled 1 commit, pushed 1 commit"));
         assert_eq!(head(&bare), head(&a));
     }
@@ -1251,7 +1843,7 @@ mod tests {
         write(&a, ".git/extra", "[credential]\n\thelper = \"!evil\"\n");
         git(&a, &["config", "include.path", "extra"]);
         let remote_main = git(&a, &["rev-parse", "origin/main"]);
-        let err = auto_sync(&Loc::Local(a.clone()), &[], &mut false).unwrap_err();
+        let err = auto_sync(&Loc::Local(a.clone()), &[], &unkept().keeper, &mut false).unwrap_err();
         assert!(err.contains("credential.helper") && err.contains("by hand"), "{err}");
         // Refused before fetching.
         assert_eq!(git(&a, &["rev-parse", "origin/main"]), remote_main);
@@ -1280,7 +1872,7 @@ mod tests {
         let remote_before = head(&bare);
         let loc = Loc::Local(a.join("lib"));
         let mut pulled = false;
-        let err = auto_sync(&loc, &[], &mut pulled).unwrap_err();
+        let err = auto_sync(&loc, &[], &unkept().keeper, &mut pulled).unwrap_err();
         assert!(pulled && err.starts_with("pulled 1 commit; 1 commit to push with the Push button"), "{err}");
         assert_eq!(read(&a, "f"), "theirs\n");
         assert_eq!(head(&bare), remote_before);
@@ -1341,6 +1933,20 @@ mod tests {
         }
         assert_eq!(ran(), [""; 0]);
 
+        // So must what is listed for the version history before a discard or a pull.
+        let kept = Kept::new(&a);
+        dirty(7);
+        keep_before_discard(&loc, &["."], &kept.keeper).unwrap();
+        check_uncommitted_in_place(&loc).unwrap();
+        // With an upstream that is behind, so that everything about incoming files is listed too.
+        git(&a, &["branch", "-q", "old", "HEAD~1"]);
+        git(&a, &["branch", "-q", "--set-upstream-to=old"]);
+        keep_before_pull(&loc, &kept.keeper).unwrap();
+        assert!(!changes(&loc, &[], &["HEAD~2", "HEAD"], &["."], false).unwrap().is_empty());
+        assert_eq!(blob(&loc, "HEAD:x.txt").unwrap(), text("one\n"));
+        assert_eq!(kept.reasons("x.txt"), ["git-pull", "git-discard"]);
+        assert_eq!(ran(), [""; 0]);
+
         // The same through the command line used on a server.
         let overrides = filter_overrides(&loc).unwrap();
         for command in [&["status", "--porcelain"][..], &["diff", "--no-ext-diff", "--no-textconv"]] {
@@ -1362,6 +1968,11 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&found.stdout), "1\n0\n");
+        std::fs::create_dir_all(a.join("empty")).unwrap();
+        std::os::unix::fs::symlink("empty", a.join("link")).unwrap();
+        let paths: Vec<String> = ["-n", "x.txt", ".git", "empty", "link"].map(String::from).into();
+        let found = Command::new("sh").arg("-c").arg(remote_look_script(a.to_str().unwrap(), &paths)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&found.stdout), "n\nf\nd\ne\nf\n");
     }
 
     const OWN: [&str; 6] = [
@@ -1440,7 +2051,7 @@ mod tests {
         unstage(&loc, &name).unwrap();
         assert_eq!(staged(), "sub/n1.md");
         git(&a, &["reset", "-q"]);
-        discard(&loc, &name).unwrap();
+        discard(&loc, &name, &Kept::new(&a.join("sub")).keeper).unwrap();
         assert_eq!((read(&a, &odd).as_str(), read(&a, "sub/n1.md").as_str()), ("one\n", "two\n"));
         write(&a, "sub/new[2].md", "x\n");
         assert!(diff(&loc, "new[2].md", false).unwrap().contains("+x"), "untracked files show too");
@@ -1480,5 +2091,799 @@ mod tests {
         assert_eq!(git(&t.0, &["show", "HEAD:lib/part.md"]), "not staged\n");
         assert_eq!(git(&t.0, &["show", "HEAD:lib/new.md"]), "new\n");
         assert!(repo_status(&loc).unwrap().outside_staged.is_empty());
+    }
+
+    fn text(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
+
+    const NOTHING: [Vec<u8>; 0] = [];
+
+    /// Names with everything that needs care in a pathspec or in git's output.
+    fn odd_names() -> Vec<&'static str> {
+        let mut v = vec!["a b.md", "it's.md", "n[1].md", "é ü 日本.md", " lead.md"];
+        if cfg!(unix) {
+            v.extend(["say \"hi\".md", "s*r?.md", ":(top)x.md", "back\\slash.md", "two\nlines.md"]);
+        }
+        v
+    }
+
+    /// Commit files in `b` and push them, for `a` to pull.
+    fn send(b: &std::path::Path, files: &[(&str, &str)]) {
+        for (rel, content) in files {
+            save(b, rel, content);
+        }
+        git(b, &["push", "-q"]);
+    }
+
+    /// Commit files in `a`, push them and bring `b` up to date.
+    fn share(a: &std::path::Path, b: &std::path::Path, files: &[(&str, &str)]) {
+        send(a, files);
+        git(b, &["pull", "-q"]);
+    }
+
+    #[test]
+    fn discard_keeps_what_it_overwrites() {
+        let t = Tmp::new();
+        repo(&t.0);
+        let lib = t.0.join("lib");
+        let names = odd_names();
+        for name in &names {
+            save(&t.0, &format!("lib/{name}"), "one\n");
+        }
+        for name in ["lib/both.md", "lib/sub/x.md", "lib/sub/y.png", "lib/sub/gone.md", "lib/sub/same.md", "outside.md"] {
+            save(&t.0, name, "one\n");
+        }
+        for name in &names {
+            write(&lib, name, &format!("mine {name}"));
+        }
+        write(&lib, "both.md", "staged\n");
+        git(&t.0, &["add", "lib/both.md"]);
+        write(&lib, "both.md", "not staged\n");
+        write(&lib, "sub/x.md", "mine x\n");
+        write(&lib, "sub/y.png", "mine y\n");
+        write(&lib, "sub/untracked.md", "new\n");
+        write(&t.0, "outside.md", "mine\n");
+        std::fs::remove_file(lib.join("sub/gone.md")).unwrap();
+
+        let loc = Loc::Local(lib.clone());
+        let kept = Kept::new(&lib);
+        // Single files.
+        let mut paths: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        paths.push("both.md".into());
+        discard(&loc, &paths, &kept.keeper).unwrap();
+        for name in &names {
+            assert_eq!(read(&lib, name), "one\n", "{name:?}");
+            assert_eq!(kept.of(name), [text(&format!("mine {name}"))], "{name:?}");
+            assert_eq!(kept.reasons(name), ["git-discard"]);
+        }
+        assert_eq!((read(&lib, "both.md").as_str(), kept.of("both.md")), ("staged\n", vec![text("not staged\n")]));
+        assert_eq!(kept.of("sub/x.md"), NOTHING);
+
+        // A folder.
+        discard(&loc, &["sub".into()], &kept.keeper).unwrap();
+        assert_eq!((kept.of("sub/x.md"), kept.of("sub/y.png")), (vec![text("mine x\n")], vec![text("mine y\n")]));
+        for name in ["sub/same.md", "sub/gone.md", "sub/untracked.md"] {
+            assert_eq!(kept.of(name), NOTHING, "{name}");
+        }
+        assert_eq!((read(&lib, "sub/x.md"), read(&lib, "sub/gone.md")), ("one\n".into(), "one\n".into()));
+        assert_eq!((read(&lib, "sub/untracked.md"), read(&t.0, "outside.md")), ("new\n".into(), "mine\n".into()));
+    }
+
+    #[test]
+    fn discard_keeps_files_git_was_told_to_assume_unchanged() {
+        let t = Tmp::new();
+        repo(&t.0);
+        save(&t.0, "a.md", "one\n");
+        save(&t.0, "gone.md", "one\n");
+        git(&t.0, &["update-index", "--assume-unchanged", "a.md", "gone.md"]);
+        write(&t.0, "a.md", "mine\n");
+        std::fs::remove_file(t.0.join("gone.md")).unwrap();
+        let kept = Kept::new(&t.0);
+        discard(&Loc::Local(t.0.clone()), &[".".into()], &kept.keeper).unwrap();
+        assert_eq!(read(&t.0, "a.md"), "one\n");
+        assert_eq!(kept.of("a.md"), [text("mine\n")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_leaves_links_out_but_keeps_a_file_in_their_place() {
+        let t = Tmp::new();
+        repo(&t.0);
+        save(&t.0, "a.md", "one\n");
+        std::os::unix::fs::symlink("a.md", t.0.join("link.md")).unwrap();
+        git(&t.0, &["add", "link.md"]);
+        git(&t.0, &["commit", "-q", "-m", "link"]);
+        let loc = Loc::Local(t.0.clone());
+        let kept = Kept::new(&t.0);
+        // Pointing somewhere else: nothing of the user's text is in it.
+        std::fs::remove_file(t.0.join("link.md")).unwrap();
+        std::os::unix::fs::symlink("b.md", t.0.join("link.md")).unwrap();
+        discard(&loc, &["link.md".into()], &kept.keeper).unwrap();
+        assert_eq!(kept.of("link.md"), NOTHING);
+        std::fs::remove_file(t.0.join("link.md")).unwrap();
+        write(&t.0, "link.md", "typed here\n");
+        discard(&loc, &["link.md".into()], &kept.keeper).unwrap();
+        assert_eq!(kept.of("link.md"), [text("typed here\n")]);
+    }
+
+    #[test]
+    fn discard_discards_nothing_when_a_file_cannot_be_kept() {
+        let t = Tmp::new();
+        repo(&t.0);
+        for f in ["a.md", "big.md"] {
+            save(&t.0, f, "one\n");
+        }
+        write(&t.0, "a.md", "mine\n");
+        write(&t.0, "big.md", &"big\n".repeat(100));
+        let loc = Loc::Local(t.0.clone());
+        let unchanged = || {
+            assert_eq!(read(&t.0, "a.md"), "mine\n");
+            assert_eq!(read(&t.0, "big.md"), "big\n".repeat(100));
+        };
+        let paths = ["a.md".to_string(), "big.md".to_string()];
+
+        let broken = Kept::broken(&t.0);
+        let err = discard(&loc, &paths, &broken.keeper).unwrap_err();
+        assert!(err.contains("a.md") && err.contains("nothing was discarded"), "{err}");
+        unchanged();
+
+        let kept = Kept::new(&t.0);
+        let err = discard(&loc, &paths, &kept.limited(50)).unwrap_err();
+        assert!(err.contains("big.md") && err.contains("size limit") && err.contains("nothing was discarded"), "{err}");
+        unchanged();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_not_utf8_stops_a_discard_and_only_warns_in_a_pull() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_t, _bare, a, b) = pair();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.md");
+        std::fs::write(a.join(name), "one\n").unwrap();
+        git(&a, &["add", "-A"]);
+        git(&a, &["commit", "-q", "-m", "latin-1"]);
+        git(&a, &["push", "-q"]);
+        git(&b, &["pull", "-q"]);
+        std::fs::write(a.join(name), "mine\n").unwrap();
+        let loc = Loc::Local(a.clone());
+        let kept = Kept::new(&a);
+        let err = discard(&loc, &[".".into()], &kept.keeper).unwrap_err();
+        assert!(err.contains("not UTF-8") && err.contains("nothing was discarded"), "{err}");
+        assert_eq!(std::fs::read_to_string(a.join(name)).unwrap(), "mine\n");
+
+        send(&b, &[("g", "theirs\n")]);
+        pull(&loc, Mode::User, &[], &kept.keeper).unwrap();
+        let notice = kept.keeper.take_notice().unwrap();
+        assert!(notice.contains("not UTF-8"), "{notice}");
+        assert_eq!(std::fs::read_to_string(a.join(name)).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn pull_keeps_uncommitted_and_incoming_files() {
+        let (t, bare, a, b) = pair();
+        let mut shared: Vec<(String, &str)> = odd_names().into_iter().map(|n| (format!("lib/{n}"), "one\n")).collect();
+        for f in ["lib/doc.md", "lib/gone.md", "lib/pic.png", "lib/staged.md", "lib/mine.md", "lib/same.md", "out.md"] {
+            shared.push((f.to_string(), "one\n"));
+        }
+        let shared: Vec<(&str, &str)> = shared.iter().map(|(f, c)| (f.as_str(), *c)).collect();
+        share(&a, &b, &shared);
+        for name in odd_names() {
+            save(&b, &format!("lib/{name}"), "theirs\n");
+        }
+        git(&b, &["rm", "-q", "lib/gone.md"]);
+        git(&b, &["commit", "-q", "-m", "gone"]);
+        send(&b, &[("lib/doc.md", "theirs\n"), ("lib/pic.png", "theirs\n"), ("lib/new.md", "theirs\n"), ("out.md", "theirs\n")]);
+        write(&a, "lib/mine.md", "my edit\n");
+        write(&a, "lib/staged.md", "staged\n");
+        git(&a, &["add", "lib/staged.md"]);
+        write(&a, "lib/untracked.md", "new\n");
+
+        // What the same pull does without any of this.
+        let plain = t.0.join("plain");
+        git(&t.0, &["clone", "-q", "-c", "core.autocrlf=false", bare.to_str().unwrap(), "plain"]);
+        configure(&plain);
+        git(&plain, &["reset", "-q", "--hard", head(&a).trim()]);
+        write(&plain, "lib/mine.md", "my edit\n");
+        write(&plain, "lib/staged.md", "staged\n");
+        git(&plain, &["add", "lib/staged.md"]);
+        let expected = git(&plain, &["pull", "--rebase", "--autostash", "--no-edit"]);
+
+        let lib = a.join("lib");
+        let kept = Kept::new(&lib);
+        let done = pull(&Loc::Local(lib.clone()), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(done, first_line(&expected, "Up to date"));
+        assert_eq!(head(&a), head(&plain));
+        assert_eq!(git(&a, &["status", "--porcelain", "--untracked-files=no"]), git(&plain, &["status", "--porcelain", "--untracked-files=no"]));
+        assert_eq!(kept.keeper.take_notice(), None);
+
+        for name in odd_names() {
+            assert_eq!(kept.of(name), [text("one\n")], "{name:?}");
+            assert_eq!(kept.reasons(name), ["git-pull"]);
+            assert_eq!(read(&lib, name), "theirs\n");
+        }
+        assert_eq!(kept.of("doc.md"), [text("one\n")]);
+        assert_eq!(kept.of("gone.md"), [text("one\n")]);
+        assert!(!lib.join("gone.md").exists());
+        assert_eq!(kept.of("mine.md"), [text("my edit\n")]);
+        assert_eq!(kept.of("staged.md"), [text("staged\n")]);
+        // Nothing else: no image, new, unchanged, untracked or outside file.
+        let mut want: Vec<String> = odd_names().into_iter().chain(["doc.md", "gone.md", "mine.md", "staged.md"]).map(str::to_string).collect();
+        want.sort();
+        assert_eq!(kept.files(), want);
+    }
+
+    #[test]
+    fn a_pull_that_cannot_keep_uncommitted_edits_does_nothing() {
+        for staged in [false, true] {
+            let (_t, _bare, a, b) = pair();
+            send(&b, &[("f", "theirs\n")]);
+            write(&a, "g", "my edit\n");
+            if staged {
+                git(&a, &["add", "g"]);
+            }
+            let before = (head(&a), git(&a, &["status", "--porcelain"]));
+            let loc = Loc::Local(a.clone());
+            let broken = Kept::broken(&a);
+            let err = pull(&loc, Mode::User, &[], &broken.keeper).unwrap_err();
+            assert!(err.contains("keep g ") && err.contains("nothing was pulled"), "{err}");
+            let err = auto_sync(&loc, &[], &broken.next_command(), &mut false).unwrap_err();
+            assert!(err.contains("nothing was pulled"), "{err}");
+            assert_eq!((head(&a), git(&a, &["status", "--porcelain"])), before);
+            assert_eq!((read(&a, "f"), read(&a, "g")), ("one\n".into(), "my edit\n".into()));
+            assert!(git(&a, &["stash", "list"]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_broken_history_only_warns_about_what_git_has() {
+        let (_t, _bare, a, b) = pair();
+        send(&b, &[("f.md", "theirs\n")]);
+        git(&a, &["pull", "-q"]);
+        send(&b, &[("f.md", "newer\n"), ("h.md", "new\n")]);
+        let broken = Kept::broken(&a);
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &broken.keeper).unwrap();
+        assert_eq!((read(&a, "f.md"), read(&a, "h.md")), ("newer\n".into(), "new\n".into()));
+        let notice = broken.keeper.take_notice().unwrap();
+        assert!(notice.contains("f.md") && notice.contains("git still has"), "{notice}");
+        assert_eq!(notice.matches("could not keep").count(), 1, "{notice}");
+
+        send(&b, &[("f.md", "newest\n"), ("h.md", "newer\n")]);
+        let done = auto_sync(&Loc::Local(a.clone()), &[], &broken.next_command(), &mut false).unwrap().unwrap();
+        assert!(done.starts_with("pulled 2 commits. ") && done.matches("could not keep").count() == 1, "{done}");
+        assert_eq!(read(&a, "f.md"), "newest\n");
+    }
+
+    #[test]
+    fn a_too_large_uncommitted_file_warns_and_still_pulls() {
+        let (_t, _bare, a, b) = pair();
+        let big = "big\n".repeat(100);
+        send(&b, &[("f", "theirs\n")]);
+        write(&a, "g", &big);
+        write(&a, "z.md", "small\n");
+        git(&a, &["add", "z.md"]);
+        let kept = Kept::new(&a);
+        let keeper = kept.limited(50);
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &keeper).unwrap();
+        assert_eq!((read(&a, "f"), read(&a, "g"), read(&a, "z.md")), ("theirs\n".into(), big, "small\n".into()));
+        let notice = keeper.take_notice().unwrap();
+        assert!(notice.contains("g (g is larger than the whole history size limit)"), "{notice}");
+        assert_eq!((kept.of("g"), kept.of("z.md")), (vec![], vec![text("small\n")]));
+    }
+
+    /// An ignored file is not in git, and a pull overwrites it without a word.
+    #[test]
+    fn an_ignored_file_that_comes_in_must_be_kept() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[(".gitignore", "local.md\n")]);
+        send(&b, &[("local.md", "theirs\n")]);
+        write(&a, "local.md", "only here\n");
+        let loc = Loc::Local(a.clone());
+        let before = head(&a);
+        let err = pull(&loc, Mode::User, &[], &Kept::broken(&a).keeper).unwrap_err();
+        assert!(err.contains("local.md") && err.contains("nothing was pulled"), "{err}");
+        assert_eq!((head(&a), read(&a, "local.md")), (before, "only here\n".into()));
+
+        let kept = Kept::new(&a);
+        pull(&loc, Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(read(&a, "local.md"), "theirs\n");
+        assert_eq!(kept.of("local.md"), [text("only here\n")]);
+    }
+
+    #[test]
+    fn nothing_to_pull_takes_nothing() {
+        let (_t, _bare, a, _b) = pair();
+        write(&a, "f", "my edit\n");
+        let kept = Kept::new(&a);
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!((kept.files(), read(&a, "f")), (vec![], "my edit\n".into()));
+        // Not even a broken history matters then.
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &Kept::broken(&a).keeper).unwrap();
+        // With a commit of its own, git stashes and resets, so the edit is kept.
+        save(&a, "g", "not pushed\n");
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(kept.of("f"), [text("my edit\n")]);
+    }
+
+    #[test]
+    fn commits_outside_the_library_still_keep_its_uncommitted_edits() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("lib/x.md", "one\n")]);
+        send(&b, &[("f", "theirs\n")]);
+        write(&a, "lib/x.md", "my edit\n");
+        let kept = Kept::new(&a.join("lib"));
+        pull(&Loc::Local(a.join("lib")), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(kept.of("x.md"), [text("my edit\n")]);
+    }
+
+    #[test]
+    fn a_pull_without_upstream_keeps_uncommitted_edits_and_reports_as_git_does() {
+        let t = Tmp::new();
+        repo(&t.0);
+        save(&t.0, "a.md", "one\n");
+        write(&t.0, "a.md", "mine\n");
+        let kept = Kept::new(&t.0);
+        let err = pull(&Loc::Local(t.0.clone()), Mode::User, &[], &kept.keeper).unwrap_err();
+        assert!(err.starts_with("Pull failed (your files are unchanged)"), "{err}");
+        assert_eq!(kept.of("a.md"), [text("mine\n")]);
+    }
+
+    #[test]
+    fn auto_sync_keeps_files_and_does_not_repeat_itself() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("f.md", "one\n")]);
+        send(&b, &[("f.md", "theirs\n")]);
+        save(&a, "f.md", "mine\n");
+        write(&a, "g", "uncommitted\n");
+        let kept = Kept::new(&a);
+        let loc = Loc::Local(a.clone());
+        // The two sides conflict, so every interval tries and fails again.
+        for _ in 0..3 {
+            let err = auto_sync(&loc, &[], &kept.next_command(), &mut false).unwrap_err();
+            assert!(err.contains("your files are unchanged"), "{err}");
+        }
+        assert_eq!(kept.of("g"), [text("uncommitted\n")]);
+        assert_eq!(kept.of("f.md"), [text("mine\n")]);
+        assert_eq!(kept.reasons("g"), ["git-pull"]);
+    }
+
+    /// Everything an operation that stops must leave alone: HEAD, the index, the stash and every
+    /// file of the worktree (`None`: it cannot be read).
+    fn state(dir: &std::path::Path) -> (String, String, String, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        fn walk(at: &std::path::Path, found: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in std::fs::read_dir(at).unwrap().map(Result::unwrap) {
+                let path = entry.path();
+                if entry.file_name() == ".git" {
+                } else if entry.file_type().unwrap().is_dir() {
+                    found.insert(path.clone(), None);
+                    walk(&path, found);
+                } else {
+                    found.insert(path.clone(), std::fs::read(&path).ok());
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(dir, &mut files);
+        (head(dir), git(dir, &["ls-files", "-s"]), git(dir, &["stash", "list"]), files)
+    }
+
+    /// (a) a file became a folder; (b) a folder became a file. Both in `lib`.
+    fn swap(a: &std::path::Path, case: char) {
+        if case == 'a' {
+            std::fs::remove_file(a.join("lib/f.md")).unwrap();
+            write(a, "lib/f.md/untracked.md", "only here\n");
+        } else {
+            std::fs::remove_dir_all(a.join("lib/d")).unwrap();
+            write(a, "lib/d", "only here\n");
+        }
+    }
+
+    #[test]
+    fn a_swapped_file_and_folder_stop_discard_and_pull() {
+        for case in ['a', 'b'] {
+            let (name, what) = if case == 'a' { ("f.md", "folder") } else { ("d", "file") };
+            // The library holds the files, or the swap is outside it.
+            for (library, staged) in [("lib", false), ("lib", true), ("other", false)] {
+                let (_t, _bare, a, b) = pair();
+                share(&a, &b, &[("lib/f.md", "one\n"), ("lib/d/file.md", "one\n"), ("other/x.md", "one\n")]);
+                send(&b, &[("g", "theirs\n")]);
+                // A local commit: the pull then stashes and resets before it looks at what comes.
+                save(&a, "local.md", "local\n");
+                if staged {
+                    git(&a, &["rm", "-q", "-r", if case == 'a' { "lib/f.md" } else { "lib/d" }]);
+                    std::fs::create_dir_all(a.join("lib")).unwrap();
+                    if case == 'a' {
+                        write(&a, "lib/f.md/untracked.md", "only here\n");
+                    } else {
+                        write(&a, "lib/d", "only here\n");
+                    }
+                } else {
+                    swap(&a, case);
+                }
+                let lib = a.join(library);
+                let loc = Loc::Local(lib.clone());
+                let kept = Kept::new(&lib);
+                let before = state(&a);
+                let check = |err: String| {
+                    let message = format!("{name} is now a {what}");
+                    assert!(err.contains(&message) && err.contains("Move or rename") && err.contains("Nothing was changed"), "{case} {library}: {err}");
+                    assert_eq!(state(&a), before, "{case} {library}");
+                };
+                check(pull(&loc, Mode::User, &[], &kept.keeper).unwrap_err());
+                check(auto_sync(&loc, &[], &kept.next_command(), &mut false).unwrap_err());
+                if library == "lib" && !staged {
+                    let paths: &[&str] = if case == 'a' { &["f.md", "."] } else { &["d/file.md", "d", "."] };
+                    for path in paths {
+                        check(discard(&loc, &[path.to_string()], &kept.keeper).unwrap_err());
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swap_under_a_name_that_is_not_utf8_stops_too() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_t, _bare, a, b) = pair();
+        let name = a.join(std::ffi::OsStr::from_bytes(b"caf\xe9.md"));
+        std::fs::write(&name, "one\n").unwrap();
+        git(&a, &["add", "-A"]);
+        git(&a, &["commit", "-q", "-m", "latin-1"]);
+        git(&a, &["push", "-q"]);
+        git(&b, &["pull", "-q"]);
+        send(&b, &[("g", "theirs\n")]);
+        save(&a, "local", "local\n");
+        std::fs::remove_file(&name).unwrap();
+        std::fs::create_dir(&name).unwrap();
+        std::fs::write(name.join("untracked.md"), "only here\n").unwrap();
+        let loc = Loc::Local(a.clone());
+        let kept = Kept::new(&a);
+        for err in [discard(&loc, &[".".into()], &kept.keeper).unwrap_err(), pull(&loc, Mode::User, &[], &kept.keeper).unwrap_err()] {
+            assert!(err.contains("not UTF-8") && err.contains("Nothing was changed"), "{err}");
+            assert_eq!(std::fs::read_to_string(name.join("untracked.md")).unwrap(), "only here\n");
+        }
+    }
+
+    #[test]
+    fn an_empty_folder_in_the_way_does_not_stop_a_discard() {
+        let t = Tmp::new();
+        repo(&t.0);
+        save(&t.0, "f.md", "one\n");
+        std::fs::remove_file(t.0.join("f.md")).unwrap();
+        std::fs::create_dir(t.0.join("f.md")).unwrap();
+        discard(&Loc::Local(t.0.clone()), &["f.md".into()], &Kept::new(&t.0).keeper).unwrap();
+        assert_eq!(read(&t.0, "f.md"), "one\n");
+    }
+
+    #[test]
+    fn discard_leaves_submodules_alone() {
+        let t = Tmp::new();
+        let (sm, a) = (t.0.join("sm"), t.0.join("a"));
+        repo(&sm);
+        save(&sm, "s.md", "one\n");
+        repo(&a);
+        save(&a, "a.md", "one\n");
+        git(&a, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sm.to_str().unwrap(), "sub"]);
+        git(&a, &["commit", "-q", "-m", "sub"]);
+        git(&a, &["config", "submodule.recurse", "true"]);
+        write(&a, "sub/s.md", "mine\n");
+        for path in ["a.md", "."] {
+            write(&a, "a.md", "mine\n");
+            discard(&Loc::Local(a.clone()), &[path.into()], &Kept::new(&a).keeper).unwrap();
+            assert_eq!((read(&a, "a.md"), read(&a, "sub/s.md")), ("one\n".into(), "mine\n".into()), "{path}");
+        }
+    }
+
+    /// An ignored file that a local commit took out of git, or added and removed: the rebase
+    /// writes git's copy over it and then deletes it.
+    #[test]
+    fn a_pull_keeps_what_replaying_local_commits_would_remove() {
+        for added in [false, true] {
+            let (_t, _bare, a, b) = pair();
+            share(&a, &b, &[(".gitignore", "x.md\n")]);
+            if !added {
+                save(&a, "x.md", "committed\n");
+                git(&a, &["push", "-q"]);
+                git(&b, &["pull", "-q"]);
+            }
+            send(&b, &[("g", "theirs\n")]);
+            if added {
+                save(&a, "x.md", "committed\n");
+            }
+            git(&a, &["rm", "-q", "--cached", "x.md"]);
+            git(&a, &["commit", "-q", "-m", "out of git"]);
+            write(&a, "x.md", "only here\n");
+            let loc = Loc::Local(a.clone());
+            let before = state(&a);
+            let err = pull(&loc, Mode::User, &[], &Kept::broken(&a).keeper).unwrap_err();
+            assert!(err.contains("x.md") && err.contains("nothing was pulled"), "{added}: {err}");
+            assert_eq!(state(&a), before);
+            let kept = Kept::new(&a);
+            pull(&loc, Mode::User, &[], &kept.keeper).unwrap();
+            assert_eq!(kept.of("x.md"), [text("only here\n")], "{added}");
+        }
+    }
+
+    #[test]
+    fn a_pull_after_a_force_push_keeps_what_it_takes_back() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("f.md", "one\n")]);
+        share(&a, &b, &[("f.md", "two\n")]);
+        git(&b, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(&b, &["push", "-q", "-f"]);
+        let kept = Kept::new(&a);
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(read(&a, "f.md"), "one\n", "git takes the removed commit back");
+        assert_eq!(kept.of("f.md"), [text("two\n")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_stops_for_anything_untracked_it_cannot_keep() {
+        use std::os::unix::fs::PermissionsExt;
+        // (what is only here, what comes in, the name in the message)
+        for (here, coming, named) in [
+            ("lib/pic.png", "lib/pic.png", "pic.png"),
+            ("lib/big.png", "lib/big.png", "big.png"),
+            ("lib/locked.png", "lib/locked.png", "locked.png"),
+            ("outside.png", "outside.png", "outside.png"),
+            ("lib/n.md", "lib/n.md/c.md", "n.md"),
+            ("lib/n.md/mine.png", "lib/n.md", "n.md"),
+            ("lib/d/mine.png", "lib/d", "d"),
+        ] {
+            let (_t, _bare, a, b) = pair();
+            share(&a, &b, &[(".gitignore", "*.png\n/lib/n.md\n"), ("lib/d/tracked.md", "one\n")]);
+            if coming == "lib/d" {
+                git(&b, &["rm", "-q", "-r", "lib/d"]);
+            }
+            write(&b, coming, "theirs\n");
+            git(&b, &["add", "-f", "-A"]);
+            git(&b, &["commit", "-q", "-m", "in"]);
+            git(&b, &["push", "-q"]);
+            write(&a, here, &"only here\n".repeat(10));
+            if named == "locked.png" {
+                std::fs::set_permissions(a.join(here), std::fs::Permissions::from_mode(0)).unwrap();
+            }
+            let lib = a.join("lib");
+            let loc = Loc::Local(lib.clone());
+            let before = state(&a);
+            let kept = Kept::new(&lib);
+            let broken = Kept::broken(&lib);
+            let keeper = match named {
+                "pic.png" => broken.next_command(),
+                "big.png" => kept.limited(20),
+                _ => kept.next_command(),
+            };
+            let err = pull(&loc, Mode::User, &[], &keeper).expect_err(here);
+            assert!(err.contains(named) && err.contains("nothing was") , "{here}: {err}");
+            assert_eq!(state(&a), before, "{here}");
+        }
+    }
+
+    #[test]
+    fn an_ignored_image_that_can_be_kept_is_and_then_overwritten() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[(".gitignore", "*.png\n")]);
+        write(&b, "pic.png", "theirs\n");
+        git(&b, &["add", "-f", "pic.png"]);
+        git(&b, &["commit", "-q", "-m", "pic"]);
+        git(&b, &["push", "-q"]);
+        write(&a, "pic.png", "only here\n");
+        let kept = Kept::new(&a);
+        pull(&Loc::Local(a.clone()), Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!((read(&a, "pic.png"), kept.of("pic.png")), ("theirs\n".into(), vec![text("only here\n")]));
+    }
+
+    #[test]
+    fn a_failed_fetch_stops_the_users_pull() {
+        let (t, _bare, a, _b) = pair();
+        write(&a, "g", "mine\n");
+        git(&a, &["remote", "set-url", "origin", t.0.join("nowhere").to_str().unwrap()]);
+        let loc = Loc::Local(a.clone());
+        let kept = Kept::new(&a);
+        let before = state(&a);
+        let err = pull(&loc, Mode::User, &[], &kept.keeper).unwrap_err();
+        assert!(err.starts_with("Pull failed (your files are unchanged): "), "{err}");
+        assert_eq!((state(&a), kept.files()), (before, vec![]));
+        // With no upstream, git says what it always said.
+        git(&a, &["branch", "--unset-upstream"]);
+        let err = pull(&loc, Mode::User, &[], &kept.keeper).unwrap_err();
+        assert!(err.starts_with("Pull failed"), "{err}");
+    }
+
+    #[test]
+    fn a_pull_keeps_staged_content_that_git_would_drop() {
+        let staged: &[u8] = b"staged \xff\r\n\0";
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("s.md", "one\n"), ("gone.md", "one\n")]);
+        send(&b, &[("g", "theirs\n")]);
+        std::fs::write(a.join("s.md"), staged).unwrap();
+        write(&a, "gone.md", "staged too\n");
+        git(&a, &["add", "s.md", "gone.md"]);
+        write(&a, "s.md", "edited\n");
+        std::fs::remove_file(a.join("gone.md")).unwrap();
+        let loc = Loc::Local(a.clone());
+
+        let before = state(&a);
+        let err = pull(&loc, Mode::User, &[], &Kept::new(&a).limited(5)).unwrap_err();
+        assert!(err.contains("nothing was pulled"), "{err}");
+        assert_eq!(state(&a), before);
+
+        let kept = Kept::new(&a);
+        pull(&loc, Mode::User, &[], &kept.keeper).unwrap();
+        assert_eq!(kept.of("s.md"), [text("edited\n"), staged.to_vec()]);
+        assert_eq!(kept.of("gone.md"), [text("staged too\n")]);
+    }
+
+    #[test]
+    fn a_failing_auto_sync_does_not_repeat_staged_content() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("f.md", "one\n"), ("s.md", "one\n")]);
+        send(&b, &[("f.md", "theirs\n")]);
+        save(&a, "f.md", "mine\n");
+        write(&a, "s.md", "staged\n");
+        git(&a, &["add", "s.md"]);
+        write(&a, "s.md", "edited\n");
+        let kept = Kept::new(&a);
+        for _ in 0..3 {
+            // The stash that the failed pull puts back has lost the index: stage again.
+            write(&a, "s.md", "staged\n");
+            git(&a, &["add", "s.md"]);
+            write(&a, "s.md", "edited\n");
+            auto_sync(&Loc::Local(a.clone()), &[], &kept.next_command(), &mut false).unwrap_err();
+        }
+        assert_eq!(kept.of("s.md"), [text("edited\n"), text("staged\n")]);
+    }
+
+    #[test]
+    fn the_size_limit_holds_for_one_operation() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("x.md", "one\n"), ("y.md", "one\n")]);
+        send(&b, &[("g", "theirs\n")]);
+        let (x, y) = ("x".repeat(60), "y".repeat(60));
+        write(&a, "x.md", &x);
+        write(&a, "y.md", &y);
+        let loc = Loc::Local(a.clone());
+        let kept = Kept::new(&a);
+        let before = state(&a);
+        let err = discard(&loc, &[".".into()], &kept.limited(100)).unwrap_err();
+        assert!(err.contains("y.md") && err.contains("size limit") && err.contains("nothing was discarded"), "{err}");
+        assert_eq!(state(&a), before);
+
+        let keeper = kept.limited(100);
+        pull(&loc, Mode::User, &[], &keeper).unwrap();
+        let notice = keeper.take_notice().unwrap();
+        assert!(notice.contains("y.md") && notice.contains("size limit"), "{notice}");
+        assert_eq!((read(&a, "x.md"), read(&a, "y.md")), (x, y));
+
+        // What one operation kept is safe from pruning until it is done.
+        let keeper = kept.limited(1000);
+        discard(&loc, &[".".into()], &keeper).unwrap();
+        kept.history.prune(1_700_000_000, crate::history::Limits { days: 0, max_bytes: 1 }, None).unwrap();
+        assert_eq!((kept.of("x.md").len(), kept.of("y.md").len()), (2, 1));
+    }
+
+    /// NoteDeck rebuilds its own files, so one in the way of a pull is nothing to stop for.
+    #[test]
+    fn a_pull_does_not_stop_for_notedecks_own_files() {
+        for library in ["", "lib"] {
+            let (_t, _bare, a, b) = pair();
+            let own = |rel: &str| if library.is_empty() { rel.to_string() } else { format!("{library}/{rel}") };
+            let (index, nested) = (own(".notedeck/index.db"), own("d/.notedeck/index.db"));
+            share(&a, &b, &[(&index, "theirs\n"), (&own("d/tracked.md"), "one\n"), (&nested, "theirs\n")]);
+            // Upstream puts a file where the folder was.
+            git(&b, &["rm", "-q", "-r", &own("d")]);
+            send(&b, &[(&own("d"), "now a file\n")]);
+            git(&a, &["rm", "-q", "--cached", &index, &nested]);
+            write(&a, ".gitignore", "**/.notedeck/index.db\n");
+            git(&a, &["add", ".gitignore"]);
+            git(&a, &["commit", "-q", "-m", "out of git"]);
+            write(&a, &index, "rebuilt\n");
+            write(&a, &nested, "rebuilt\n");
+            let lib = a.join(library);
+            let kept = Kept::new(&lib);
+            // With other ignored files in that folder, it still stops.
+            write(&a, ".git/info/exclude", "*.png\n");
+            write(&a, &own("d/pic.png"), "only here\n");
+            let before = state(&a);
+            let err = pull(&Loc::Local(lib.clone()), Mode::User, &[], &kept.keeper).unwrap_err();
+            assert!(err.contains("holds files that are not in git"), "{library}: {err}");
+            assert_eq!(state(&a), before);
+            std::fs::remove_file(a.join(own("d/pic.png"))).unwrap();
+
+            auto_sync(&Loc::Local(lib.clone()), &[], &kept.next_command(), &mut false).unwrap();
+            assert_eq!(read(&a, &own("d")), "now a file\n", "{library}");
+            assert!(kept.files().iter().all(|f| !is_own_file(f)), "{:?}", kept.files());
+        }
+    }
+
+    /// A reorganisation that is only staged: git carries all of it through a pull.
+    #[test]
+    fn a_pull_goes_through_with_a_staged_reorganisation() {
+        for case in ["folder to file", "file to folder"] {
+            for (ahead, edited) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (_t, _bare, a, b) = pair();
+                share(&a, &b, &[("lib/d/x.md", "dx\n"), ("lib/topic.md", "topic\n")]);
+                send(&b, &[("g", "theirs\n")]);
+                if ahead {
+                    save(&a, "local", "local\n");
+                }
+                let file = if case == "folder to file" {
+                    git(&a, &["rm", "-q", "-r", "lib/d"]);
+                    write(&a, "lib/d", "staged\n");
+                    git(&a, &["add", "lib/d"]);
+                    "lib/d"
+                } else {
+                    git(&a, &["mv", "lib/topic.md", "t"]);
+                    std::fs::create_dir(a.join("lib/topic.md")).unwrap();
+                    git(&a, &["mv", "t", "lib/topic.md/index.md"]);
+                    "lib/topic.md/index.md"
+                };
+                if edited {
+                    write(&a, file, "edited\n");
+                }
+                let lib = a.join("lib");
+                let kept = Kept::new(&lib);
+                let staged = git(&a, &["diff", "--cached", "--name-status", "--no-renames"]);
+                let content = read(&a, file);
+                // Discard has nothing to do here, and does not stop.
+                if !edited {
+                    discard(&Loc::Local(lib.clone()), &[".".into()], &kept.keeper).unwrap();
+                }
+                pull(&Loc::Local(lib.clone()), Mode::User, &[], &kept.keeper)
+                    .unwrap_or_else(|e| panic!("{case} {ahead} {edited}: {e}"));
+                assert_eq!(read(&a, "g"), "theirs\n");
+                assert_eq!(read(&a, file), content, "{case} {ahead} {edited}");
+                assert_eq!(git(&a, &["diff", "--cached", "--name-status", "--no-renames"]), staged, "{case} {ahead} {edited}");
+                assert!(git(&a, &["stash", "list"]).is_empty());
+                // What was staged and then edited: the index now has the edit, the history the rest.
+                if edited && case == "folder to file" {
+                    assert_eq!(kept.of("d"), [text("edited\n"), text("staged\n")]);
+                }
+            }
+        }
+    }
+
+    /// When upstream changed what was reorganised, git reports a conflict and keeps both.
+    #[test]
+    fn a_staged_reorganisation_that_clashes_keeps_both_sides() {
+        let (_t, _bare, a, b) = pair();
+        share(&a, &b, &[("d/x.md", "dx\n")]);
+        send(&b, &[("d/x.md", "theirs\n")]);
+        git(&a, &["rm", "-q", "-r", "d"]);
+        write(&a, "d", "mine\n");
+        git(&a, &["add", "d"]);
+        let err = pull(&Loc::Local(a.clone()), Mode::User, &[], &Kept::new(&a).keeper).unwrap_err();
+        assert!(err.contains("git stash"), "{err}");
+        assert_eq!(read(&a, "d/x.md"), "theirs\n");
+        assert_eq!(git(&a, &["show", "stash@{0}:d"]), "mine\n");
+    }
+
+    #[test]
+    fn a_staged_reorganisation_with_something_untracked_in_it_still_stops() {
+        for extra in ["untracked", "ignored", "assumed unchanged"] {
+            let (_t, _bare, a, b) = pair();
+            share(&a, &b, &[("topic.md", "topic\n")]);
+            send(&b, &[("g", "theirs\n")]);
+            save(&a, "local", "local\n");
+            git(&a, &["mv", "topic.md", "t"]);
+            std::fs::create_dir(a.join("topic.md")).unwrap();
+            git(&a, &["mv", "t", "topic.md/index.md"]);
+            match extra {
+                "assumed unchanged" => {
+                    git(&a, &["update-index", "--assume-unchanged", "topic.md/index.md"]);
+                    write(&a, "topic.md/index.md", "only here\n");
+                }
+                _ => write(&a, "topic.md/more.md", "only here\n"),
+            }
+            if extra == "ignored" {
+                write(&a, ".git/info/exclude", "more.md\n");
+            }
+            let before = state(&a);
+            let err = pull(&Loc::Local(a.clone()), Mode::User, &[], &Kept::new(&a).keeper).unwrap_err();
+            assert!(err.contains("topic.md is now a folder") && err.contains("Nothing was changed"), "{extra}: {err}");
+            assert_eq!(state(&a), before, "{extra}");
+        }
     }
 }

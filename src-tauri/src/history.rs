@@ -58,6 +58,21 @@ impl Limits {
     }
 }
 
+/// When a snapshot adds a version.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Not within five minutes of the last one, nor when the newest version has the content.
+    Ordinary,
+    /// Always.
+    Forced,
+    /// Unless the newest version has the content for the same reason: for a capture that is
+    /// retried on a timer.
+    Repeatable,
+    /// Unless any version has the content for the same reason: for a second content of one file
+    /// (what is staged), captured before the file itself by something retried on a timer.
+    Staged,
+}
+
 /// What an ordinary snapshot did.
 #[derive(Debug, Default)]
 pub struct Ordinary {
@@ -74,6 +89,8 @@ struct Session {
     taken: HashMap<i64, i64>,
     told: bool,
     pruned: Option<i64>,
+    /// Version id -> how many running operations made it: not to be pruned.
+    held: HashMap<i64, usize>,
 }
 
 pub struct History {
@@ -227,10 +244,10 @@ impl History {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add(&self, library: &str, rel: &str, part: &str, bytes: &[u8], reason: &str, now: i64, ordinary: bool) -> Result<Option<i64>, String> {
+    fn add(&self, library: &str, rel: &str, part: &str, bytes: &[u8], reason: &str, now: i64, kind: Kind) -> Result<Option<i64>, String> {
         let rel = rel_key(rel)?;
         let mut conn = self.open()?;
-        if ordinary {
+        if kind == Kind::Ordinary {
             if let Some(file) = live_file(&conn, library, &rel, part)? {
                 let last = self.session().taken.get(&file).copied();
                 if last.is_some_and(|t| (0..EVERY_SECS).contains(&(now - t))) {
@@ -251,19 +268,36 @@ impl History {
         if !self.blob_path(&hash).is_file() {
             self.write_blob(&hash, bytes)?; // pruned since it was written above
         }
-        if ordinary {
-            // By id, not time: a version made while the clock was wrong must not mislead.
-            let newest: Option<(i64, String)> = tx
-                .query_row("SELECT id, hash FROM versions WHERE file = ?1 ORDER BY id DESC LIMIT 1", [file], |r| Ok((r.get(0)?, r.get(1)?)))
+        // By id, not time: a version made while the clock was wrong must not mislead.
+        let newest: Option<(i64, String, String)> = tx
+            .query_row("SELECT id, hash, reason FROM versions WHERE file = ?1 ORDER BY id DESC LIMIT 1", [file], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+            .map_err(db_err)?;
+        let reusable = |r: &str| match kind {
+            Kind::Ordinary => true,
+            Kind::Repeatable | Kind::Staged => r == reason,
+            Kind::Forced => false,
+        };
+        let same = match newest.filter(|(_, h, r)| *h == hash && reusable(r)) {
+            Some((id, ..)) => Some(id),
+            None if kind == Kind::Staged => tx
+                .query_row(
+                    "SELECT id FROM versions WHERE file = ?1 AND hash = ?2 AND reason = ?3 ORDER BY id DESC LIMIT 1",
+                    params![file, hash, reason],
+                    |r| r.get(0),
+                )
                 .optional()
-                .map_err(db_err)?;
-            if let Some((id, _)) = newest.filter(|(_, h)| *h == hash) {
-                // This content was current until now: its age counts from here.
-                tx.execute("UPDATE versions SET time = MAX(time, ?2) WHERE id = ?1", params![id, now]).map_err(db_err)?;
-                tx.commit().map_err(db_err)?;
-                self.session().taken.insert(file, now);
-                return Ok(Some(id));
-            }
+                .map_err(db_err)?,
+            None => None,
+        };
+        if let Some(id) = same {
+            // This content was current until now: its age counts from here.
+            tx.execute("UPDATE versions SET time = MAX(time, ?2) WHERE id = ?1", params![id, now]).map_err(db_err)?;
+            tx.commit().map_err(db_err)?;
+            self.session().taken.insert(file, now);
+            return Ok(Some(id));
         }
         tx.execute(
             "INSERT INTO versions(file, time, hash, size, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -299,19 +333,25 @@ impl History {
             eprintln!("history: {rel}: larger than the whole size limit, not kept");
             return Ordinary::default();
         }
-        match self.add(library, rel, part, bytes, "save", now, true) {
+        match self.add(library, rel, part, bytes, "save", now, Kind::Ordinary) {
             Ok(taken) => Ordinary { taken, notice: None },
             Err(e) => Ordinary { taken: None, notice: self.failed(rel, &e) },
         }
     }
 
-    /// Keep `bytes` now, whatever was kept before. `Err` when that isn't possible, so that the
-    /// caller can stop instead of destroying the only copy.
+    /// Keep `bytes` now, however recently the file was kept, as a new version. `Err` when that
+    /// isn't possible, so that the caller can stop instead of destroying the only copy.
+    #[cfg(test)]
     pub fn snapshot_forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits) -> Result<i64, String> {
+        self.forced(library, rel, bytes, reason, now, limits, Kind::Forced)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits, kind: Kind) -> Result<i64, String> {
         if limits.too_big(bytes.len()) {
             return Err(format!("{rel} is larger than the whole history size limit"));
         }
-        self.add(library, rel, FILE, bytes, reason, now, false)?.ok_or_else(|| "No version was added".into())
+        self.add(library, rel, FILE, bytes, reason, now, kind)?.ok_or_else(|| "No version was added".into())
     }
 
     /// The versions of a file, newest first (in the order they were made, whatever the clock said).
@@ -398,11 +438,16 @@ impl History {
     /// Apply the limits, then delete content that no version uses. `keep` is a version that
     /// must stay (the one just taken).
     pub fn prune(&self, now: i64, limits: Limits, keep: Option<i64>) -> Result<(), String> {
+        self.prune_keeping(now, limits, keep.into_iter().collect())
+    }
+
+    /// `prune` that leaves `keep`, and what running operations made, whatever the limits say.
+    fn prune_keeping(&self, now: i64, limits: Limits, mut keep: HashSet<i64>) -> Result<(), String> {
         if !self.index_path().try_exists().map_err(|e| e.to_string())? {
             return Ok(());
         }
         let mut conn = self.open()?;
-        let keep = keep.unwrap_or(-1);
+        keep.extend(self.session().held.keys());
         let mut freed = HashSet::new();
         let tx = immediate(&mut conn)?;
         {
@@ -427,7 +472,7 @@ impl History {
             for (id, time, hash, size) in &versions {
                 let expired = oldest.is_some_and(|o| *time < o);
                 let over = limits.max_bytes > 0 && total > limits.max_bytes;
-                if *id == keep || !(expired || over) {
+                if keep.contains(id) || !(expired || over) {
                     continue;
                 }
                 tx.execute("DELETE FROM versions WHERE id = ?1", [id]).map_err(db_err)?;
@@ -538,6 +583,55 @@ fn unlinked_message(skipped: &[(String, String)]) -> Option<String> {
     ))
 }
 
+/// What one operation has kept by force, shared by the clones of its `Keeper`. Together it has
+/// to fit the size limit, and none of it is pruned until the operation is over; then the limits
+/// are applied, once.
+struct Batch {
+    history: Arc<History>,
+    limits: Limits,
+    now: i64,
+    made: Mutex<Made>,
+}
+
+#[derive(Default)]
+struct Made {
+    /// The content counted so far (identical content is stored once) and its size.
+    hashes: HashSet<String>,
+    bytes: u64,
+    versions: HashSet<i64>,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let made = std::mem::take(&mut *self.made.lock().unwrap_or_else(|e| e.into_inner()));
+        if made.versions.is_empty() {
+            return;
+        }
+        let (history, limits, now) = (self.history.clone(), self.limits, self.now);
+        let release = |history: &History, versions: &HashSet<i64>| {
+            let mut session = history.session();
+            for id in versions {
+                if let Some(n) = session.held.get_mut(id) {
+                    *n -= 1;
+                    if *n == 0 {
+                        session.held.remove(id);
+                    }
+                }
+            }
+        };
+        if !history.prune_due(now) {
+            return release(&history, &made.versions);
+        }
+        history.session().pruned = Some(now);
+        std::thread::spawn(move || {
+            release(&history, &made.versions);
+            if let Err(e) = history.prune_keeping(now, limits, made.versions) {
+                eprintln!("history: cannot apply the limits: {e}");
+            }
+        });
+    }
+}
+
 /// The history as a writer of one library's files sees it: a command makes one and hands it to
 /// whatever writes. Clones share the message for the user, which the command shows afterwards.
 /// `rel` is always the library-relative path of the file that is written.
@@ -550,23 +644,40 @@ pub struct Keeper {
     notice: Arc<Mutex<Option<String>>>,
     /// (file, why) for each file whose links were not updated.
     unlinked: Arc<Mutex<Vec<(String, String)>>>,
+    /// Other messages from the writer itself.
+    warnings: Arc<Mutex<Vec<String>>>,
+    batch: Arc<Batch>,
 }
 
 impl Keeper {
     /// `root` is the library's configured path, not an SSH library's local folder.
     pub fn new(history: &Arc<History>, root: &str, limits: Limits, now: i64) -> Keeper {
-        Keeper { history: history.clone(), library: library_key(root), limits, now, notice: Arc::default(), unlinked: Arc::default() }
+        Keeper {
+            history: history.clone(),
+            library: library_key(root),
+            limits,
+            now,
+            notice: Arc::default(),
+            unlinked: Arc::default(),
+            warnings: Arc::default(),
+            batch: Arc::new(Batch { history: history.clone(), limits, now, made: Mutex::default() }),
+        }
     }
 
     /// Something to tell the user once the command is done: history failed, for the first time
-    /// this session, and/or links were not updated (every time).
+    /// this session, links were not updated (every time), and whatever was passed to `warn`.
     pub fn take_notice(&self) -> Option<String> {
         let history = self.notice.lock().unwrap_or_else(|e| e.into_inner()).take();
         let links = unlinked_message(&std::mem::take(&mut *self.unlinked.lock().unwrap_or_else(|e| e.into_inner())));
-        match (history, links) {
-            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
-            (a, b) => a.or(b),
-        }
+        let warnings = std::mem::take(&mut *self.warnings.lock().unwrap_or_else(|e| e.into_inner()));
+        let all: Vec<String> = history.into_iter().chain(links).chain(warnings).collect();
+        (!all.is_empty()).then(|| all.join("\n\n"))
+    }
+
+    /// Something to tell the user once the command is done.
+    pub fn warn(&self, message: String) {
+        eprintln!("history: {message}");
+        self.warnings.lock().unwrap_or_else(|e| e.into_inner()).push(message);
     }
 
     fn tell(&self, message: Option<String>) {
@@ -612,15 +723,43 @@ impl Keeper {
 
     /// Keep `bytes` now, before something that must not happen if this fails.
     pub fn force(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        self.force_as(rel, bytes, reason, Kind::Forced)
+    }
+
+    /// `force` for something that is retried on a timer (auto-sync's pull): the same content
+    /// for the same reason does not add a version each time.
+    pub fn force_repeatable(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        self.force_as(rel, bytes, reason, Kind::Repeatable)
+    }
+
+    /// `force` for content of a file other than what is in it (what is staged), before the file
+    /// itself: retried captures do not add it again.
+    pub fn force_staged(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        self.force_as(rel, bytes, reason, Kind::Staged)
+    }
+
+    fn force_as(&self, rel: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
         let library = self.library.as_ref().map_err(|e| Unkept::Store(e.clone()))?;
-        let taken = self.history.snapshot_forced(library, rel, bytes, reason, self.now, self.limits).map_err(|e| {
+        let hash = hash_of(bytes);
+        let mut made = self.batch.made.lock().unwrap_or_else(|e| e.into_inner());
+        let total = made.bytes + if made.hashes.contains(&hash) { 0 } else { bytes.len() as u64 };
+        if !self.limits.too_big(bytes.len()) && self.limits.max_bytes > 0 && total > self.limits.max_bytes {
+            return Err(Unkept::TooLarge(format!(
+                "{rel}: together with the other files of this operation it is larger than the history size limit"
+            )));
+        }
+        let taken = self.history.forced(library, rel, bytes, reason, self.now, self.limits, kind).map_err(|e| {
             if self.limits.too_big(bytes.len()) {
                 Unkept::TooLarge(e)
             } else {
                 Unkept::Store(e)
             }
         })?;
-        self.prune_after(Some(taken));
+        made.bytes = total;
+        made.hashes.insert(hash);
+        if made.versions.insert(taken) {
+            *self.history.session().held.entry(taken).or_default() += 1;
+        }
         Ok(())
     }
 
@@ -691,6 +830,11 @@ pub(crate) mod testing {
             Kept { key: library_key(&root).unwrap(), history, keeper, dir, root }
         }
 
+        /// A keeper on the same store that cannot keep anything longer than `max_bytes`.
+        pub fn limited(&self, max_bytes: u64) -> Keeper {
+            Keeper::new(&self.history, &self.root, Limits { days: 0, max_bytes }, 1_700_000_000)
+        }
+
         /// From now on the store can't be used.
         pub fn broken(lib: &Path) -> Kept {
             let kept = Kept::new(lib);
@@ -713,6 +857,14 @@ pub(crate) mod testing {
 
         fn read(&self, versions: Vec<HistoryVersion>) -> Vec<Vec<u8>> {
             versions.iter().map(|v| self.history.read(v.id).unwrap()).collect()
+        }
+
+        /// Every path the store has a version of.
+        pub fn files(&self) -> Vec<String> {
+            let conn = self.history.open().unwrap();
+            let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path").unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
         }
 
         pub fn of(&self, rel: &str) -> Vec<Vec<u8>> {
