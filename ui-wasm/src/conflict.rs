@@ -24,10 +24,14 @@ impl Store {
         let Some((root, path)) = self.open_file_path() else { return };
         let Some(api) = self.viewer.get_value().and_then(|v| v.disk) else { return };
         // In a co-editing session the text belongs to everyone; whoever saves next is asked.
-        if api.disk.shared || self.dirty.get_untracked() || !api.disk.changed_outside(&path).await {
+        if api.disk.shared || !api.disk.changed_outside(&path).await || !self.is_current(root, &path) {
             return;
         }
-        if self.dirty.get_untracked() || !self.is_current(root, &path) {
+        if self.dirty.get_untracked() {
+            // Captured lines join the typed text; anything else is asked about on saving.
+            if let Some(absorb) = &api.absorb {
+                absorb().await;
+            }
             return;
         }
         if let Some(reload) = &api.reload {
@@ -50,6 +54,27 @@ impl Store {
         let Some((root, path)) = self.open_file_path() else { return false };
         let Some(viewer) = self.viewer.get_value() else { return false };
         let (Some(api), Some(save)) = (viewer.disk, viewer.save) else { return false };
+        // Only captured lines were added meanwhile: keep both, without asking.
+        if let Some(absorb) = &api.absorb {
+            if absorb().await {
+                match save().await {
+                    Ok(true) => {
+                        self.conflict_seen.set_value(None);
+                        self.save_failed.set(false);
+                        return true;
+                    }
+                    Ok(false) => return false,
+                    Err(e) => match e.strip_prefix(CONFLICT_PREFIX) {
+                        Some(now) => version = now.to_string(),
+                        None => {
+                            self.save_failed.set(true);
+                            toast(format!("Save failed: {e}"), "error");
+                            return false;
+                        }
+                    },
+                }
+            }
+        }
         let mut diff: Option<String> = None;
         // Why "Keep mine" could not go ahead, shown when the dialog comes back.
         let mut refused: Option<String> = None;

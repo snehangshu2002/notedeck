@@ -14,6 +14,7 @@ license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'hicolor-icon-theme')
 makedepends=('cargo')
 optdepends=(
+  'libayatana-appindicator: tray icon'
   'openssh: libraries on other computers (SSH) and live co-editing'
   'git: source control panel'
   'python: Jupyter kernels'

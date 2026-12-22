@@ -1,11 +1,14 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
 mod commands;
 mod confine;
 mod convert;
+mod daily;
 mod db;
 mod drafts;
+mod desktop;
 mod embeds;
 mod fsutil;
 mod indexer;
@@ -29,6 +32,7 @@ mod history;
 mod docx;
 mod pptx;
 mod sheets;
+mod spool;
 mod synctex;
 mod texroot;
 mod theme;
@@ -56,6 +60,7 @@ fn askpass_main() {
 fn main() {
     askpass_main();
     pdftext::helper_main();
+    let show_capture = capture::main_hook();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -63,7 +68,7 @@ fn main() {
             let app = ctx.app_handle().clone();
             std::thread::spawn(move || responder.respond(protocol::handle(&app, &request)));
         })
-        .setup(|app| {
+        .setup(move |app| {
             let st = state::AppState::load(app.handle())?;
             let roots = st.roots();
             st.history.prune_in_background(db::now(), st.history_limits(), None);
@@ -77,6 +82,8 @@ fn main() {
             app.manage(collab::Collab::default());
             app.manage(git::GitSync::default());
             git::start_auto_sync(app.handle().clone());
+            desktop::start(app.handle(), show_capture)?;
+            desktop::tray(app.handle());
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -218,6 +225,14 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        desktop::daily_today,
+        desktop::daily_templates,
+        desktop::daily_expand,
+        desktop::daily_create,
+        desktop::set_daily_setting,
+        desktop::capture_open,
+        desktop::capture_submit,
+        desktop::capture_status,
         commands::reindex,
         debug_log,
     ]);
@@ -349,6 +364,14 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        desktop::daily_today,
+        desktop::daily_templates,
+        desktop::daily_expand,
+        desktop::daily_create,
+        desktop::set_daily_setting,
+        desktop::capture_open,
+        desktop::capture_submit,
+        desktop::capture_status,
         commands::reindex,
     ]);
 

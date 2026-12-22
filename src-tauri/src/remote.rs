@@ -205,6 +205,9 @@ pub struct RemoteLib {
     old_local: PathBuf,
     tree: Mutex<Option<Vec<Node>>>,
     stopped: AtomicBool,
+    /// Held from the version check to the write, so two saves in this app (an editor's and a
+    /// captured line's) can't both pass the check.
+    saving: Mutex<()>,
     /// Last connection error, shown in the UI while the server can't be reached.
     pub last_error: Mutex<Option<String>>,
 }
@@ -224,6 +227,7 @@ impl RemoteLib {
             old_local: cache_dir.join("remote").join(id.to_string()),
             tree: Mutex::new(None),
             stopped: AtomicBool::new(false),
+            saving: Mutex::new(()),
             last_error: Mutex::new(None),
         }
     }
@@ -354,6 +358,7 @@ impl RemoteLib {
             return Err("Invalid path".into());
         }
         let p = self.abs(rel)?;
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         let mut old = None;
         if expected.is_some() {
             old = self.read_opt(rel)?;

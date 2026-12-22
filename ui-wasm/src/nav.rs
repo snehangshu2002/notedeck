@@ -109,6 +109,7 @@ impl Store {
         });
         self.refresh_all().await;
         self.bind_events().await;
+        self.listen_daily().await;
         // A window made for one tab shows just that; the saved tabs belong to the main window.
         if let Some(t) = crate::tauri::window_target() {
             self.reveal_in_tree(t.root, &t.path);

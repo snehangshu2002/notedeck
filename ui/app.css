@@ -3928,3 +3928,13 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .draft-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .draft-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .draft-row small { display: block; color: var(--fg-muted); }
+
+/* Daily notes: the quick capture window, and text settings. */
+.capture { display: flex; flex-direction: column; gap: 8px; height: 100vh; padding: 12px; box-sizing: border-box; background: var(--bg); color: var(--fg); }
+.capture p { margin: 0; font-size: 12px; }
+.capture textarea { flex: 1; min-height: 0; resize: none; padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-elev); color: var(--fg); font: inherit; outline: none; }
+.capture textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.capture-status { color: var(--danger); }
+.capture-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.set-control input[type="text"] { height: 32px; width: 220px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); outline: none; }
+.set-control input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }

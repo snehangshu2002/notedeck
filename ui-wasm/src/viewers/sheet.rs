@@ -1341,6 +1341,7 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
         save: Some(Rc::new(move || -> LocalFuture<Result<bool, String>> { Box::pin(save_sh.clone().save()) })),
         set_path: Some(Rc::new(move |p| *path_sh.path.borrow_mut() = p)),
         disk: Some(DiskApi {
+            absorb: None,
             disk: sh.disk.clone(),
             mine: None,
             draft: Some(Rc::new(move || draft_sh.draft())),

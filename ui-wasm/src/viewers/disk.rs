@@ -159,6 +159,9 @@ pub struct DiskApi {
     pub reload: Option<Rc<dyn Fn() -> LocalFuture<Result<(), String>>>>,
     /// Mounting the viewer again without asking loses nothing (a running kernel would be lost).
     pub can_remount: Rc<dyn Fn() -> bool>,
+    /// Add lines captured from outside to the editor's text, keeping what was typed. False when
+    /// the file changed in another way.
+    pub absorb: Option<Rc<dyn Fn() -> LocalFuture<bool>>>,
     /// Save the user's version under another path.
     pub save_copy: Rc<dyn Fn(String) -> LocalFuture<Result<(), String>>>,
 }
@@ -190,6 +193,7 @@ impl DiskApi {
                 })
             })),
             can_remount: Rc::new(|| true),
+            absorb: None,
             save_copy: Rc::new(move |to| {
                 let content = get();
                 Box::pin(async move {

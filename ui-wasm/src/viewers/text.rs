@@ -232,7 +232,10 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
 pub fn editor_disk_api(ctx: &ViewerCtx, disk: Rc<Disk>, path: Rc<RefCell<String>>, original: Rc<RefCell<String>>, ed: EditorHandle) -> DiskApi {
     let on_dirty = ctx.on_dirty.clone();
     let ed_get = ed.clone();
-    DiskApi::text(
+    let now = path.clone();
+    crate::daily::editor_mounted(ctx.root, Rc::new(move || now.borrow().clone()), disk.clone(), ed.clone());
+    let absorb = crate::daily::absorber(ctx, disk.clone(), path.clone(), original.clone(), ed.clone());
+    let mut api = DiskApi::text(
         ctx.root,
         disk,
         Rc::new(move || path.borrow().clone()),
@@ -244,7 +247,9 @@ pub fn editor_disk_api(ctx: &ViewerCtx, disk: Rc<Disk>, path: Rc<RefCell<String>
             ed.set_value(&text, true);
             on_dirty(false);
         }),
-    )
+    );
+    api.absorb = Some(absorb);
+    api
 }
 
 #[component]
