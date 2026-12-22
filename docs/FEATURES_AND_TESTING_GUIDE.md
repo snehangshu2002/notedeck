@@ -335,6 +335,27 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 7. Tasks and Calendar
+
+### What it does
+- Lists every `- [ ]` / `- [x]` line of your Markdown notes (not those in code blocks, comments or front matter).
+- Dates: due `📅 2026-01-31` or `due:2026-01-31`, scheduled `⏳`, done `✅`. A task without a due date is grouped by its scheduled date. A date that does not exist counts as no date.
+- Open with the **Tasks** / **Calendar** buttons on the activity rail, or **Open tasks** / **Open calendar** in `Ctrl+K`. Weeks start on Monday.
+- Ticking changes only the `[ ]` of that line (no `✅` date is added or removed, as when ticking in the note). Changing a date rewrites only the due date.
+- If NoteDeck cannot be certain which line is meant, it changes nothing and says so.
+- SSH libraries: tasks are listed but cannot be changed from these pages.
+
+### How to test it
+1. Add a note with `- [ ] today 📅` and today's date, one with a past date, one with a future date, one without, and one `- [x]` line.
+   - [ ] Each appears under the matching tab, and the counts are right.
+2. **Tick and date:**
+   - [ ] Tick a task; open the note: only that line changed.
+   - [ ] Click its date, enter another date, save; only the date changed. Enter `2026-02-30`: the dialog says it is not a date.
+3. **Open at the line:** click a task's text; the note opens in the editor on that line.
+4. **Calendar:** switch Month / Week; tasks sit on their due dates; a day with `Daily/YYYY-MM-DD.md` has a **Daily note** button.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).
