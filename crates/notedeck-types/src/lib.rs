@@ -76,6 +76,35 @@ pub struct Config {
     pub git_sync_interval: u32,
     /// Main documents chosen for LaTeX projects or files (latex).
     pub latex_mains: Vec<LatexMain>,
+    /// Version history: days a version is kept (0: no age limit). Not written when it is the
+    /// default, so a config file only holds limits that were changed.
+    #[serde(skip_serializing_if = "is_default_history_days")]
+    pub history_days: u32,
+    /// Version history: largest total size in MB (0: no size limit).
+    #[serde(skip_serializing_if = "is_default_history_max_mb")]
+    pub history_max_mb: u32,
+}
+
+const HISTORY_DAYS: u32 = 30;
+const HISTORY_MAX_MB: u32 = 1024;
+
+fn is_default_history_days(days: &u32) -> bool {
+    *days == HISTORY_DAYS
+}
+
+fn is_default_history_max_mb(mb: &u32) -> bool {
+    *mb == HISTORY_MAX_MB
+}
+
+/// One earlier version of a file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HistoryVersion {
+    pub id: i64,
+    /// Unix time, in seconds.
+    pub time: i64,
+    pub size: u64,
+    /// Why it was kept: "save", or what was about to happen.
+    pub reason: String,
 }
 
 /// A main document chosen by hand in the LaTeX editor.
@@ -106,6 +135,8 @@ impl Default for Config {
             git_auto_sync: Vec::new(),
             git_sync_interval: 60,
             latex_mains: Vec::new(),
+            history_days: HISTORY_DAYS,
+            history_max_mb: HISTORY_MAX_MB,
         }
     }
 }

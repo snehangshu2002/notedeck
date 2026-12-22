@@ -24,6 +24,7 @@ mod remote;
 mod sftp;
 mod collab;
 mod git;
+mod history;
 mod docx;
 mod pptx;
 mod sheets;
@@ -64,6 +65,7 @@ fn main() {
         .setup(|app| {
             let st = state::AppState::load(app.handle())?;
             let roots = st.roots();
+            st.history.prune_in_background(db::now(), st.history_limits(), None);
             app.manage(st);
             app.manage(protocol::PreviewStore::default());
             app.manage(protocol::DocMediaStore::default());
@@ -104,6 +106,7 @@ fn main() {
         commands::list_tree,
         commands::read_text,
         commands::write_text,
+        commands::history_list,
         commands::file_version,
         commands::diff_with_disk,
         commands::copy_name,
@@ -221,6 +224,7 @@ fn main() {
         commands::list_tree,
         commands::read_text,
         commands::write_text,
+        commands::history_list,
         commands::file_version,
         commands::diff_with_disk,
         commands::copy_name,

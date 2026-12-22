@@ -6,18 +6,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::library::{self, check_name, move_path, unique_path};
 use crate::state::{to_rel, AppState, Loc};
 use notedeck_types::{
     Backlink, BookInfo, CompileResult, Config, CustomTheme, DiffLine, DocxPreview, EmbedContent, EngineInfo, Entry,
-    ExportResult, FolderViewResult, GraphData, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
+    ExportResult, FolderViewResult, GraphData, HistoryVersion, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, fsutil, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
+use crate::{convert, db, docx, embeds, fsutil, history, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -424,6 +424,7 @@ pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R
 
 #[tauri::command]
 pub async fn write_text(
+    app: AppHandle,
     state: State<'_, AppState>,
     root: u32,
     path: String,
@@ -431,7 +432,31 @@ pub async fn write_text(
     expected: String,
 ) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || loc.save_text(&path, &content, Some(&expected))).await
+    let root_path = state.root_string(root)?;
+    let (history, limits) = (state.history.clone(), state.history_limits());
+    blocking(move || {
+        let (version, notice) =
+            history::save_text(&history, &loc, &root_path, &path, &content, Some(&expected), db::now(), limits)?;
+        if let Some(message) = notice {
+            // Does not wait for the answer: the save is done and must return.
+            app.dialog().message(message).title("Version history").kind(MessageDialogKind::Warning).show(|_| {});
+        }
+        Ok(version)
+    })
+    .await
+}
+
+/// Earlier versions of a file, newest first.
+#[tauri::command]
+pub async fn history_list(state: State<'_, AppState>, root: u32, path: String) -> R<Vec<HistoryVersion>> {
+    if state.is_remote(root) {
+        crate::remote::rel_parts(&path)?;
+    } else {
+        state.resolve(root, &path)?;
+    }
+    let root_path = state.root_string(root)?;
+    let history = state.history.clone();
+    blocking(move || history.list(&history::library_key(&root_path)?, &path)).await
 }
 
 /// Version of the file as stored now; `None` when it is gone.

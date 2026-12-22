@@ -9,6 +9,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::db;
 use crate::fsutil;
+use crate::history::{History, Limits};
 use crate::remote::{self, RemoteLib, RemoteSpec};
 use crate::watcher::WatchHandle;
 
@@ -22,6 +23,8 @@ pub struct AppState {
     config_path: PathBuf,
     pub cache_dir: PathBuf,
     data_dir: PathBuf,
+    /// Earlier versions of the files of all libraries.
+    pub history: Arc<History>,
     /// Something to tell the user once the window is up.
     pub notice: Mutex<Option<String>>,
     dbs: Mutex<HashMap<u32, Db>>,
@@ -49,6 +52,7 @@ impl AppState {
             config: Mutex::new(config),
             config_path,
             cache_dir,
+            history: Arc::new(History::new(data_dir.join("history"))),
             data_dir,
             notice: Mutex::new(notice),
             dbs: Mutex::new(HashMap::new()),
@@ -67,7 +71,11 @@ impl AppState {
         self.config.lock().unwrap_or_else(|e| e.into_inner()).roots.clone()
     }
 
-    fn root_string(&self, id: u32) -> Result<String, String> {
+    pub fn history_limits(&self) -> Limits {
+        Limits::of(&self.config.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn root_string(&self, id: u32) -> Result<String, String> {
         self.config
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -219,11 +227,18 @@ impl Loc {
 
     /// `save` for text, refusing to replace a file that isn't UTF-8: the editor only had an
     /// approximation of it.
+    ///
+    /// Also returns the content read just before saving (`None`: there was no file), for the
+    /// version history.
+    pub fn save_text_replacing(&self, rel: &str, text: &str, expected: Option<&str>) -> Result<(String, Option<Vec<u8>>), String> {
+        let old = self.read_opt(rel)?.map(fsutil::utf8).transpose()?;
+        let version = self.save(rel, text.as_bytes(), expected)?;
+        Ok((version, old.map(String::into_bytes)))
+    }
+
+    #[cfg(test)]
     pub fn save_text(&self, rel: &str, text: &str, expected: Option<&str>) -> Result<String, String> {
-        if let Some(cur) = self.read_opt(rel)? {
-            fsutil::utf8(cur)?;
-        }
-        self.save(rel, text.as_bytes(), expected)
+        self.save_text_replacing(rel, text, expected).map(|(version, _)| version)
     }
 }
 
@@ -354,6 +369,12 @@ mod tests {
         assert!(cfg.open_tabs.is_empty());
         assert_eq!(cfg.latex_engine, "auto");
         assert!(!cfg.adjacent_sidecars);
+    }
+
+    #[test]
+    fn an_old_config_gets_the_history_limits() {
+        let cfg: Config = serde_json::from_str(r#"{"roots":[],"next_id":2,"theme":"dark","latex_mains":[]}"#).unwrap();
+        assert_eq!((cfg.history_days, cfg.history_max_mb), (30, 1024));
     }
 
     #[test]
