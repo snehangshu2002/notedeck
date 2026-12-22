@@ -181,6 +181,15 @@
       el.appendChild(btn);
     }
   }
+  // Let the page breathe between diagrams. Not with setTimeout: WebKit slows the timers of a
+  // frame that is off screen (export and print) to one a second.
+  function pause() {
+    return new Promise(function(done) {
+      var c = new MessageChannel();
+      c.port1.onmessage = function() { done(); };
+      c.port2.postMessage(0);
+    });
+  }
   // Draw every diagram not yet drawn in the current theme, one after another. A failed one
   // shows its message and source; the others still come.
   function renderMermaid(after, still) {
@@ -200,7 +209,7 @@
             if (!el.isConnected) return;
             if (i >= MMD_MAX_BLOCKS) { el.ndTheme = theme; return showSource(el, source, "Too many diagrams in one page."); }
             var hit = mmdCache.get(key);
-            var got = hit ? Promise.resolve(hit) : new Promise(function(next) { setTimeout(next, 0); })
+            var got = hit ? Promise.resolve(hit) : pause()
               .then(function() { return drawSvg(source, theme); });
             return got.then(function(r) {
               if (mmdCache.size > 100) mmdCache.clear();
@@ -460,7 +469,10 @@
       sizeRaf = null;
       var de = document.documentElement;
       var body = document.body;
-      var h = Math.ceil(Math.max(de ? de.scrollHeight : 0, body ? body.scrollHeight : 0));
+      // A diagram's own frame follows its content both ways; the window's height would keep it
+      // from ever getting smaller.
+      var h = de && de.hasAttribute("data-nd-fit") && body ? Math.ceil(body.offsetHeight)
+        : Math.ceil(Math.max(de ? de.scrollHeight : 0, body ? body.scrollHeight : 0));
       if (h === lastPostedHeight || h <= 0) return;
       lastPostedHeight = h;
       try {

@@ -465,7 +465,7 @@ pub async fn stage_diagram(source: String, theme: String) -> String {
     let css = markdown_css().await.unwrap_or_default();
     let token = next_token();
     let doc = format!(
-        r#"<!DOCTYPE html><html data-theme="{}"><head><meta charset="utf-8"><style>{css}</style><style>html, body {{ margin: 0; padding: 0; max-width: none; overflow: hidden; background: transparent; }} .nd-mermaid {{ margin: 0; padding: 8px 0; }}</style></head><body><div class="nd-mermaid"><pre class="nd-mermaid-src"><code>{}</code></pre></div></body><script src="{}" data-nd-token="{}"></script></html>"#,
+        r#"<!DOCTYPE html><html data-nd-fit data-theme="{}"><head><meta charset="utf-8"><style>{css}</style><style>html, body {{ margin: 0; padding: 0; max-width: none; overflow: hidden; background: transparent; }} .nd-mermaid {{ margin: 0; padding: 8px 0; }}</style></head><body><div class="nd-mermaid"><pre class="nd-mermaid-src"><code>{}</code></pre></div></body><script src="{}" data-nd-token="{}"></script></html>"#,
         esc(&theme),
         esc(&source),
         esc(&note_bridge_url()),
