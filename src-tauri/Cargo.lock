@@ -2953,6 +2953,7 @@ dependencies = [
  "comrak",
  "dirs 7.0.0",
  "flate2",
+ "gtk",
  "jupyter-protocol",
  "jupyter-zmq-client",
  "libc",

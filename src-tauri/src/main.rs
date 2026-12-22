@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod clipboard;
 mod bulk;
 mod commands;
 mod confine;
@@ -149,6 +150,7 @@ fn main() {
         commands::copy_name,
         commands::startup_notice,
         commands::read_bytes,
+        clipboard::clipboard_image,
         images::add_image,
         images::add_image_files,
         commands::create_folder,
@@ -307,6 +309,7 @@ fn main() {
         commands::copy_name,
         commands::startup_notice,
         commands::read_bytes,
+        clipboard::clipboard_image,
         images::add_image,
         images::add_image_files,
         commands::create_folder,

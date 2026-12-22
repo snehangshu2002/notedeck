@@ -48,6 +48,7 @@ libc = "0.2"
 # Same major version as tauri/wry, to reach the settings of the webview they create.
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3.1"
+gtk = "0.19"
 
 [dev-dependencies]
 jupyter-zmq-client = { version = "3", features = ["test-kernel"] }

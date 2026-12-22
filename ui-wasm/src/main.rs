@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod bulk;
+mod clipboard;
 #[cfg(debug_assertions)]
 mod debug;
 mod conflict;

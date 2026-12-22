@@ -316,6 +316,23 @@ fn before_caret(area: &web_sys::HtmlTextAreaElement) -> String {
     js_sys::JsString::from(area.value()).slice(0, caret_of(area)).into()
 }
 
+/// WebKitGTK has no undo keys of its own in text fields.
+fn undo_key(ev: web_sys::KeyboardEvent) {
+    if !(ev.ctrl_key() || ev.meta_key()) || ev.alt_key() {
+        return;
+    }
+    let command = match (ev.key().to_ascii_lowercase().as_str(), ev.shift_key()) {
+        ("z", false) => "undo",
+        ("z", true) | ("y", false) => "redo",
+        _ => return,
+    };
+    ev.prevent_default();
+    let doc = crate::util::document();
+    if let Ok(run) = js_sys::Reflect::get(&doc, &"execCommand".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+        let _ = run.call1(&doc, &command.into());
+    }
+}
+
 /// `document.execCommand("insertText")`: false when the field did not take it.
 fn typed(area: &web_sys::HtmlTextAreaElement, text: &str) -> bool {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return false };
@@ -467,6 +484,7 @@ pub fn NotesDrawer() -> impl IntoView {
             </div>
             <div class="notes-body" hidden=move || active_tab.get() != NotesTab::Note>
                 <textarea node_ref=note_area on:paste=move |ev| store.paste_into_note(ev.unchecked_into())
+                    on:keydown=undo_key
                     id="notes-editor" class="notes-editor" placeholder="Notes on this file, in Markdown" spellcheck="true"
                     hidden=move || store.notes_preview.get()
                     prop:value=move || store.notes_body.get() on:input=on_input></textarea>

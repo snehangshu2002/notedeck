@@ -28,6 +28,7 @@ pub fn App() -> impl IntoView {
     #[cfg(debug_assertions)]
     crate::debug::install(store);
     crate::keys::install(store);
+    crate::clipboard::install(store);
     crate::viewstate::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
