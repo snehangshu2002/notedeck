@@ -17,6 +17,7 @@ mod findbar;
 mod folder;
 mod folder_views;
 mod git_panel;
+mod google;
 mod graph;
 mod image_drop;
 mod keys;

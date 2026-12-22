@@ -36,6 +36,7 @@ mod saved;
 mod sftp;
 mod collab;
 mod git;
+mod google;
 mod history;
 mod docx;
 mod pptx;
@@ -97,6 +98,7 @@ fn main() {
             app.manage(unsaved::Unsaved::default());
             app.manage(git::GitSync::default());
             app.manage(bulk::BulkState::default());
+            app.manage(google::init(app.handle())?);
             git::start_auto_sync(app.handle().clone());
             desktop::start(app.handle(), show_capture)?;
             desktop::tray(app.handle());
@@ -269,6 +271,12 @@ fn main() {
         desktop::capture_open,
         desktop::capture_submit,
         desktop::capture_status,
+        google::google_status,
+        google::google_connect,
+        google::google_cancel_connect,
+        google::google_disconnect,
+        google::google_save_client,
+        google::google_remove_client,
         commands::reindex,
         debug_log,
     ]);
@@ -428,6 +436,12 @@ fn main() {
         desktop::capture_open,
         desktop::capture_submit,
         desktop::capture_status,
+        google::google_status,
+        google::google_connect,
+        google::google_cancel_connect,
+        google::google_disconnect,
+        google::google_save_client,
+        google::google_remove_client,
         commands::reindex,
     ]);
 

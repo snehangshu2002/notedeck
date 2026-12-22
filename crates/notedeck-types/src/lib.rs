@@ -7,6 +7,7 @@
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
 pub mod daily;
+pub mod google;
 
 mod bulk;
 pub use bulk::*;
@@ -121,6 +122,12 @@ pub struct Config {
     /// Pasted and dropped pictures go beside the note instead of into its `assets` folder.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub images_beside_note: bool,
+    /// The user's own Google OAuth client ID ("": the one built into NoteDeck, if any).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub google_client_id: String,
+    /// The secret of that client is in the system keyring (the secret itself is never here).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub google_client_secret_saved: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -244,6 +251,8 @@ impl Default for Config {
             inbox_file: "Inbox.md".into(),
             saved_searches: Vec::new(),
             images_beside_note: false,
+            google_client_id: String::new(),
+            google_client_secret_saved: false,
         }
     }
 }
@@ -890,6 +899,9 @@ mod tests {
     fn config_defaults_match_the_backend() {
         let c: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(c, Config::default());
+        // Fields added for Google sign-in: absent from old files, and not written while unused.
+        assert!(c.google_client_id.is_empty() && !c.google_client_secret_saved);
+        assert!(!serde_json::to_string(&c).unwrap().contains("google"));
         assert_eq!((c.next_id, c.theme.as_str(), c.font_size, c.sidebar_width), (1, "system", 15, 290));
         assert!(c.autosave);
         assert_eq!((c.default_editor_mode.as_str(), c.latex_engine.as_str()), ("view", "auto"));

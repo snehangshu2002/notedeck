@@ -41,6 +41,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "7"
 ammonia = "4"
 base64 = "0.22"
+# Google sign-in and (later) sync. TLS is rustls with ring, so no system OpenSSL is needed.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json", "form", "query", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+keyring-core = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -49,6 +53,11 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3.1"
 gtk = "0.19"
+# The keyring (Secret Service) over D-Bus, with pure Rust crypto.
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1"
 
 [dev-dependencies]
 jupyter-zmq-client = { version = "3", features = ["test-kernel"] }

@@ -19,6 +19,7 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("daily", "Daily notes", "clock"),
     ("libraries", "Libraries", "library"),
     ("history", "History", "clock"),
+    ("google", "Google", "sync"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
 
@@ -191,6 +192,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             Some("daily") => view! { <crate::daily::DailyPage/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
                             Some("history") => view! { <HistoryPage/> }.into_any(),
+                            Some("google") => view! { <crate::google::GooglePage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),
                         }}
                     </div>

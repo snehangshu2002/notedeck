@@ -3983,8 +3983,20 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .capture textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .capture-status { color: var(--danger); }
 .capture-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.set-control input[type="text"] { height: 32px; width: 220px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); outline: none; }
-.set-control input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.set-control input[type="text"], .set-control input[type="password"] { height: 32px; width: 220px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); outline: none; }
+.set-control input[type="text"]:focus, .set-control input[type="password"]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* Settings › Google. */
+.google-box { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 12px 0; }
+.google-box p { margin: 0; }
+.google-parts { display: flex; gap: 18px; }
+.google-parts label { display: flex; align-items: center; gap: 6px; }
+.google-parts input { margin: 0; accent-color: var(--accent); }
+.google-email { overflow-wrap: anywhere; }
+.google-notice { margin: 8px 0; padding: 8px 12px; line-height: 1.5; border-left: 3px solid var(--accent); background: var(--bg-sunken); }
+.google-notice.error { border-left-color: var(--danger); }
+.google-advanced { margin-top: 18px; }
+.google-guide { margin: 0; padding-left: 20px; line-height: 1.6; color: var(--fg-muted); }
 
 /* Bulk changes: find and replace in all files. */
 .bulk-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
