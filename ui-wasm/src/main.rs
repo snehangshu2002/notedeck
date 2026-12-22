@@ -49,7 +49,8 @@ fn main() {
     if daily::is_capture_window() {
         mount_to_body(daily::CaptureApp);
     } else {
-        export::detect_pandoc();
         mount_to_body(app::App);
+        // After mounting, which sets up what `spawn` needs.
+        export::detect_pandoc();
     }
 }
