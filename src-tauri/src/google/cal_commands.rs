@@ -1,7 +1,8 @@
-//! The commands of the Calendar pages. None of them waits for Google: what is missing is
-//! fetched in the background, and `google-changed` says when to ask again.
+//! The commands of the Calendar pages. None of them waits for Google (but the form of a whole
+//! series): what is missing is fetched, and a change is sent, in the background, and
+//! `google-changed` says when to ask again.
 
-use notedeck_types::calendar::{CalendarInfoList, EventDetail, EventList};
+use notedeck_types::calendar::{CalendarInfoList, EventDetail, EventDraft, EventList, EventSave, EventScope};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -114,4 +115,60 @@ pub async fn google_open_event(app: AppHandle, calendar: String, id: String) -> 
         return Ok(());
     }
     handle.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// `work` on the account's calendar, off the main thread.
+async fn changing<T: Send + 'static>(app: AppHandle, work: impl FnOnce(&AppHandle, &Gate) -> R<T> + Send + 'static) -> R<T> {
+    let google = app.state::<Managed>().get()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let gate = Gate::new(&google).map_err(|e| e.to_string())?.ok_or("Google Calendar is not connected")?;
+        work(&app, &gate)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Something was queued: send it, and show it.
+fn queued(app: &AppHandle, gate: &Gate) {
+    app.state::<Engine>().request_calendar();
+    gate.google.notify();
+}
+
+/// The form of a new event on `date` (`times`: from and to, in minutes; none: all day), or of
+/// the event `id`.
+#[tauri::command]
+pub async fn google_event_form(
+    app: AppHandle,
+    calendar: String,
+    id: Option<String>,
+    scope: EventScope,
+    date: String,
+    times: Option<(u32, u32)>,
+) -> R<EventDraft> {
+    changing(app, move |_, gate| match id {
+        None => gate.new_event(&date, times, &local_offset),
+        Some(id) => gate.draft(&calendar, &id, scope, &local_offset),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn google_event_save(app: AppHandle, save: EventSave) -> R<()> {
+    changing(app, move |app, gate| {
+        gate.save(&save, &local_offset)?;
+        queued(app, gate);
+        Ok(())
+    })
+    .await
+}
+
+/// The user has confirmed it.
+#[tauri::command]
+pub async fn google_event_delete(app: AppHandle, delete: EventSave) -> R<()> {
+    changing(app, move |app, gate| {
+        gate.delete_event(&delete)?;
+        queued(app, gate);
+        Ok(())
+    })
+    .await
 }

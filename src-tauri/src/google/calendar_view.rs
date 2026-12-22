@@ -5,7 +5,9 @@ use chrono::{Offset, TimeZone};
 use notedeck_types::calendar::{CalEvent, CalendarInfo, EventDetail, Guest, GuestResponse};
 use notedeck_types::{add_days, day_number};
 
+use super::cal_queue::{Shown, EDIT};
 use super::cal_store::{CalRow, EventRow};
+use super::cal_write;
 use super::calendar_api::GAttendee;
 use super::html_text;
 use super::store::Store;
@@ -73,10 +75,15 @@ pub fn item(e: &EventRow, c: &CalRow, offset: Offsets) -> CalEvent {
         start_min,
         end_day,
         end_min,
+        ..CalEvent::default()
     }
 }
 
-/// The events of the shown calendars on the local days `from..=to`, in the order they are shown.
+fn marked(shown: &Shown, c: &CalRow, offset: Offsets) -> CalEvent {
+    CalEvent { waiting: shown.waiting, problem: shown.problem, ..item(&shown.row, c, offset) }
+}
+
+/// The events of the shown calendars, with the waiting changes, on the local days `from..=to`, in the order they are shown.
 pub fn between(s: &Store, sub: &str, from: &str, to: &str, offset: Offsets) -> Result<Vec<CalEvent>, String> {
     let (Some(a), Some(b)) = (day_number(from), day_number(to)) else { return Err("Not a date".into()) };
     if b < a || b - a > 62 {
@@ -85,10 +92,17 @@ pub fn between(s: &Store, sub: &str, from: &str, to: &str, offset: Offsets) -> R
     let calendars = s.calendars(sub)?;
     // Two days around, whatever the zone is.
     let instants = ((a - day_number("1970-01-01").unwrap_or(0) - 2) * 86_400, (b - day_number("1970-01-01").unwrap_or(0) + 3) * 86_400);
-    let mut out: Vec<CalEvent> = s
-        .events_around(sub, instants, (from, &add_days(to, 1)))?
+    let mut rows = s.events_around(sub, instants, (from, &add_days(to, 1)))?;
+    let ops = s.ops(sub)?;
+    // A change can move an event into these days from outside them.
+    for o in ops.iter().filter(|o| o.kind == EDIT) {
+        if !rows.iter().any(|r| r.calendar == o.calendar && r.id == o.event) {
+            rows.extend(s.event(sub, &o.calendar, &o.event)?);
+        }
+    }
+    let mut out: Vec<CalEvent> = super::cal_queue::overlay(rows, &ops)
         .iter()
-        .filter_map(|e| Some(item(e, calendars.iter().find(|c| c.id == e.calendar)?, offset)))
+        .filter_map(|e| Some(marked(e, calendars.iter().find(|c| c.shown && c.id == e.row.calendar)?, offset)))
         .filter(|e| {
             let (first, last) = e.days();
             first.as_str() <= to && last.as_str() >= from
@@ -109,14 +123,20 @@ fn response(status: &str) -> GuestResponse {
 
 pub fn detail(s: &Store, sub: &str, calendar: &str, id: &str, offset: Offsets) -> Result<Option<EventDetail>, String> {
     let Some(c) = s.calendars(sub)?.into_iter().find(|c| c.id == calendar && c.shown) else { return Ok(None) };
-    let Some(e) = s.event(sub, calendar, id)? else { return Ok(None) };
-    let event = item(&e, &c, offset);
+    let Some(shown) = s.shown_event(sub, calendar, id)? else { return Ok(None) };
+    let event = marked(&shown, &c, offset);
+    let e = shown.row;
+    let read_only = cal_write::read_only(&e, &c);
     let mut out = EventDetail {
         start_ts: e.start_ts,
         end_ts: e.end_ts,
         zone: e.zone.clone(),
         calendar_name: c.name.clone(),
         can_open: web_link(&e.html_link).is_some(),
+        editable: read_only.is_none() && !event.busy,
+        read_only: read_only.unwrap_or_default().to_string(),
+        repeats: !e.recurring_id.is_empty(),
+        problem: shown.why,
         event,
         ..EventDetail::default()
     };

@@ -618,6 +618,8 @@ pub fn questions(s: &Store, sub: &str, roots: &[notedeck_types::Root]) -> R<Vec<
                 question.google_value.clear();
                 question.detail.clear();
             }
+            // Those of events are made in `cal_write`.
+            _ => {}
         }
         out.push(question);
     }

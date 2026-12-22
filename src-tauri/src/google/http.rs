@@ -168,7 +168,6 @@ impl fmt::Display for ApiError {
 
 pub enum Body {
     Empty,
-    #[allow(dead_code)] // used from phase 2
     Json(serde_json::Value),
     Form(Vec<(&'static str, Secret)>),
 }

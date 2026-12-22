@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::history::{private_dir, restrict};
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 const FILE: &str = "sync.db";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +105,9 @@ impl Store {
         }
         if found < 3 {
             tx.execute_batch(super::cal_store::SCHEMA).map_err(err)?;
+        }
+        if found < 4 {
+            tx.execute_batch(super::cal_queue::SCHEMA).map_err(err)?;
         }
         tx.pragma_update(None, "user_version", VERSION).map_err(err)?;
         tx.commit().map_err(err)
@@ -282,7 +285,22 @@ mod tests {
         assert_eq!(store.value("a", "k").unwrap().as_deref(), Some("v"));
         assert_eq!(store.lists("a").unwrap().len(), 1);
         assert!(store.calendars("a").unwrap().is_empty() && store.extra_windows("a").unwrap().is_empty());
-        assert_eq!(Store::version(&store.conn).unwrap(), 3);
+        assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
+        assert!(store.ops("a").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_3_database_gets_the_queue_and_keeps_its_events() {
+        let dir = tempdir("v3");
+        drop(Store::create(&dir).unwrap());
+        let conn = Connection::open(file(&dir)).unwrap();
+        conn.execute_batch("DROP TABLE cal_queue; INSERT INTO cal_extra VALUES ('a', 'x', 'y', 1); PRAGMA user_version = 3;").unwrap();
+        drop(conn);
+        let store = Store::existing(&dir).unwrap().unwrap();
+        assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
+        assert!(store.ops("a").unwrap().is_empty());
+        assert_eq!(store.extra_windows("a").unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,5 +1,6 @@
 //! The Calendar page: month and week, with the `- [ ]` lines by due date, the daily notes and,
-//! when connected, the events of Google Calendar (read only). The week is an hour by hour grid.
+//! when connected, the events of Google Calendar (changed through `event_form`). The week is an
+//! hour by hour grid.
 
 use std::cell::Cell;
 
@@ -13,6 +14,7 @@ use serde_json::json;
 use wasm_bindgen::JsValue;
 
 use crate::dialogs::{modal, Btn, ModalSpec};
+use crate::event_form;
 use crate::google_tasks as google;
 use crate::state::{use_store, Store};
 use crate::tasks::{change_date, edit, g_mark, label_of, local_today, today_signal, NOT_HERE};
@@ -57,7 +59,7 @@ fn hour12() -> bool {
     twelve
 }
 
-fn clock(minutes: u32) -> String {
+pub fn clock(minutes: u32) -> String {
     let (h, m) = ((minutes / 60) % 24, minutes % 60);
     if !hour12() {
         return format!("{h:02}:{m:02}");
@@ -98,7 +100,7 @@ fn short_date(date: &str) -> String {
     format!("{} {} {}", WEEKDAYS[weekday(date)], number(date), &month_name(date)[..3])
 }
 
-fn name_of(e: &CalEvent) -> String {
+pub fn name_of(e: &CalEvent) -> String {
     match (e.busy, e.title.is_empty()) {
         (true, _) => "Busy".into(),
         (false, true) => "(No title)".into(),
@@ -122,7 +124,17 @@ fn when(e: &CalEvent) -> String {
 /// What a screen reader and the pointer's hint say of an event.
 fn spoken(e: &CalEvent) -> String {
     let declined = if e.declined { ", declined" } else { "" };
-    format!("{}, {}{declined}", name_of(e), when(e))
+    let state = match (e.problem, e.waiting) {
+        (true, _) => ", needs an answer before it is sent",
+        (_, true) => ", waiting to be sent to Google",
+        _ => "",
+    };
+    format!("{}, {}{declined}{state}", name_of(e), when(e))
+}
+
+/// The mark of an event with a change that is not sent.
+fn state_mark(e: &CalEvent) -> impl IntoView {
+    (e.waiting || e.problem).then(|| view! { <i class="ev-state" class:problem=e.problem aria-hidden="true">{if e.problem { "!" } else { "\u{2191}" }}</i> })
 }
 
 /// An instant written in a time zone ("": this computer's), or `None` for an unknown zone.
@@ -168,6 +180,12 @@ fn detail_html(d: &EventDetail) -> String {
     if d.event.busy {
         html.push_str("<span class=\"ev-zone\">The details of this event are not shared with you.</span>");
     }
+    if d.event.problem {
+        let why = if d.problem.is_empty() { "A change of this event needs your answer.".to_string() } else { format!("{}.", d.problem) };
+        html.push_str(&format!("<span class=\"ev-zone ev-problem\">{}</span>", esc(&why)));
+    } else if d.event.waiting {
+        html.push_str("<span class=\"ev-zone\">Waiting to be sent to Google.</span>");
+    }
     if !d.place.is_empty() {
         html.push_str(&line("Where", esc(&d.place)));
     }
@@ -196,6 +214,9 @@ fn detail_html(d: &EventDetail) -> String {
     if !d.description.is_empty() {
         html.push_str(&format!("<span class=\"ev-desc\" tabindex=\"0\">{}</span>", esc(&d.description)));
     }
+    if !d.editable && !d.read_only.is_empty() {
+        html.push_str(&format!("<span class=\"ev-readonly\">{}.</span>", esc(&d.read_only)));
+    }
     html
 }
 
@@ -212,11 +233,24 @@ fn open_event(calendar: String, id: String) {
         if d.can_open {
             spec.buttons.push(Btn { label: "Open in Google Calendar".into(), value: Some("open".into()), start: true, ..Default::default() });
         }
+        if d.event.problem {
+            spec.buttons.push(Btn::plain("Answer\u{2026}", "answer"));
+        }
+        if d.editable {
+            spec.buttons.push(Btn { label: "Delete".into(), value: Some("delete".into()), danger: true, ..Default::default() });
+            spec.buttons.push(Btn::plain("Edit", "edit"));
+        }
         spec.buttons.push(Btn::primary("Close", "close"));
-        if modal(spec).await.is_some_and(|r| r.button == "open") {
-            if let Err(e) = invoke_unit("google_open_event", &args).await {
-                toast_err(e);
+        match modal(spec).await.map(|r| r.button).as_deref() {
+            Some("open") => {
+                if let Err(e) = invoke_unit("google_open_event", &args).await {
+                    toast_err(e);
+                }
             }
+            Some("edit") => event_form::edit(calendar, id, d.repeats, d.can_open).await,
+            Some("delete") => event_form::delete(calendar, id, d.repeats, name_of(&d.event)).await,
+            Some("answer") => google::answer_questions().await,
+            _ => {}
         }
     });
 }
@@ -224,17 +258,19 @@ fn open_event(calendar: String, id: String) {
 /// An event in a day of the month, or in the row above the hours of the week.
 fn event_chip(e: CalEvent, day: &str) -> impl IntoView {
     let name = name_of(&e);
+    let mark = state_mark(&e);
     let band = e.in_all_day_row();
     let time = (!band && e.start_day == day).then(|| clock(e.start_min));
     let (calendar, id) = (e.calendar.clone(), e.id.clone());
     let hint = spoken(&e);
     view! {
-        <li class="cal-event" class:band=band class:declined=e.declined style=format!("--ev:{}", e.color)>
+        <li class="cal-event" class:band=band class:declined=e.declined class:waiting=e.waiting style=format!("--ev:{}", e.color)>
             <button type="button" title=hint.clone() aria-label=hint data-event=e.id.clone()
                 on:click=move |_| open_event(calendar.clone(), id.clone())>
                 {(!band).then(|| view! { <i class="ev-dot" aria-hidden="true"></i> })}
                 {time.map(|t| view! { <span class="ev-time">{t}</span> })}
                 <span class="ev-title">{name}</span>
+                {mark}
             </button>
         </li>
     }
@@ -486,6 +522,19 @@ pub fn CalendarView() -> impl IntoView {
                     <button class="btn small" class:active=move || week.get() aria-pressed=move || week.get().to_string()
                         on:click=move |_| week.set(true)>"Week"</button>
                 </div>
+                {move || events_on.get().then(|| view! {
+                    <button class="btn small primary" id="new-event" on:click=move |_| {
+                        let today = local_today();
+                        // Today when it is in sight, else the day the page is at.
+                        let date = if days.with_untracked(|d| d.contains(&today)) && (week.get_untracked() || shown.get_untracked().get(..7) == today.get(..7)) {
+                            today
+                        } else {
+                            shown.get_untracked()
+                        };
+                        let hour = (minutes_now() / 60 + 1).min(23);
+                        event_form::new(date, Some((hour * 60, hour * 60 + 60)));
+                    }>"New event"</button>
+                })}
                 <span class="cal-state muted" role="status">{move || {
                     let (loading, missing) = events.with(|e| (e.loading, e.missing));
                     match (loading, missing) {
@@ -520,9 +569,11 @@ fn day_cell(page: Page, day: Day, today: &str, month: &str, (shown, week): (RwSi
     let Page { store, rev, .. } = page;
     let Day { date, events, tasks, google, notes } = day;
     let outside = date.get(..7) != month.get(..7);
-    let more = (events.len() + tasks.len() + google.len()).saturating_sub(PER_DAY);
-    let task_max = PER_DAY.saturating_sub(events.len());
+    // A busy day keeps a line for its tasks.
+    let event_max = if tasks.is_empty() && google.is_empty() { PER_DAY } else { events.len().min(PER_DAY - 1) };
+    let task_max = PER_DAY - event_max;
     let google_max = task_max.saturating_sub(tasks.len());
+    let more = events.len().saturating_sub(event_max) + (tasks.len() + google.len()).saturating_sub(task_max);
     let cell_note = notes.first().map(|n| (n.root, n.path.clone()));
     let has_note = cell_note.is_some();
     let (is_today, again, of) = (date == today, date.clone(), date.clone());
@@ -539,9 +590,10 @@ fn day_cell(page: Page, day: Day, today: &str, month: &str, (shown, week): (RwSi
             <div class="cal-head">
                 <span class="cal-number" title=date.clone()>{number(&date).to_string()}</span>
                 {note_buttons(store, notes)}
+                {add_button(date.clone())}
             </div>
             <ul>
-                {events.into_iter().take(PER_DAY).map(|e| event_chip(e, &of)).collect_view()}
+                {events.into_iter().take(event_max).map(|e| event_chip(e, &of)).collect_view()}
                 {tasks.into_iter().take(task_max).map(|t| task_item(store, t, rev)).collect_view()}
                 {google.into_iter().take(google_max).map(|t| google_item(store, t)).collect_view()}
             </ul>
@@ -550,6 +602,24 @@ fn day_cell(page: Page, day: Day, today: &str, month: &str, (shown, week): (RwSi
             })}
         </div>
     }
+}
+
+/// "+" of a day: a new all-day event on it. Shown only with Google Calendar.
+fn add_button(date: String) -> impl IntoView {
+    move || {
+        let label = format!("New event on {}", long_date(&date));
+        let date = date.clone();
+        calendar_on().then(|| view! {
+            <button type="button" class="cal-add" title=label.clone() aria-label=label on:click=move |_| event_form::new(date.clone(), None)>"+"</button>
+        })
+    }
+}
+
+/// The minute of the day under the pointer in a day column, on a quarter hour.
+fn minute_at(column: &web_sys::Element, y: i32) -> u32 {
+    let box_ = column.get_bounding_client_rect();
+    let at = (f64::from(y) - box_.top()) / box_.height().max(1.0) * f64::from(DAY_MINUTES);
+    (at.clamp(0.0, f64::from(DAY_MINUTES)) as u32) / 15 * 15
 }
 
 /// Minutes since local midnight.
@@ -574,9 +644,9 @@ fn block(e: CalEvent, start: u32, place: notedeck_types::calendar::Place) -> imp
     let (calendar, id) = (e.calendar.clone(), e.id.clone());
     let time = clock(start);
     view! {
-        <button type="button" class="week-event" class:short={place.height < 45} class:declined=e.declined style=style
+        <button type="button" class="week-event" class:short={place.height < 45} class:declined=e.declined class:waiting=e.waiting style=style
             title=hint.clone() aria-label=hint data-event=e.id.clone() on:click=move |_| open_event(calendar.clone(), id.clone())>
-            <span class="ev-title">{name_of(&e)}</span>
+            <span class="ev-title">{state_mark(&e)}{name_of(&e)}</span>
             <span class="ev-time">{time}</span>
         </button>
     }
@@ -632,6 +702,7 @@ fn week_grid(page: Page, days: Memo<Vec<String>>, today: RwSignal<String>) -> im
                     <span class="week-dow" aria-hidden="true">{move || date.with(|d| WEEKDAYS[weekday(d)])}</span>
                     <span class="cal-number">{move || date.with(|d| number(d).to_string())}</span>
                     {move || note_buttons(store, notes.get())}
+                    {move || add_button(date.get())}
                 </div>
             }
         })
@@ -663,9 +734,46 @@ fn week_grid(page: Page, days: Memo<Vec<String>>, today: RwSignal<String>) -> im
                     d.events.iter().filter(|e| !e.in_all_day_row()).filter_map(|e| Some((e.clone(), e.segment(&d.date)?))).collect::<Vec<_>>()
                 })
             });
+            // A click or a drag on an empty time: (where it began, where it is now).
+            let drag = RwSignal::new(None::<(u32, u32)>);
+            let column = NodeRef::<leptos::html::Div>::new();
+            let at = move |ev: &web_sys::PointerEvent| column.get_untracked().map_or(0, |el| minute_at(&el, ev.client_y()));
             view! {
-                <div class="week-col" class:today=move || date.with(|d| *d == today.get()) role="group"
-                    aria-label=move || date.with(|d| format!("Hours, {}", long_date(d)))>
+                <div class="week-col" class:today=move || date.with(|d| *d == today.get()) role="group" node_ref=column
+                    class:adding=calendar_on
+                    aria-label=move || date.with(|d| format!("Hours, {}", long_date(d)))
+                    on:pointerdown=move |ev: web_sys::PointerEvent| {
+                        // The empty column itself, with the main button. A finger scrolls.
+                        if ev.button() == 0 && ev.pointer_type() != "touch" && ev.target() == ev.current_target() && calendar_on() {
+                            ev.prevent_default();
+                            let minute = at(&ev).min(DAY_MINUTES - 15);
+                            drag.set(Some((minute, minute)));
+                            if let Some(el) = column.get_untracked() {
+                                let _ = el.set_pointer_capture(ev.pointer_id());
+                            }
+                        }
+                    }
+                    on:pointermove=move |ev: web_sys::PointerEvent| {
+                        if let Some((from, _)) = drag.get_untracked() {
+                            drag.set(Some((from, at(&ev))));
+                        }
+                    }
+                    on:pointercancel=move |_| drag.set(None)
+                    on:pointerup=move |ev: web_sys::PointerEvent| {
+                        let Some((from, _)) = drag.get_untracked() else { return };
+                        drag.set(None);
+                        let to = at(&ev);
+                        // A click makes an hour.
+                        let (start, end) = if to.abs_diff(from) < 15 { (from, from + 60) } else { (from.min(to), from.max(to)) };
+                        event_form::new(date.get_untracked(), Some((start, end)));
+                    }>
+                    {move || drag.get().map(|(from, to)| {
+                        let (start, end) = (from.min(to), from.max(to).max(from.min(to) + 15));
+                        let percent = |v: u32| f64::from(v) * 100.0 / f64::from(DAY_MINUTES);
+                        view! { <div class="week-selection" style=format!("top:{:.4}%; height:{:.4}%", percent(start), percent(end - start))>
+                            {format!("{} \u{2013} {}", clock(start), clock(end))}
+                        </div> }
+                    })}
                     {move || {
                         let timed = timed.get();
                         let places = day_layout(&timed.iter().map(|(_, s)| (s.start, s.end)).collect::<Vec<_>>());

@@ -19,22 +19,22 @@ use super::tests::{browser, builtin, Shared, TestClock, TestSettings};
 use super::*;
 use crate::state::AppState;
 
-const ME: &str = "ada@example.com";
+pub(super) const ME: &str = "ada@example.com";
 /// Google's IDs of subscribed calendars hold `#` and `@`.
-const TEAM: &str = "en.team#holiday@group.v.calendar.google.com";
-const HIDDEN: &str = "hidden@example.com";
-const BOTH: GoogleParts = GoogleParts { tasks: true, calendar: true };
-const CALENDAR: GoogleParts = GoogleParts { tasks: false, calendar: true };
+pub(super) const TEAM: &str = "en.team#holiday@group.v.calendar.google.com";
+pub(super) const HIDDEN: &str = "hidden@example.com";
+pub(super) const BOTH: GoogleParts = GoogleParts { tasks: true, calendar: true };
+pub(super) const CALENDAR: GoogleParts = GoogleParts { tasks: false, calendar: true };
 
-struct Rig {
-    tmp: PathBuf,
-    state: AppState,
-    fake: Fake,
-    api: Arc<Mutex<Calendars>>,
-    tasks: Arc<Mutex<Tasks>>,
-    google: Arc<Google>,
-    clock: TestClock,
-    engine: Engine,
+pub(super) struct Rig {
+    pub(super) tmp: PathBuf,
+    pub(super) state: AppState,
+    pub(super) fake: Fake,
+    pub(super) api: Arc<Mutex<Calendars>>,
+    pub(super) tasks: Arc<Mutex<Tasks>>,
+    pub(super) google: Arc<Google>,
+    pub(super) clock: TestClock,
+    pub(super) engine: Engine,
 }
 
 impl Drop for Rig {
@@ -44,7 +44,7 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn unconnected() -> Self {
+    pub(super) fn unconnected() -> Self {
         let tmp = std::env::temp_dir().join(format!("notedeck-gcal-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(tmp.join("lib")).unwrap();
         let state = AppState::for_test(&tmp.join("state"), &[&tmp.join("lib")]);
@@ -69,86 +69,86 @@ impl Rig {
         Rig { tmp, state, fake, api, tasks, google, clock, engine: Engine::default() }
     }
 
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let rig = Self::unconnected();
         rig.google.connect(CALENDAR, &browser).unwrap();
         rig
     }
 
-    fn api(&self) -> MutexGuard<'_, Calendars> {
+    pub(super) fn api(&self) -> MutexGuard<'_, Calendars> {
         lock(&self.api)
     }
 
-    fn today(&self) -> String {
+    pub(super) fn today(&self) -> String {
         wall(self.google.now() as i64, &local_offset).0
     }
 
     /// The date `n` days from today.
-    fn day(&self, n: i64) -> String {
+    pub(super) fn day(&self, n: i64) -> String {
         add_days(&self.today(), n)
     }
 
     /// An event of one hour at midday UTC, `n` days from today.
-    fn timed(&self, id: &str, title: &str, n: i64) -> Value {
+    pub(super) fn timed(&self, id: &str, title: &str, n: i64) -> Value {
         let day = self.day(n);
         json!({ "id": id, "summary": title, "start": { "dateTime": format!("{day}T12:00:00Z"), "timeZone": "Europe/Berlin" },
                 "end": { "dateTime": format!("{day}T13:00:00Z"), "timeZone": "Europe/Berlin" } })
     }
 
-    fn all_day(&self, id: &str, from: i64, to: i64) -> Value {
+    pub(super) fn all_day(&self, id: &str, from: i64, to: i64) -> Value {
         json!({ "id": id, "summary": id, "start": { "date": self.day(from) }, "end": { "date": self.day(to) } })
     }
 
-    fn put(&self, calendar: &str, event: Value) {
+    pub(super) fn put(&self, calendar: &str, event: Value) {
         self.api().put(calendar, event);
     }
 
-    fn env<T>(&self, work: impl FnOnce(&Env) -> T) -> T {
+    pub(super) fn env<T>(&self, work: impl FnOnce(&Env) -> T) -> T {
         work(&Env { google: &self.google, state: &self.state, indexed: &|_| true, busy: &|_| false, told: &|_| {}, hook: &|_| false })
     }
 
-    fn sync(&self) -> Result<(), Error> {
+    pub(super) fn sync(&self) -> Result<(), Error> {
         self.env(|env| self.engine.sync_all(env))
     }
 
-    fn fetch_missing(&self) -> Result<(), Error> {
+    pub(super) fn fetch_missing(&self) -> Result<(), Error> {
         self.engine.sync_calendar(&self.google, false)
     }
 
-    fn store<T>(&self, work: impl FnOnce(&Store, &str) -> T) -> T {
+    pub(super) fn store<T>(&self, work: impl FnOnce(&Store, &str) -> T) -> T {
         let store = Store::existing(self.google.dir()).unwrap().unwrap();
         let sub = store.account().unwrap().unwrap().sub;
         work(&store, &sub)
     }
 
-    fn gate(&self) -> Gate<'_> {
+    pub(super) fn gate(&self) -> Gate<'_> {
         Gate::new(&self.google).unwrap().unwrap()
     }
 
-    fn shown(&self, from: i64, to: i64) -> Vec<CalEvent> {
+    pub(super) fn shown(&self, from: i64, to: i64) -> Vec<CalEvent> {
         let (from, to) = (self.day(from), self.day(to));
         self.store(|s, sub| calendar_view::between(s, sub, &from, &to, &local_offset).unwrap())
     }
 
     /// The titles around today, in the order shown.
-    fn titles(&self) -> Vec<String> {
+    pub(super) fn titles(&self) -> Vec<String> {
         self.shown(-25, 30).into_iter().map(|e| e.title).collect()
     }
 
-    fn detail(&self, calendar: &str, id: &str) -> Option<EventDetail> {
+    pub(super) fn detail(&self, calendar: &str, id: &str) -> Option<EventDetail> {
         self.store(|s, sub| calendar_view::detail(s, sub, calendar, id, &local_offset).unwrap())
     }
 
-    fn status(&self) -> notedeck_types::google::SyncStatus {
+    pub(super) fn status(&self) -> notedeck_types::google::SyncStatus {
         self.engine.status(&self.google, &self.state)
     }
 
-    fn token(&self, calendar: &str) -> String {
+    pub(super) fn token(&self, calendar: &str) -> String {
         self.store(|s, sub| s.calendars(sub).unwrap().into_iter().find(|c| c.id == calendar).unwrap().sync_token)
     }
 
     /// The calendar requests made by `work`, as `(path, query has a sync token, is a window)`.
-    fn requests(&self, work: impl FnOnce()) -> Vec<(String, bool, bool)> {
+    pub(super) fn requests(&self, work: impl FnOnce()) -> Vec<(String, bool, bool)> {
         let before = self.fake.all().len();
         work();
         self.fake

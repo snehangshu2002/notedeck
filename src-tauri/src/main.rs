@@ -297,6 +297,9 @@ fn main() {
         google::cal_commands::google_events,
         google::cal_commands::google_event,
         google::cal_commands::google_open_event,
+        google::cal_commands::google_event_form,
+        google::cal_commands::google_event_save,
+        google::cal_commands::google_event_delete,
         commands::reindex,
         debug_log,
     ]);
@@ -479,6 +482,9 @@ fn main() {
         google::cal_commands::google_events,
         google::cal_commands::google_event,
         google::cal_commands::google_open_event,
+        google::cal_commands::google_event_form,
+        google::cal_commands::google_event_save,
+        google::cal_commands::google_event_delete,
         commands::reindex,
     ]);
 

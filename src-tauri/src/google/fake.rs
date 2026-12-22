@@ -422,7 +422,7 @@ impl Fake {
     pub fn writes(&self) -> Vec<(String, String)> {
         lock(&self.seen)
             .iter()
-            .filter(|s| s.method != "GET" && s.path.starts_with("/tasks/"))
+            .filter(|s| s.method != "GET" && (s.path.starts_with("/tasks/") || s.path.starts_with("/calendar/")))
             .map(|s| (s.method.clone(), s.path.clone()))
             .collect()
     }
@@ -453,6 +453,27 @@ pub struct Calendars {
     pub faults: Vec<(&'static str, u16)>,
     /// A window asked for with more events per page than this gets a reply over the size cap.
     pub bloat_above: usize,
+    /// (method, fault) for a change (`POST`, `PATCH`, `DELETE`); each used once, in order.
+    pub write_faults: Vec<(&'static str, Fault)>,
+    /// Run once, before the next change is looked at: somebody else is quicker.
+    pub before_write: Option<Box<dyn FnOnce(&mut Calendars) + Send>>,
+}
+
+fn hang_up() -> Reply {
+    Reply { status: 0, headers: Vec::new(), body: Vec::new() }
+}
+
+/// Google's patch: objects merge, arrays are replaced, `null` removes.
+fn merge(into: &mut Value, patch: &Value) {
+    for (k, v) in patch.as_object().expect("a patch is an object") {
+        if v.is_null() {
+            into.as_object_mut().unwrap().remove(k);
+        } else if v.is_object() && into[k].is_object() {
+            merge(&mut into[k], v);
+        } else {
+            into[k] = v.clone();
+        }
+    }
 }
 
 pub fn calendar_entry(id: &str, name: &str, primary: bool, selected: bool) -> Value {
@@ -500,6 +521,97 @@ impl Calendars {
         self.seq += 1;
         let entry = self.events.get_mut(&(calendar.to_string(), id.to_string())).expect("no such event");
         *entry = (self.seq, json!({ "id": id, "status": "cancelled" }));
+    }
+
+    /// The stored event, or one occurrence of a repeating one.
+    pub fn get(&self, calendar: &str, id: &str) -> Option<Value> {
+        if let Some((_, e)) = self.events.get(&(calendar.to_string(), id.to_string())) {
+            return Some(e.clone());
+        }
+        let (series, _) = id.rsplit_once('_')?;
+        match self.events.get(&(calendar.to_string(), series.to_string())) {
+            Some((_, master)) if master["status"] == "cancelled" => Some(json!({ "id": id, "status": "cancelled" })),
+            _ => self.single(calendar).into_iter().find(|e| e["id"] == id),
+        }
+    }
+
+    /// The events that are not cancelled, as stored.
+    pub fn alive(&self, calendar: &str) -> Vec<Value> {
+        self.events.iter().filter(|((c, _), (_, e))| c == calendar && e["status"] != "cancelled").map(|(_, (_, e))| e.clone()).collect()
+    }
+
+    /// Change an event as somebody using Google would: `null` removes a field.
+    pub fn change(&mut self, calendar: &str, id: &str, fields: Value) {
+        let mut event = self.get(calendar, id).expect("no such event");
+        merge(&mut event, &fields);
+        self.put(calendar, event);
+    }
+
+    fn write(&mut self, seen: &Seen, calendar: &str, id: Option<&str>) -> Reply {
+        if let Some(run) = self.before_write.take() {
+            run(self);
+        }
+        let fault = self.write_faults.iter().position(|(m, _)| *m == seen.method).map(|i| self.write_faults.remove(i).1);
+        match fault {
+            Some(Fault::Status(s)) => return Reply::error(s, if s == 403 { "rateLimitExceeded" } else { "backendError" }),
+            Some(Fault::Reason(s, reason)) => return Reply::error(s, reason),
+            Some(Fault::HangUp) => return hang_up(),
+            _ => {}
+        }
+        let reply = self.act(seen, calendar, id);
+        if fault == Some(Fault::LoseReply) {
+            return hang_up();
+        }
+        reply
+    }
+
+    fn act(&mut self, seen: &Seen, calendar: &str, id: Option<&str>) -> Reply {
+        if !matches!(seen.field("sendUpdates"), Some("all" | "none")) {
+            return Reply::error(400, "invalid");
+        }
+        let body: Value = serde_json::from_slice(&seen.body).unwrap_or_default();
+        let Some(id) = id else {
+            let id = body["id"].as_str().unwrap_or_default().to_string();
+            let base32hex = id.len() >= 5 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'v').contains(&c));
+            if seen.method != "POST" || !base32hex {
+                return Reply::error(400, "invalid");
+            }
+            if self.events.contains_key(&(calendar.to_string(), id.clone())) {
+                return Reply::error(409, "duplicate");
+            }
+            let mut event = body;
+            event["organizer"] = json!({ "self": true });
+            event["eventType"] = "default".into();
+            self.put(calendar, event);
+            return Reply::json(200, self.events[&(calendar.to_string(), id)].1.clone());
+        };
+        let Some(mut event) = self.get(calendar, id) else { return Reply::error(404, "notFound") };
+        if event["status"] == "cancelled" {
+            return Reply::error(410, "deleted");
+        }
+        if seen.header("if-match").is_some_and(|tag| Some(tag) != event["etag"].as_str()) {
+            return Reply::error(412, "conditionNotMet");
+        }
+        match seen.method.as_str() {
+            "PATCH" => {
+                merge(&mut event, &body);
+                for end in ["start", "end"] {
+                    if event[end]["date"].is_string() && event[end]["dateTime"].is_string() {
+                        return Reply::error(400, "invalid");
+                    }
+                }
+                self.put(calendar, event);
+                Reply::json(200, self.events[&(calendar.to_string(), id.to_string())].1.clone())
+            }
+            "DELETE" => {
+                if !self.events.contains_key(&(calendar.to_string(), id.to_string())) {
+                    self.put(calendar, event);
+                }
+                self.delete(calendar, id);
+                Reply { status: 204, headers: Vec::new(), body: Vec::new() }
+            }
+            _ => Reply::error(404, "notFound"),
+        }
     }
 
     /// Every occurrence of the events of a calendar.
@@ -571,9 +683,12 @@ impl Calendars {
                 if !self.list.iter().any(|c| c["id"] == *calendar) {
                     return Some(Reply::error(404, "notFound"));
                 }
+                if seen.method != "GET" {
+                    return Some(self.write(seen, calendar, rest.get(1).copied()));
+                }
                 if let Some(id) = rest.get(1) {
-                    return Some(match self.events.get(&(calendar.to_string(), id.to_string())) {
-                        Some((_, e)) => Reply::json(200, e.clone()),
+                    return Some(match self.get(calendar, id) {
+                        Some(e) => Reply::json(200, e),
                         None => Reply::error(404, "notFound"),
                     });
                 }

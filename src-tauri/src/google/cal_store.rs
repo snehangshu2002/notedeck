@@ -85,10 +85,16 @@ pub struct EventRow {
     pub guests_see: bool,
     pub visibility: String,
     pub html_link: String,
+    pub end_zone: String,
+    /// The series of an occurrence of a repeating event, or "".
+    pub recurring_id: String,
+    pub organizer_self: bool,
+    pub event_type: String,
 }
 
 const EVENT: &str = "SELECT calendar, id, title, place, description, all_day, start_ts, end_ts, start_date, end_date, start_zone, \
-                     attendees, attendees_omitted, guests_see, visibility, html_link FROM cal_events";
+                     attendees, attendees_omitted, guests_see, visibility, html_link, end_zone, recurring_id, organizer_self, \
+                     event_type FROM cal_events";
 
 fn event(r: &Row) -> rusqlite::Result<EventRow> {
     Ok(EventRow {
@@ -108,12 +114,16 @@ fn event(r: &Row) -> rusqlite::Result<EventRow> {
         guests_see: r.get::<_, Option<bool>>(13)?.unwrap_or(true),
         visibility: r.get(14)?,
         html_link: r.get(15)?,
+        end_zone: r.get(16)?,
+        recurring_id: r.get(17)?,
+        organizer_self: r.get(18)?,
+        event_type: r.get(19)?,
     })
 }
 
 /// When an event is: `(all_day, start_ts, end_ts, start_date, end_date)`; `None` for one that
 /// can't be placed.
-fn when(e: &GEvent) -> Option<(bool, i64, i64, &str, &str)> {
+pub(super) fn when(e: &GEvent) -> Option<(bool, i64, i64, &str, &str)> {
     if !e.start.date.is_empty() {
         notedeck_types::day_number(&e.start.date)?;
         notedeck_types::day_number(&e.end.date)?;
@@ -122,6 +132,56 @@ fn when(e: &GEvent) -> Option<(bool, i64, i64, &str, &str)> {
     let at = |s: &str| Some(chrono::DateTime::parse_from_rfc3339(s).ok()?.timestamp());
     let start = at(&e.start.date_time)?;
     Some((false, start, at(&e.end.date_time).unwrap_or(start).max(start), "", ""))
+}
+
+/// Store one event; `false` for one that is not kept (cancelled, or without a time).
+fn insert_event(conn: &Connection, sub: &str, calendar: &str, e: &GEvent) -> Result<bool, String> {
+    let Some((all_day, start_ts, end_ts, start_date, end_date)) = when(e).filter(|_| !e.id.is_empty() && e.status != "cancelled") else {
+        return Ok(false);
+    };
+    let original = if e.original_start_time.date.is_empty() { &e.original_start_time.date_time } else { &e.original_start_time.date };
+    let video = e.conference_data.entry_points.iter().find(|p| p.entry_point_type == "video").map(|p| p.uri.as_str());
+    let mut put = conn
+        .prepare_cached(
+            "INSERT OR REPLACE INTO cal_events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
+        )
+        .map_err(err)?;
+    put.execute(params![
+        sub,
+        calendar,
+        e.id,
+        e.etag,
+        e.recurring_event_id,
+        original,
+        e.status,
+        e.summary,
+        e.location,
+        e.description,
+        all_day,
+        start_ts,
+        end_ts,
+        start_date,
+        end_date,
+        e.start.time_zone,
+        e.end.time_zone,
+        e.organizer.is_self,
+        e.creator.is_self,
+        serde_json::to_string(&e.attendees).unwrap_or_default(),
+        e.attendees_omitted,
+        e.event_type,
+        e.html_link,
+        e.color_id,
+        e.visibility,
+        serde_json::to_string(&e.reminders).unwrap_or_default(),
+        e.guests_can_modify,
+        e.guests_can_invite_others,
+        e.guests_can_see_other_guests,
+        video.unwrap_or(&e.hangout_link),
+        e.updated
+    ])
+    .map_err(err)?;
+    Ok(true)
 }
 
 fn delete_orphans(conn: &Connection, sub: &str, calendar: &str) -> Result<(), String> {
@@ -280,56 +340,9 @@ impl Store {
         let tx = self.conn.transaction().map_err(err)?;
         tx.execute("DELETE FROM cal_claims WHERE sub = ?1 AND calendar = ?2 AND from_day = ?3 AND to_day = ?4", params![sub, calendar, from, to])
             .map_err(err)?;
-        {
-            let mut put = tx
-                .prepare(
-                    "INSERT OR REPLACE INTO cal_events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
-                )
-                .map_err(err)?;
-            let mut claim = tx.prepare("INSERT OR IGNORE INTO cal_claims VALUES (?1, ?2, ?3, ?4, ?5)").map_err(err)?;
-            for e in events {
-                let Some((all_day, start_ts, end_ts, start_date, end_date)) = when(e).filter(|_| !e.id.is_empty() && e.status != "cancelled")
-                else {
-                    continue;
-                };
-                let original = if e.original_start_time.date.is_empty() { &e.original_start_time.date_time } else { &e.original_start_time.date };
-                let video = e.conference_data.entry_points.iter().find(|p| p.entry_point_type == "video").map(|p| p.uri.as_str());
-                put.execute(params![
-                    sub,
-                    calendar,
-                    e.id,
-                    e.etag,
-                    e.recurring_event_id,
-                    original,
-                    e.status,
-                    e.summary,
-                    e.location,
-                    e.description,
-                    all_day,
-                    start_ts,
-                    end_ts,
-                    start_date,
-                    end_date,
-                    e.start.time_zone,
-                    e.end.time_zone,
-                    e.organizer.is_self,
-                    e.creator.is_self,
-                    serde_json::to_string(&e.attendees).unwrap_or_default(),
-                    e.attendees_omitted,
-                    e.event_type,
-                    e.html_link,
-                    e.color_id,
-                    e.visibility,
-                    serde_json::to_string(&e.reminders).unwrap_or_default(),
-                    e.guests_can_modify,
-                    e.guests_can_invite_others,
-                    e.guests_can_see_other_guests,
-                    video.unwrap_or(&e.hangout_link),
-                    e.updated
-                ])
-                .map_err(err)?;
-                claim.execute(params![sub, calendar, e.id, from, to]).map_err(err)?;
+        for e in events {
+            if insert_event(&tx, sub, calendar, e)? {
+                tx.execute("INSERT OR IGNORE INTO cal_claims VALUES (?1, ?2, ?3, ?4, ?5)", params![sub, calendar, e.id, from, to]).map_err(err)?;
             }
         }
         tx.execute(
@@ -399,6 +412,51 @@ impl Store {
             .map_err(err)?;
         let rows = stmt.query_map(params![sub, lo, hi, from, to], event).map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    /// Take over an event as Google answered it to a change, before the windows are read again.
+    /// It is claimed by every window, and all of them are to be read again, which settles it.
+    pub fn put_written(&mut self, sub: &str, calendar: &str, e: &GEvent) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(err)?;
+        // Nothing is kept of a calendar that is not shown: it has no windows.
+        let shown = tx
+            .query_row("SELECT 1 FROM cal_windows WHERE sub = ?1 AND calendar = ?2", params![sub, calendar], |_| Ok(()))
+            .optional()
+            .map_err(err)?
+            .is_some();
+        if shown && insert_event(&tx, sub, calendar, e)? {
+            tx.execute(
+                "INSERT OR IGNORE INTO cal_claims SELECT sub, calendar, ?3, from_day, to_day FROM cal_windows WHERE sub = ?1 AND calendar = ?2",
+                params![sub, calendar, e.id],
+            )
+            .map_err(err)?;
+        }
+        tx.execute("UPDATE cal_windows SET stale = 1 WHERE sub = ?1 AND calendar = ?2", params![sub, calendar]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    /// The same change that Google made to a whole series, on its stored occurrences.
+    pub fn write_series(&self, sub: &str, calendar: &str, series: &str, column: &str, value: &str) -> Result<(), String> {
+        let column = match column {
+            "title" | "place" | "description" => column,
+            _ => return Ok(()),
+        };
+        self.conn
+            .execute(
+                &format!("UPDATE cal_events SET {column} = ?4 WHERE sub = ?1 AND calendar = ?2 AND recurring_id = ?3"),
+                params![sub, calendar, series, value],
+            )
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    /// Google no longer has this event (or, `series`, any occurrence of it).
+    pub fn drop_written(&mut self, sub: &str, calendar: &str, id: &str, series: bool) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(err)?;
+        let which = if series { "(id = ?3 OR recurring_id = ?3)" } else { "id = ?3" };
+        tx.execute(&format!("DELETE FROM cal_events WHERE sub = ?1 AND calendar = ?2 AND {which}"), params![sub, calendar, id]).map_err(err)?;
+        tx.execute("UPDATE cal_windows SET stale = 1 WHERE sub = ?1 AND calendar = ?2", params![sub, calendar]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     pub fn event(&self, sub: &str, calendar: &str, id: &str) -> Result<Option<EventRow>, String> {

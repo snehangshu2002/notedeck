@@ -7,6 +7,8 @@ use notedeck_types::google::{
 use notedeck_types::{TaskFilter, TaskItem, TaskRef};
 use tauri::{AppHandle, Manager};
 
+use super::calendar_sync::Gate;
+use super::calendar_view::local_offset;
 use super::engine::Engine;
 use super::store::Store;
 use super::tasks_ops;
@@ -49,9 +51,21 @@ fn sync(app: &AppHandle, env: &Env) {
 }
 
 /// Run the sync in the background. Called once from `setup`.
+///
+/// What is asked of the calendar alone (a month that was opened, a change to send) has its own
+/// thread, so that it does not wait behind a round of Tasks that Google asks to slow down.
 pub fn start(app: AppHandle) {
     let Ok(google) = app.state::<Managed>().get() else { return };
     app.state::<Engine>().start_plan(db::now() as u64);
+    let (handle, calendar) = (app.clone(), google.clone());
+    std::thread::spawn(move || loop {
+        let engine = handle.state::<Engine>();
+        if engine.wait_calendar(|| desktop::holds_app_lock(&handle)) {
+            if let Err(e) = engine.sync_calendar(&calendar, false) {
+                eprintln!("google calendar: {e}");
+            }
+        }
+    });
     std::thread::spawn(move || loop {
         let engine = app.state::<Engine>();
         if engine.wait(&app.state::<AppState>(), || db::now() as u64, || desktop::holds_app_lock(&app)) {
@@ -60,10 +74,6 @@ pub fn start(app: AppHandle) {
                     eprintln!("google sync: {e}");
                 }
             });
-        } else if desktop::holds_app_lock(&app) && engine.take_calendar_request() {
-            if let Err(e) = engine.sync_calendar(&google, false) {
-                eprintln!("google calendar: {e}");
-            }
         }
     });
 }
@@ -102,7 +112,7 @@ pub async fn google_sync_now(app: AppHandle) -> R<SyncStatus> {
             return Err("Another NoteDeck that is running does the syncing".into());
         }
         // Asked by hand: the list of calendars is read again too.
-        if let Ok(Some(gate)) = super::calendar_sync::Gate::new(g) {
+        if let Ok(Some(gate)) = Gate::new(g) {
             let _ = gate.local(|s| s.set_value(&gate.sub, "cal-list-at", Some("0")));
         }
         // "Sync now" is for both parts.
@@ -233,9 +243,13 @@ pub async fn google_add_to_note(app: AppHandle, id: String, note: Option<(u32, S
 
 #[tauri::command]
 pub async fn google_questions(app: AppHandle) -> R<Vec<Question>> {
-    blocking(app, |app, g| match stored(g)? {
-        Some((store, sub)) => tasks_ops::questions(&store, &sub, &app.state::<AppState>().roots()),
-        None => Ok(Vec::new()),
+    blocking(app, |app, g| {
+        let Some((store, sub)) = stored(g)? else { return Ok(Vec::new()) };
+        let mut all = tasks_ops::questions(&store, &sub, &app.state::<AppState>().roots())?;
+        if let Some(gate) = Gate::new(g).map_err(|e| e.to_string())? {
+            all.extend(gate.event_questions(&local_offset)?);
+        }
+        Ok(all)
     })
     .await
 }
@@ -245,6 +259,14 @@ pub async fn google_questions(app: AppHandle) -> R<Vec<Question>> {
 #[tauri::command]
 pub async fn google_answer(app: AppHandle, id: i64, revision: String, answer: Answer) -> R<()> {
     blocking(app, move |app, g| {
+        // An event's question (their numbers are negative).
+        if id < 0 {
+            let gate = Gate::new(g).map_err(|e| e.to_string())?.ok_or("Google Calendar is not connected")?;
+            gate.answer_event(id, &revision, &answer)?;
+            app.state::<Engine>().request_calendar();
+            g.notify();
+            return Ok(());
+        }
         with_env(app, g, |env| {
             round(env)?.answer(id, &revision, &answer)?;
             app.state::<Engine>().request();

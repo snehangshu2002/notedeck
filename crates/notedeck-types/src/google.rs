@@ -152,6 +152,28 @@ pub enum QuestionKind {
     /// A task that was to be deleted changed in Google since. Answers: `DeleteInGoogle`,
     /// `UseGoogle` (keep it).
     DeleteChanged,
+    /// A field of an event was changed here and in Google. Answers: `UseNote` (my change),
+    /// `UseGoogle`.
+    EventConflict,
+    /// An event with a waiting change was deleted in Google. Answers: `LetGo`, `CreateAgain`.
+    EventDeleted,
+    /// An event has guests the user was not asked about. Answers: `Email`, `LetGo`.
+    EventGuests,
+    /// An event that was to be deleted changed in Google since. Answers: `DeleteInGoogle`,
+    /// `UseGoogle` (keep it).
+    EventDeleteChanged,
+    /// Google (or NoteDeck) refused a change of an event. Answers: `Retry`, `LetGo`.
+    EventFailed,
+}
+
+/// One field of an event that differs.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct EventDiff {
+    /// `Title`, `Place`, `Description` or `Time`.
+    pub field: String,
+    pub mine: String,
+    pub google: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -189,6 +211,10 @@ pub struct Question {
     /// A conflict where `UseNote` / `UseGoogle` can be carried out.
     pub can_use_note: bool,
     pub can_use_google: bool,
+    /// For a question about an event.
+    pub fields: Vec<EventDiff>,
+    /// `CreateAgain` is possible.
+    pub can_create_again: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -198,4 +224,8 @@ pub enum Answer {
     DeleteInGoogle,
     Unlink,
     Line { root: u32, path: String, line: u32 },
+    LetGo,
+    CreateAgain,
+    Email(bool),
+    Retry,
 }

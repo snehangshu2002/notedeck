@@ -1,4 +1,5 @@
-//! One round of the Calendar sync, which only reads Google. For each shown calendar the change
+//! One round of the Calendar sync: waiting changes are sent (`cal_write`), then Google is read.
+//! For each shown calendar the change
 //! feed says whether anything changed; if it did (or a day has passed) the kept windows of
 //! days are read again: one month back to six months ahead, and months opened outside that.
 //! A token is kept only once its feed was read to the end, together with the note that the
@@ -53,7 +54,7 @@ fn bounds((from, to): &Range) -> (String, String) {
 
 /// An error that ends the round: nothing else would get through either. Everything else is
 /// about one calendar, and the others are still read.
-fn stops(e: &Error) -> bool {
+pub(super) fn stops(e: &Error) -> bool {
     match e {
         Error::Api(ApiError::Rejected { .. }) => stops_round(e),
         Error::Api(ApiError::NotFound | ApiError::Gone | ApiError::Conflict | ApiError::PreconditionFailed) => false,
@@ -89,9 +90,18 @@ impl<'a> Gate<'a> {
         self.google.gated(&self.sub, self.epoch, &self.generation, work)
     }
 
-    fn api<T>(&self, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
+    pub(super) fn api<T>(&self, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
+        self.api_with(RETRIES, call)
+    }
+
+    /// Without waiting when Google asks to slow down: somebody is waiting for this.
+    pub(super) fn api_once<T>(&self, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
+        self.api_with(0, call)
+    }
+
+    fn api_with<T>(&self, retries: u32, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
         let send = |r: Request| self.google.authorized_while(&self.sub, r, &|| self.local(|_| Ok(())).is_ok());
-        call(&Api { base: self.google.endpoints().calendar.clone(), send: &send, retries: RETRIES })
+        call(&Api { base: self.google.endpoints().calendar.clone(), send: &send, retries })
     }
 
     fn read_list(&self) -> Result<(), Error> {
@@ -120,6 +130,12 @@ impl<'a> Gate<'a> {
         if listed.is_none_or(|at| feeds && (at < self.google.born() || now.saturating_sub(at) >= DAY)) {
             self.read_list()?;
         }
+        // Changes go first, so that what is read afterwards has them. What Google's own trouble
+        // or one event's left behind does not keep the calendars from being read.
+        let unsent = match self.push(feeds) {
+            Err(e) if stops(&e) => return Err(e),
+            other => other,
+        };
         let wanted = self.wanted(today)?;
         let mut lost = false;
         for calendar in self.local(|s| s.calendars(&self.sub))?.into_iter().filter(|c| c.shown) {
@@ -140,7 +156,7 @@ impl<'a> Gate<'a> {
         if lost {
             self.read_list()?;
         }
-        Ok(())
+        unsent
     }
 
     fn calendar(&self, c: &CalRow, wanted: &[Range], feeds: bool) -> Result<(), Error> {
@@ -161,7 +177,8 @@ impl<'a> Gate<'a> {
             let now = self.google.now();
             let due = match stored.iter().find(|w| w.from == range.0 && w.to == range.1) {
                 None => true,
-                Some(w) => feeds && (w.stale || now.saturating_sub(w.fetched_at) >= DAY),
+                // Stale: something changed, at Google or by a change sent from here.
+                Some(w) => w.stale || feeds && now.saturating_sub(w.fetched_at) >= DAY,
             };
             if !due {
                 continue;

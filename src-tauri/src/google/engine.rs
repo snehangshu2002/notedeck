@@ -68,6 +68,7 @@ pub struct Engine {
     calendar_running: AtomicBool,
     /// Something of the calendar is missing and should be fetched at once.
     calendar_wanted: AtomicBool,
+    calendar_wake: (Mutex<()>, Condvar),
     /// The files that have linked tasks.
     watched: Mutex<HashSet<PathBuf>>,
 }
@@ -99,11 +100,23 @@ impl Engine {
     /// Fetch what is not stored of the calendar, soon and without a whole round.
     pub fn request_calendar(&self) {
         self.calendar_wanted.store(true, Ordering::SeqCst);
-        self.wake.notify_all();
+        self.calendar_wake.1.notify_all();
     }
 
     pub fn take_calendar_request(&self) -> bool {
         self.calendar_wanted.swap(false, Ordering::SeqCst)
+    }
+
+    /// Wait a little, then say whether something of the calendar is asked for. A request that
+    /// another process has to leave for the one that syncs stays.
+    pub fn wait_calendar(&self, holds: impl Fn() -> bool) -> bool {
+        {
+            let guard = lock(&self.calendar_wake.0);
+            if !(self.calendar_wanted.load(Ordering::SeqCst) && holds()) {
+                drop(self.calendar_wake.1.wait_timeout(guard, Duration::from_secs(1)));
+            }
+        }
+        holds() && self.take_calendar_request()
     }
 
     pub fn note_changed(&self, file: &std::path::Path, now: u64) {
@@ -121,7 +134,7 @@ impl Engine {
         {
             let plan = lock(&self.plan);
             // A request that another process has to leave for the one that syncs stays.
-            if !((plan.requested || self.calendar_wanted.load(Ordering::SeqCst)) && holds()) {
+            if !(plan.requested && holds()) {
                 drop(self.wake.wait_timeout(plan, Duration::from_secs(2)));
             }
         }
@@ -217,6 +230,10 @@ impl Engine {
             let Some(store) = super::store::Store::existing(google.dir())? else { return Ok(()) };
             let sub = &account.sub;
             let granted = super::oauth::granted(&account.scope);
+            // Changes of events that wait count whatever is allowed now: a disconnect drops them.
+            let events = store.ops(sub)?;
+            out.waiting = events.len() as u32;
+            out.questions = events.iter().filter(|o| o.state != super::cal_queue::PENDING).count() as u32;
             if granted.calendar {
                 out.calendar_last_sync = store.value(sub, "cal-last-sync")?.and_then(|v| v.parse().ok());
                 out.calendar_error = store.value(sub, "cal-error")?.or(calendar_problem(&store, sub)?);
@@ -225,8 +242,8 @@ impl Engine {
                 return Ok(());
             }
             out.last_sync = store.value(sub, "last-sync")?.and_then(|v| v.parse().ok());
-            out.waiting = waiting(&store, sub, &index_of(state))?;
-            out.questions = store.questions(sub)?.iter().filter(|q| q.answer.is_empty()).count() as u32;
+            out.waiting += waiting(&store, sub, &index_of(state))?;
+            out.questions += store.questions(sub)?.iter().filter(|q| q.answer.is_empty()).count() as u32;
             let problems: Vec<String> = store.links(sub)?.into_iter().filter(|l| !l.problem.is_empty()).map(|l| {
                 // A refusal carries the hash of what was refused in front.
                 let why = l.problem.split_once(' ').filter(|(h, _)| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()));

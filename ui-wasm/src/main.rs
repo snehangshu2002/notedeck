@@ -13,6 +13,7 @@ mod debug;
 mod conflict;
 mod daily;
 mod dialogs;
+mod event_form;
 mod export;
 mod findbar;
 mod folder;

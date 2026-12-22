@@ -24,6 +24,12 @@ pub enum FieldKind {
     /// (value, label) pairs
     Select(Vec<(String, String)>),
     Checkbox,
+    /// `YYYY-MM-DD`.
+    Date,
+    /// `HH:MM`.
+    Time,
+    /// Several lines.
+    TextArea,
 }
 
 #[derive(Clone, Debug)]
@@ -39,11 +45,13 @@ pub struct Field {
     pub hint: String,
     /// The text is a file name: select it without its extension when the dialog opens.
     pub file_name: bool,
+    /// Shown, and not to be changed.
+    pub disabled: bool,
 }
 
 impl Field {
     fn new(name: &str, label: &str, value: &str, kind: FieldKind) -> Self {
-        Field { name: name.into(), label: label.into(), value: value.into(), kind, placeholder: String::new(), hint: String::new(), file_name: false }
+        Field { name: name.into(), label: label.into(), value: value.into(), kind, placeholder: String::new(), hint: String::new(), file_name: false, disabled: false }
     }
     pub fn text(name: &str, label: &str, value: &str) -> Self {
         Self::new(name, label, value, FieldKind::Text)
@@ -53,6 +61,19 @@ impl Field {
     }
     pub fn select(name: &str, label: &str, value: &str, options: Vec<(String, String)>) -> Self {
         Self::new(name, label, value, FieldKind::Select(options))
+    }
+    pub fn date(name: &str, label: &str, value: &str) -> Self {
+        Self::new(name, label, value, FieldKind::Date)
+    }
+    pub fn time(name: &str, label: &str, value: &str) -> Self {
+        Self::new(name, label, value, FieldKind::Time)
+    }
+    pub fn text_area(name: &str, label: &str, value: &str) -> Self {
+        Self::new(name, label, value, FieldKind::TextArea)
+    }
+    pub fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
     }
     pub fn checkbox(name: &str, label: &str, on: bool) -> Self {
         Self::new(name, label, if on { "true" } else { "" }, FieldKind::Checkbox)
@@ -138,6 +159,8 @@ pub struct ModalSpec {
     pub filter: Option<&'static str>,
     /// Wider dialog, for diffs.
     pub wide: bool,
+    /// A click beside it does not close it: it holds what was typed before.
+    pub sticky: bool,
     submit: Option<Submit>,
 }
 
@@ -154,6 +177,7 @@ impl ModalSpec {
             choice_icon: "folder",
             filter: None,
             wide: false,
+            sticky: false,
             submit: None,
         }
     }
@@ -694,9 +718,10 @@ fn ModalView(state: ModalState) -> impl IntoView {
     let spec = state.spec.clone();
     let (error, busy) = (state.error, state.busy);
     // A click beside the dialog closes it, unless that would lose something typed.
+    let sticky = spec.sticky;
     let untouched = {
         let values: Vec<_> = spec.fields.iter().map(|f| f.value.clone()).zip(state.values.iter().copied()).collect();
-        move || values.iter().all(|(v, s)| s.with_untracked(|s| s == v))
+        move || !sticky && values.iter().all(|(v, s)| s.with_untracked(|s| s == v))
     };
     let primary = spec.buttons.iter().find(|b| b.primary).cloned();
     let fields = spec
@@ -733,6 +758,22 @@ fn ModalView(state: ModalState) -> impl IntoView {
                     <label>{label}
                         <input type="password" name=name autocomplete="off"
                             on:input=move |ev| { val.set(event_target_value(&ev)); error.set(String::new()); }/>
+                        {hint}
+                    </label>
+                }
+                .into_any(),
+                FieldKind::Date | FieldKind::Time => view! {
+                    <label data-field=f.name.clone()>{label}
+                        <input type=if matches!(f.kind, FieldKind::Date) { "date" } else { "time" } name=name value=f.value.clone() disabled=f.disabled
+                            on:input=move |ev| { val.set(event_target_value(&ev)); error.set(String::new()); }/>
+                        {hint}
+                    </label>
+                }
+                .into_any(),
+                FieldKind::TextArea => view! {
+                    <label data-field=f.name.clone()>{label}
+                        <textarea name=name rows="4" prop:value=f.value.clone() disabled=f.disabled
+                            on:input=move |ev| { val.set(event_target_value(&ev)); error.set(String::new()); }></textarea>
                         {hint}
                     </label>
                 }

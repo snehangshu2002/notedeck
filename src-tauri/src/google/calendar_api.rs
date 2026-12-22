@@ -1,9 +1,14 @@
-//! The calls of the Google Calendar API, typed, and only those that read. What to do with the
-//! answers is `calendar_sync`.
+//! The calls of the Google Calendar API, typed. What to do with the answers is
+//! `calendar_sync` (reading) and `cal_write` (changing).
+//!
+//! Every write says `sendUpdates` (`all` or `none`), and a change or deletion carries
+//! `If-Match`. No write is repeated after a server error: only a rate limit, on which Google
+//! did nothing, is retried. `conferenceDataVersion` is left at 0, so conference data in a
+//! request is ignored and the event keeps what it has.
 
 use serde::{Deserialize, Serialize};
 
-use super::http::{ApiError, Method, Request, Response};
+use super::http::{ApiError, Body, Method, Request, Response};
 use super::Error;
 
 /// A list with more pages than this is not believed.
@@ -25,7 +30,7 @@ macro_rules! event_fields {
         "id,etag,status,summary,description,location,colorId,visibility,recurringEventId,originalStartTime,start,end,\
          organizer(self),creator(self),attendees(email,displayName,self,responseStatus,organizer,resource),attendeesOmitted,\
          eventType,htmlLink,hangoutLink,conferenceData(entryPoints(entryPointType,uri)),reminders,\
-         guestsCanModify,guestsCanInviteOthers,guestsCanSeeOtherGuests,updated"
+         guestsCanModify,guestsCanInviteOthers,guestsCanSeeOtherGuests,updated,recurrence"
     };
 }
 const WINDOW_FIELDS: &str = concat!("nextPageToken,items(", event_fields!(), ")");
@@ -132,6 +137,8 @@ pub struct GEvent {
     pub guests_can_invite_others: Option<bool>,
     pub guests_can_see_other_guests: Option<bool>,
     pub updated: String,
+    /// Only a repeating event itself has it.
+    pub recurrence: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,8 +259,7 @@ impl Api<'_> {
         Err(Error::Api(ApiError::BadReply("too large")))
     }
 
-    /// One event by itself (a cancelled one too). For changing events, which is still to come.
-    #[allow(dead_code)]
+    /// One event by itself (a cancelled one too).
     pub fn event(&self, calendar: &str, id: &str) -> Result<GEvent, Error> {
         let url = self.url(&["calendars", calendar, "events", id])?;
         let query = vec![("fields", event_fields!().to_string()), ("maxAttendees", MAX_ATTENDEES.into())];
@@ -262,5 +268,46 @@ impl Api<'_> {
             return Err(Error::Api(ApiError::BadReply("an event without an ID")));
         }
         Ok(event)
+    }
+
+    fn write(&self, method: Method, url: String, etag: Option<&str>, body: Option<&serde_json::Value>, email: bool) -> Result<Response, Error> {
+        let mut request = Request::new(method, url);
+        request.query = vec![("sendUpdates", if email { "all" } else { "none" }.to_string())];
+        if let Some(body) = body {
+            request.query.push(("fields", event_fields!().to_string()));
+            request.query.push(("maxAttendees", MAX_ATTENDEES.into()));
+            request.body = Body::Json(body.clone());
+        }
+        if let Some(etag) = etag {
+            request.headers.push(("If-Match", etag.to_string()));
+        }
+        request.idempotent = false;
+        request.retries = self.retries;
+        (self.send)(request)
+    }
+
+    fn written(response: Response) -> Result<GEvent, Error> {
+        let event: GEvent = response.json()?;
+        if event.id.is_empty() {
+            return Err(Error::Api(ApiError::BadReply("an event without an ID")));
+        }
+        Ok(event)
+    }
+
+    /// `body` holds the ID, chosen by NoteDeck: sent twice, the second time is `Conflict`.
+    /// A new event has no guests, so nobody is ever emailed.
+    pub fn insert(&self, calendar: &str, body: &serde_json::Value) -> Result<GEvent, Error> {
+        let url = self.url(&["calendars", calendar, "events"])?;
+        Self::written(self.write(Method::POST, url, None, Some(body), false)?)
+    }
+
+    pub fn patch(&self, calendar: &str, id: &str, etag: &str, body: &serde_json::Value, email: bool) -> Result<GEvent, Error> {
+        let url = self.url(&["calendars", calendar, "events", id])?;
+        Self::written(self.write(Method::PATCH, url, Some(etag), Some(body), email)?)
+    }
+
+    pub fn delete(&self, calendar: &str, id: &str, etag: &str, email: bool) -> Result<(), Error> {
+        let url = self.url(&["calendars", calendar, "events", id])?;
+        self.write(Method::DELETE, url, Some(etag), None, email).map(|_| ())
     }
 }

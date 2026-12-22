@@ -159,8 +159,9 @@ pub fn SyncLine(#[prop(default = false)] calendar: bool) -> impl IntoView {
         })
     });
     let running = Memo::new(move |_| asking.get() || all.with_value(|s| s.with(|s| s.running)));
-    let waiting = Memo::new(move |_| if tasks.get() { all.with_value(|s| s.with(|s| s.waiting)) } else { 0 });
-    let questions = Memo::new(move |_| if tasks.get() { all.with_value(|s| s.with(|s| s.questions)) } else { 0 });
+    // The counts are of both parts: a change of an event can wait while the Tasks page is shown.
+    let waiting = Memo::new(move |_| if tasks.get() || events.get() { all.with_value(|s| s.with(|s| s.waiting)) } else { 0 });
+    let questions = Memo::new(move |_| if tasks.get() || events.get() { all.with_value(|s| s.with(|s| s.questions)) } else { 0 });
     let errors = Memo::new(move |_| {
         let (tasks, events) = (tasks.get(), events.get());
         let (a, b) = all.with_value(|s| s.with(|s| (s.error.clone().filter(|_| tasks), s.calendar_error.clone().filter(|_| events))));
@@ -295,6 +296,46 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
             buttons.push(answer("Keep it", "google"));
             buttons.push(delete);
         }
+        QuestionKind::EventConflict => {
+            body.push_str("<span class=\"q-text\">This event changed both here and in Google Calendar. Which do you want to keep?</span>");
+            for d in &q.fields {
+                body.push_str(&format!("<span class=\"q-field\">{}</span>", esc(&d.field)));
+                body.push_str(&two_values("Your change", &d.mine, "In Google", &d.google));
+            }
+            buttons.push(answer("Use Google", "google"));
+            buttons.push(answer("Use my change", "note"));
+        }
+        QuestionKind::EventDeleted => {
+            body.push_str("<span class=\"q-text\">This event was deleted in Google Calendar, and you have a change of it that was not sent.</span>");
+            body.push_str("<span class=\"q-text\"><b>Let go</b> drops your change.</span>");
+            buttons.push(answer("Let go of the change", "letgo"));
+            if q.can_create_again {
+                body.push_str("<span class=\"q-text\"><b>Create it again</b> makes a new event, without guests or a video link.</span>");
+                buttons.push(answer("Create it again", "again"));
+            }
+        }
+        QuestionKind::EventGuests => {
+            body.push_str(
+                "<span class=\"q-text\">This event has guests you were not asked about. Email the guests about this change?</span>",
+            );
+            buttons.push(answer("Drop change", "letgo"));
+            buttons.push(answer("Don\u{2019}t email", "quiet"));
+            buttons.push(answer("Email guests", "email"));
+        }
+        QuestionKind::EventDeleteChanged => {
+            body.push_str("<span class=\"q-text\">You chose to delete this event, but it changed in Google since then.</span>");
+            body.push_str("<span class=\"q-text\">The title and time above are what Google has now.</span>");
+            buttons.push(answer("Keep it", "google"));
+            buttons.push(delete);
+        }
+        QuestionKind::EventFailed => {
+            buttons.push(answer("Let go of the change", "letgo"));
+            buttons.push(answer("Try again", "retry"));
+        }
+    }
+    let event = q.id < 0;
+    if event && !q.detail.is_empty() {
+        body.push_str(&format!("<span class=\"q-text\">{}</span>", esc(&q.detail)));
     }
     let title = if q.title.is_empty() { "(task without a title)" } else { &q.title };
     let mut message = String::new();
@@ -321,6 +362,11 @@ fn answer_of(q: &Question, button: &str) -> Option<Answer> {
         "google" => Some(Answer::UseGoogle),
         "delete" => Some(Answer::DeleteInGoogle),
         "unlink" => Some(Answer::Unlink),
+        "letgo" => Some(Answer::LetGo),
+        "again" => Some(Answer::CreateAgain),
+        "quiet" => Some(Answer::Email(false)),
+        "email" => Some(Answer::Email(true)),
+        "retry" => Some(Answer::Retry),
         other => {
             let line = q.lines.get(other.strip_prefix("line:")?.parse::<usize>().ok()?)?;
             Some(Answer::Line { root: line.root, path: line.path.clone(), line: line.line })

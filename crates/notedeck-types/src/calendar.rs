@@ -1,4 +1,4 @@
-//! Google Calendar as the screens see it (read only), and the pure parts of showing it: which
+//! Google Calendar as the screens see and change it, and the pure parts of showing it: which
 //! days an event is on, and how the overlapping events of a day sit beside each other. Every
 //! date and minute here is local; the backend converts from the instants Google gives.
 
@@ -30,6 +30,10 @@ pub struct CalEvent {
     /// An all-day event: its last day. A timed one: the day it ends.
     pub end_day: String,
     pub end_min: u32,
+    /// A change of it is still to be sent.
+    pub waiting: bool,
+    /// That change needs the user: a question, or Google refused it.
+    pub problem: bool,
 }
 
 impl CalEvent {
@@ -207,6 +211,73 @@ pub struct EventDetail {
     pub description: String,
     /// `google_open_event` can open it in Google Calendar.
     pub can_open: bool,
+    pub editable: bool,
+    /// Why it can't be changed in NoteDeck ("" when it can).
+    pub read_only: String,
+    /// One occurrence of a repeating event.
+    pub repeats: bool,
+    /// Why Google refused the waiting change, or "".
+    pub problem: String,
+}
+
+/// Which part of a repeating event a change is about.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventScope {
+    /// This occurrence, or an event that does not repeat.
+    #[default]
+    This,
+    /// The whole series.
+    All,
+}
+
+/// What the event form holds. Dates are `YYYY-MM-DD`, times `HH:MM`, all on this computer's
+/// clock; the end of an all-day event is its last day.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct EventForm {
+    pub calendar: String,
+    pub title: String,
+    pub all_day: bool,
+    pub start_date: String,
+    pub start_time: String,
+    pub end_date: String,
+    pub end_time: String,
+    pub place: String,
+    /// Plain text.
+    pub description: String,
+}
+
+/// What `google_event_form` returns: an event to change or delete, or the choices for a new one.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct EventDraft {
+    pub form: EventForm,
+    /// What was shown, to be handed back with the change. Not for the screen.
+    pub seen: String,
+    /// The calendars a new event can go into.
+    pub calendars: Vec<CalendarInfo>,
+    /// The description has formatting in Google, which editing it removes.
+    pub formatted: bool,
+    /// The description is too long to be edited here.
+    pub description_locked: bool,
+    /// Other people are invited: ask whether Google emails them.
+    pub ask_guests: bool,
+}
+
+/// What `google_event_save` takes.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct EventSave {
+    /// `None` makes a new event in `form.calendar`.
+    pub id: Option<String>,
+    pub calendar: String,
+    pub scope: EventScope,
+    pub seen: String,
+    pub form: EventForm,
+    /// The IANA time zone of this computer, for a new event.
+    pub zone: String,
+    /// Whether Google emails the guests; `None` when the user was not asked.
+    pub notify: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
