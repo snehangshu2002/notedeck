@@ -412,6 +412,31 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 7. Exact Search, Find and Replace, Tag Renaming
+
+### Search (`Ctrl+K`)
+- `"exact phrase"` finds these whole words in this order; `a OR b`; `-word` or `NOT word`; brackets group: `(a OR b) c`. Operators are in capitals. An unfinished or odd query still gives results.
+- Filters count for the whole query and find every match: `ext:`, `tag:`, `folder:"My folder"`, `prop:key=value`, `in:note`, and negated, such as `-tag:old`.
+- A list that is cut off ends with the number of matches not shown.
+- **Match case** and **Whole word** chips. **Save search** keeps the query with these options; saved searches are listed when you open search (Delete key or button removes one).
+
+### Find and replace in all files (command palette)
+- Plain text in Markdown, HTML, LaTeX and text files of one or all local libraries. **Preview** lists every match with a tick box per match and per file. Nothing is changed before you press **Replace**.
+- With autosave on, the open file is saved first. With autosave off nothing is saved for you: the preview says which file has unsaved text, and it is skipped until you save it.
+- Linked files and folders are not searched; they are listed.
+- Files that changed since the preview, have unsaved changes in any window, are read-only, not UTF-8, over 10 MB, or whose content can't be kept in the version history are left alone and listed.
+- At most 3000 matches (500 per file) are listed; only listed matches are changed.
+- **Undo** (the button says what it undoes) restores the exact earlier bytes of every file that still holds what was written. It is available until the next bulk change or until NoteDeck is closed. After that the earlier contents are in the version history.
+- Companion notes and SSH libraries are not included.
+
+### Rename or merge a tag (command palette)
+- Front matter (all list and text forms), inline `#tags` and tags added in the app. Nested tags follow (`#work/a` becomes `#job/a`). Renaming to an existing tag merges; front matter and stored tags don't end up with it twice.
+- Undo leaves the stored tags of a file alone, and says so, if the file was renamed, moved or deleted, or the new tag was removed from it.
+- `#` in code, links, addresses, headings, HTML and math, and a tag written as a YAML alias, is left alone, so such a file may still show the old tag.
+- Tags of files that are in the trash keep their old name.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).

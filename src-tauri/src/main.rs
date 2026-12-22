@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod bulk;
 mod commands;
 mod confine;
 mod convert;
@@ -10,6 +11,7 @@ mod db;
 mod drafts;
 mod desktop;
 mod embeds;
+mod finder;
 mod fsutil;
 mod indexer;
 mod keep;
@@ -24,7 +26,9 @@ mod notebook;
 mod pdftext;
 mod protocol;
 mod pyenv;
+mod query;
 mod remote;
+mod saved;
 mod sftp;
 mod collab;
 mod git;
@@ -34,6 +38,8 @@ mod pptx;
 mod sheets;
 mod spool;
 mod synctex;
+mod tags;
+mod textmatch;
 mod texroot;
 mod theme;
 mod state;
@@ -81,6 +87,7 @@ fn main() {
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
             app.manage(git::GitSync::default());
+            app.manage(bulk::BulkState::default());
             git::start_auto_sync(app.handle().clone());
             desktop::start(app.handle(), show_capture)?;
             desktop::tray(app.handle());
@@ -173,6 +180,14 @@ fn main() {
         commands::latex_forward,
         commands::latex_inverse,
         commands::search,
+        saved::saved_searches,
+        saved::save_search,
+        saved::delete_search,
+        bulk::set_unsaved,
+        bulk::bulk_preview,
+        bulk::bulk_apply,
+        bulk::bulk_undo_label,
+        bulk::bulk_undo,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,
@@ -312,6 +327,14 @@ fn main() {
         commands::latex_forward,
         commands::latex_inverse,
         commands::search,
+        saved::saved_searches,
+        saved::save_search,
+        saved::delete_search,
+        bulk::set_unsaved,
+        bulk::bulk_preview,
+        bulk::bulk_apply,
+        bulk::bulk_undo_label,
+        bulk::bulk_undo,
         commands::locate_match,
         commands::get_meta,
         commands::get_file_note,

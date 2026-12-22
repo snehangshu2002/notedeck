@@ -29,6 +29,11 @@ pub fn App() -> impl IntoView {
     crate::viewstate::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
+    // Bulk changes leave a file with unsaved text in any window alone.
+    Effect::new(move |_| {
+        let (dirty, current) = (store.dirty.get(), store.current.get());
+        spawn(crate::bulk::report_unsaved(dirty, current));
+    });
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
     Effect::new(move |_| body_class("zen", store.zen.get()));
     spawn_local(store.init());
@@ -62,6 +67,7 @@ pub fn App() -> impl IntoView {
             <NotesDrawer/>
         </div>
         <SearchOverlay/>
+        <crate::bulk::BulkPanel/>
         <DropOverlay/>
         <crate::keys::ShortcutsHelp/>
         <datalist id="tag-options">

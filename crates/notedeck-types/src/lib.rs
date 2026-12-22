@@ -8,6 +8,9 @@
 
 pub mod daily;
 
+mod bulk;
+pub use bulk::*;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -109,6 +112,18 @@ pub struct Config {
     /// The inbox file, a path in the daily notes library.
     #[serde(skip_serializing_if = "is_default_inbox_file")]
     pub inbox_file: String,
+    /// Searches the user named, in the order they were saved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved_searches: Vec<SavedSearch>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+    pub match_case: bool,
+    pub whole_word: bool,
 }
 
 const HISTORY_DAYS: u32 = 30;
@@ -213,6 +228,7 @@ impl Default for Config {
             template_folder: "Templates".into(),
             capture_target: "daily".into(),
             inbox_file: "Inbox.md".into(),
+            saved_searches: Vec::new(),
         }
     }
 }

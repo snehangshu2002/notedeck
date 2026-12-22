@@ -177,7 +177,9 @@ JSON themes are built in.
 | **PowerPoint (.pptx)** | Scalable slides with find. Charts and SmartArt are not drawn; an optional *High-fidelity preview* uses LibreOffice. |
 | **.doc .odt .rtf .ppt .odp** | Converted to PDF with LibreOffice (if installed), then shown inside the app. |
 | **Organize** | New note/folder, import (button or drag files from your file manager), rename (F2), drag onto a folder to move, move to system trash. |
-| **Search** | Ranked search over names, contents, companion notes and highlights, with filters. Picking a result jumps to the PDF page or the line. |
+| **Search** | Ranked search over names, contents, companion notes and highlights. `"exact phrase"`, `OR`, `-word` or `NOT` and brackets; filters `ext:`, `tag:`, `folder:`, `prop:key=value` and `in:note` (also negated: `-tag:old`); match case, whole word and saved searches. Picking a result jumps to the PDF page or the line. |
+| **Find and replace in all files** | In the command palette. Markdown, HTML, LaTeX and text files, plain text only, with a preview and a tick box for every match, and one Undo. Earlier contents go to the version history first. Not for SSH libraries. |
+| **Rename or merge a tag** | In the command palette. Changes front matter, inline `#tags` (not those in code, links, headings, HTML or math) and tags added in the app, with the same preview and Undo. Not for SSH libraries. |
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |

@@ -5,11 +5,11 @@ use leptos::prelude::*;
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use crate::dialogs::{focused, refocus};
+use crate::dialogs::{focused, prompt_text, refocus};
 use crate::folder::{home_time, FlEntry};
 use crate::folder_views::FolderMode;
 use crate::state::{use_store, Current, SearchRow, Store};
-use notedeck_types::{MatchLocation, Node, SearchResult};
+use notedeck_types::{MatchLocation, Node, SavedSearch, SearchResult};
 use crate::tauri::invoke;
 use crate::util::{by_id, icon_view, kind_icon_static, parent_path, query, sleep, spawn, timeout, toast, toast_err};
 
@@ -38,6 +38,8 @@ struct CmdDef {
 }
 
 const COMMANDS: &[CmdDef] = &[
+    CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search", shortcut: "" },
+    CmdDef { id: "bulk-tag", label: "Rename or merge a tag\u{2026}", icon: "list", shortcut: "" },
     CmdDef { id: "new-note", label: "New note", icon: "plus", shortcut: "Ctrl+N" },
     CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock", shortcut: "Alt+D" },
     CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note", shortcut: "" },
@@ -81,6 +83,12 @@ fn toggle_chip(q: &str, tokens: &str) -> String {
     let out = words.join(" ");
     // "tag:" waits for its name right behind the colon.
     if out.is_empty() || (!on && tokens == "tag:") { out } else { format!("{out} ") }
+}
+
+/// Whether `q` says more than which words to find: filters, quotes, `OR`, `NOT`, `-word`.
+fn has_syntax(q: &str) -> bool {
+    q.contains([':', '"', '('])
+        || q.split_whitespace().any(|w| matches!(w, "OR" | "NOT" | "AND") || (w.len() > 1 && w.starts_with('-')))
 }
 
 /// The start of the tag being typed at the end of the query (`tag:wo`).
@@ -162,6 +170,8 @@ fn run_command(store: Store, id: &str) {
             }
         }
         "today" | "capture" | "insert-template" => crate::daily::run_command(store, id),
+        "bulk-replace" => store.open_bulk(false),
+        "bulk-tag" => store.open_bulk(true),
         "new-folder" => {
             if let Some((root, dir)) = current_folder(store) {
                 spawn(async move { store.new_folder(root, &dir).await });
@@ -255,6 +265,8 @@ impl Store {
             OPENER.with(|o| *o.borrow_mut() = focused());
             // A new search starts from the recent files.
             self.search_query.set(String::new());
+            self.search_case.set(false);
+            self.search_word.set(false);
         }
         self.search_open.set(true);
         timeout(0, move || {
@@ -264,6 +276,47 @@ impl Store {
             }
         });
         self.run_search();
+        spawn(async move {
+            if let Ok(list) = invoke::<_, Vec<SavedSearch>>("saved_searches", &json!({})).await {
+                self.set_saved(list);
+            }
+        });
+    }
+
+    /// The backend's list of saved searches, shown at once if the query is empty.
+    fn set_saved(self, list: Vec<SavedSearch>) {
+        if self.config.with_untracked(|c| c.saved_searches != list) {
+            self.config.update(|c| c.saved_searches = list);
+            if self.search_open.get_untracked() && self.search_query.with_untracked(|q| q.is_empty()) {
+                self.run_search();
+            }
+        }
+    }
+
+    fn save_current_search(self) {
+        let query = self.search_query.get_untracked().trim().to_string();
+        let (match_case, whole_word) = (self.search_case.get_untracked(), self.search_word.get_untracked());
+        self.close_search();
+        spawn(async move {
+            let Some(name) = prompt_text("Save search", "Name (an existing name is replaced)", &query).await else { return };
+            let search = SavedSearch { name, query, match_case, whole_word };
+            match invoke::<_, Vec<SavedSearch>>("save_search", &json!({ "search": search })).await {
+                Ok(list) => {
+                    self.set_saved(list);
+                    toast("Saved. It is listed when you open search.", "info");
+                }
+                Err(e) => toast_err(e),
+            }
+        });
+    }
+
+    fn delete_saved_search(self, name: String) {
+        spawn(async move {
+            match invoke::<_, Vec<SavedSearch>>("delete_search", &json!({ "name": name })).await {
+                Ok(list) => self.set_saved(list),
+                Err(e) => toast_err(e),
+            }
+        });
     }
 
     pub fn close_search(self) {
@@ -294,7 +347,8 @@ impl Store {
         } else if q.is_empty() {
             self.recent_rows()
         } else {
-            let hits = match invoke::<_, Vec<SearchResult>>("search", &json!({"query": q})).await {
+            let args = json!({"query": q, "matchCase": self.search_case.get_untracked(), "wholeWord": self.search_word.get_untracked()});
+            let hits = match invoke::<_, Vec<SearchResult>>("search", &args).await {
                 Ok(h) => h,
                 Err(e) => {
                     toast_err(e);
@@ -317,7 +371,13 @@ impl Store {
     /// Recent files (but the open one, so that Enter goes to the previous file), then commands.
     fn recent_rows(self) -> Vec<SearchRow> {
         let recent = self.overview.with_untracked(|o| o.recent.clone());
-        let mut out: Vec<SearchRow> = recent
+        let mut out: Vec<SearchRow> = self.config.with_untracked(|c| {
+            c.saved_searches
+                .iter()
+                .map(|s| SearchRow { name: s.name.clone(), path: s.name.clone(), snippet: Some(s.query.clone()), ..row("Saved searches", "saved") })
+                .collect()
+        });
+        let recent_rows: Vec<SearchRow> = recent
             .into_iter()
             .filter(|e| !self.is_current(e.root, &e.path))
             .take(RECENT_ROWS)
@@ -331,6 +391,7 @@ impl Store {
                 ..row("Recent files", "recent")
             })
             .collect();
+        out.extend(recent_rows);
         out.extend(cmd_rows(""));
         out
     }
@@ -351,6 +412,7 @@ impl Store {
             }
         }
         let hits: Vec<SearchResult> = hits.into_iter().filter(|h| !self.is_hidden_build_file(h.root, &h.path)).collect();
+        let (more, hits): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.source == "more");
         let (names, inside): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.source == "name");
         let to_row = |h: SearchResult| SearchRow {
             section: match (h.match_kind.as_str(), h.source.as_str()) {
@@ -375,7 +437,8 @@ impl Store {
         };
         out.extend(names.into_iter().map(to_row));
         let found = out.len();
-        let filtered = q.split_whitespace().any(|w| w.contains(':'));
+        // Guessing at names would ignore filters, operators and the exact-match options.
+        let filtered = has_syntax(q) || self.search_case.get_untracked() || self.search_word.get_untracked();
         if !filtered && found < FUZZY_ROWS {
             let fuzzy = self.fuzzy_names(q, &out);
             out.extend(fuzzy);
@@ -383,8 +446,9 @@ impl Store {
         // Sections stay together: contents, companion notes, highlights.
         let mut inside: Vec<SearchRow> = inside.into_iter().map(to_row).filter(|r| !out.iter().any(|o| o.source == "name" && o.root == r.root && o.path == r.path && r.source == "file")).collect();
         inside.sort_by_key(|r| match r.section { "In files" => 0, "Companion notes" => 1, _ => 2 });
-        let commands = if filtered { Vec::new() } else { cmd_rows(q) };
+        let commands = if has_syntax(q) { Vec::new() } else { cmd_rows(q) };
         out.extend(inside);
+        out.extend(more.into_iter().map(|h| SearchRow { name: h.name, ..row("More", "more") }));
         out.extend(commands);
         out
     }
@@ -416,6 +480,22 @@ impl Store {
     pub fn pick_search(self, i: usize, to_edit: bool) {
         let Some(r) = self.search_results.with_untracked(|v| v.get(i).cloned()) else { return };
         let query = self.search_query.get_untracked();
+        if r.source == "more" {
+            return;
+        }
+        if r.source == "saved" {
+            let found = self.config.with_untracked(|c| c.saved_searches.iter().find(|s| s.name == r.path).cloned());
+            if let Some(s) = found {
+                self.search_query.set(s.query);
+                self.search_case.set(s.match_case);
+                self.search_word.set(s.whole_word);
+                self.run_search();
+                if let Some(i) = input_el() {
+                    let _ = i.focus();
+                }
+            }
+            return;
+        }
         if r.source == "tag" {
             let q = query.trim_end();
             let keep = q.rfind(char::is_whitespace).map_or("", |i| &q[..i + 1]);
@@ -496,6 +576,13 @@ pub fn SearchOverlay() -> impl IntoView {
                     }
                 });
             }
+            "Delete" if store.search_query.with_untracked(|q| q.is_empty()) => {
+                let row = store.search_results.with_untracked(|r| r.get(store.search_sel.get_untracked()).cloned());
+                if let Some(r) = row.filter(|r| r.source == "saved") {
+                    ev.prevent_default();
+                    store.delete_saved_search(r.path);
+                }
+            }
             "Enter" if in_input => {
                 ev.prevent_default();
                 store.pick_search(store.search_sel.get_untracked(), ev.ctrl_key() || ev.meta_key());
@@ -547,6 +634,31 @@ pub fn SearchOverlay() -> impl IntoView {
             if r.section != last {
                 out.push(view! { <div class="sr-section">{r.section}</div> }.into_any());
                 last = r.section;
+            }
+            if r.source == "more" {
+                out.push(view! { <div class="sr-empty small">{r.name.clone()}". Add words or filters to narrow the search."</div> }.into_any());
+                continue;
+            }
+            if r.source == "saved" {
+                let name = r.path.clone();
+                out.push(
+                    view! {
+                        <div class="sr sr-cmd" role="option" id=format!("sr-{i}") aria-selected=move || (store.search_sel.get() == i).to_string()
+                            class:sel=move || store.search_sel.get() == i data-i=i>
+                            {icon_view("search", "")}
+                            <div class="sr-body">
+                                <div class="sr-name"><span>{r.name.clone()}</span><span class="sr-path">{r.snippet.clone()}</span></div>
+                            </div>
+                            <button class="btn small" title="Delete this saved search (Delete key)"
+                                on:click=move |ev: web_sys::MouseEvent| {
+                                    ev.stop_propagation();
+                                    store.delete_saved_search(name.clone());
+                                }>"Delete"</button>
+                        </div>
+                    }
+                    .into_any(),
+                );
+                continue;
             }
             if r.source == "cmd" || r.source == "tag" {
                 let tag = r.source == "tag";
@@ -628,6 +740,20 @@ pub fn SearchOverlay() -> impl IntoView {
                             >{label}</button>
                         }
                     }).collect_view()}
+                    {[("Match case", store.search_case), ("Whole word", store.search_word)].map(|(label, on)| view! {
+                        <button class="search-chip" class:active=move || on.get() aria-pressed=move || on.get().to_string()
+                            on:click=move |_| {
+                                on.update(|v| *v = !*v);
+                                store.run_search();
+                                if let Some(el) = input_el() {
+                                    let _ = el.focus();
+                                }
+                            }
+                        >{label}</button>
+                    }).collect_view()}
+                    <button class="search-chip" title="Keep this search and its options"
+                        hidden=move || store.search_query.with(|q| q.trim().is_empty() || q.starts_with('>'))
+                        on:click=move |_| store.save_current_search()>"Save search"</button>
                 </div>
                 <div id="search-results" role="listbox" aria-label="Results"
                     on:pointermove=move |ev: web_sys::PointerEvent| {

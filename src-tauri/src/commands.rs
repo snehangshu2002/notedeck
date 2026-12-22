@@ -19,7 +19,7 @@ use notedeck_types::{
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, fsutil, history, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
+use crate::{convert, db, docx, embeds, finder, fsutil, history, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, query, sheets, synctex, texroot, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -1767,11 +1767,19 @@ pub async fn latex_inverse(state: State<'_, AppState>, root: u32, job: String, p
 
 const NAME_LIMIT: usize = 8;
 const CONTENT_LIMIT: usize = 80;
+/// Per library, and in all, when filters narrow the search: every match should be listed.
+const FILTERED_LIMIT: usize = 500;
 
 /// Merge name matches (ranked first) with full-text hits (by bm25). A file found both by
 /// name and by contents appears once, as a name match carrying the contents snippet;
 /// companion-note hits are always kept.
-fn merge_search(names: Vec<(u32, library::NameMatch)>, mut hits: Vec<db::Hit>) -> Vec<SearchResult> {
+#[cfg(test)]
+fn merge_search(names: Vec<(u32, library::NameMatch)>, hits: Vec<db::Hit>) -> Vec<SearchResult> {
+    merge_capped(names, hits, CONTENT_LIMIT).0
+}
+
+/// `merge_search` keeping `cap` content hits, and how many were left out.
+fn merge_capped(names: Vec<(u32, library::NameMatch)>, mut hits: Vec<db::Hit>, cap: usize) -> (Vec<SearchResult>, usize) {
     let mut names = names;
     names.sort_by(|a, b| a.1.rank.cmp(&b.1.rank));
     names.truncate(NAME_LIMIT);
@@ -1799,10 +1807,14 @@ fn merge_search(names: Vec<(u32, library::NameMatch)>, mut hits: Vec<db::Hit>) -
             }
         })
         .collect();
-    let content: Vec<SearchResult> = hits
+    let mut content: Vec<db::Hit> = hits
         .into_iter()
         .filter(|h| h.source == "note" || h.match_kind == "annotation" || !out.iter().any(|n| n.root == h.root && n.path == h.path))
-        .take(CONTENT_LIMIT)
+        .collect();
+    let dropped = content.len().saturating_sub(cap);
+    content.truncate(cap);
+    let content: Vec<SearchResult> = content
+        .into_iter()
         .map(|h| SearchResult {
             kind: library::kind_of(std::path::Path::new(&h.path)).to_string(),
             root: h.root,
@@ -1818,7 +1830,7 @@ fn merge_search(names: Vec<(u32, library::NameMatch)>, mut hits: Vec<db::Hit>) -
         })
         .collect();
     out.extend(content);
-    out
+    (out, dropped)
 }
 
 /// Page or line of a search result's first match, looked up when it is picked.
@@ -1827,37 +1839,40 @@ pub async fn locate_match(state: State<'_, AppState>, root: u32, path: String, q
     let loc = state.loc(root)?;
     blocking(move || {
         let abs = loc.local_file(&path)?;
-        let terms: Vec<String> = db::parse_search_query(&query)
-            .terms
-            .iter()
-            .map(|t| t.replace('"', "").to_lowercase())
-            .filter(|t| !t.is_empty())
-            .collect();
+        let terms: Vec<String> = query::parse(&query).positive_terms().iter().map(|t| t.text.to_lowercase()).collect();
         let (page, line) = indexer::locate_terms(&abs, &terms);
         Ok(MatchLocation { page, line })
     })
     .await
 }
 
-/// Search every library: file and folder names, indexed contents, companion notes, and PDF annotations.
-/// Supports facets: `ext:`, `tag:`, `folder:`, `in:note`, and `prop:key=value`.
+/// Search every library: file and folder names, indexed contents, companion notes, and PDF
+/// annotations. See `query` for what a query can hold.
 #[tauri::command]
-pub async fn search(state: State<'_, AppState>, query: String) -> R<Vec<SearchResult>> {
+pub async fn search(state: State<'_, AppState>, query: String, match_case: Option<bool>, whole_word: Option<bool>) -> R<Vec<SearchResult>> {
     let targets: Vec<(u32, Option<Loc>, Option<crate::state::Db>)> = state
         .roots()
         .into_iter()
         .map(|r| (r.id, state.loc(r.id).ok(), state.db(r.id).ok()))
         .collect();
+    let opts = finder::Options { match_case: match_case.unwrap_or(false), whole_word: whole_word.unwrap_or(false) };
     blocking(move || {
-        let parsed = db::parse_search_query(&query);
-        if parsed.terms.is_empty() && !parsed.has_facets() {
+        let parsed = query::parse(&query);
+        if parsed.is_empty() {
             return Ok(vec![]);
         }
+        let limit = if parsed.has_filters() { FILTERED_LIMIT } else { 60 };
         let mut names = Vec::new();
         let mut hits = Vec::new();
-        let name_terms: Vec<String> = parsed.terms.iter().map(|t| t.to_lowercase()).collect();
+        let mut missed = 0;
+        let words = parsed.plain_words().unwrap_or_default();
+        let name_terms: Vec<String> = words.iter().map(|t| t.to_lowercase()).collect();
+        let name_fits = |name: &str| {
+            !(opts.match_case || opts.whole_word)
+                || words.iter().all(|w| opts.holds(name, &query::Term { text: w.to_string(), phrase: false }))
+        };
         for (root_id, loc, db) in targets {
-            if !parsed.has_facets() && !name_terms.is_empty() {
+            if !name_terms.is_empty() {
                 let found = match &loc {
                     Some(Loc::Local(root_path)) => library::name_matches(root_path, &name_terms, NAME_LIMIT),
                     Some(Loc::Remote(lib)) => lib
@@ -1866,16 +1881,44 @@ pub async fn search(state: State<'_, AppState>, query: String) -> R<Vec<SearchRe
                         .unwrap_or_default(),
                     None => vec![],
                 };
-                names.extend(found.into_iter().map(|m| (root_id, m)));
+                names.extend(found.into_iter().filter(|m| name_fits(&m.name)).map(|m| (root_id, m)));
             }
             if let Some(db) = db {
                 let conn = lock(&db);
-                hits.extend(db::search(&conn, root_id, &query, 60).unwrap_or_default());
+                // One damaged index must not stop the search of the other libraries.
+                let (found, total) = finder::search(&conn, root_id, &parsed, opts, limit).unwrap_or_else(|err| {
+                    eprintln!("search: library #{root_id}: {err}");
+                    Default::default()
+                });
+                missed += total.saturating_sub(found.len());
+                hits.extend(found);
             }
         }
-        Ok(merge_search(names, hits))
+        let cap = if parsed.has_filters() { FILTERED_LIMIT } else { CONTENT_LIMIT };
+        let (mut out, dropped) = merge_capped(names, hits, cap);
+        if missed + dropped > 0 {
+            out.push(more_row(missed + dropped));
+        }
+        Ok(out)
     })
     .await
+}
+
+/// The last row of a list that was cut off (`source` "more").
+fn more_row(n: usize) -> SearchResult {
+    SearchResult {
+        root: 0,
+        path: String::new(),
+        name: format!("{n} more match{} not shown", if n == 1 { "" } else { "es" }),
+        kind: String::new(),
+        is_dir: false,
+        snippet: None,
+        source: "more".to_string(),
+        match_kind: String::new(),
+        page: None,
+        sheet: None,
+        line: None,
+    }
 }
 
 #[tauri::command]
