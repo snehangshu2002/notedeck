@@ -811,10 +811,8 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         Some(v)
                     }));
                 }
-                st.clone().update_preview(true).await;
-                if st.destroyed.get() {
-                    return;
-                }
+                // Not awaited: text can be typed already, so the shell must know how to save it.
+                spawn_local(st.clone().update_preview(true));
                 let st_f = st.clone();
                 set_timeout(0, move || {
                     if !st_f.destroyed.get() {

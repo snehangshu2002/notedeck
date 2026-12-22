@@ -35,6 +35,9 @@ impl Store {
         }
         if let Some(reload) = &api.reload {
             if let Err(e) = reload().await {
+                if self.dirty.get_untracked() {
+                    return; // typed meanwhile: the next save asks
+                }
                 toast(format!("Cannot load the new version: {e}"), "error");
             }
         } else if (api.can_remount)() {

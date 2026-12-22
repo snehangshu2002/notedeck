@@ -63,7 +63,7 @@ pub struct ViewerApi {
     pub find: Option<Rc<dyn Fn(String, bool, bool) -> LocalFuture<FindCount>>>,
     pub clear_find: Option<Rc<dyn Fn()>>,
     /// Ctrl+S / autosave. Resolve Ok(false) when nothing was saved on purpose.
-    pub save: Option<Rc<dyn Fn() -> LocalFuture<Result<bool, String>>>>,
+    pub save: Option<SaveFn>,
     /// Outline click: index into the last outline sent through `on_outline`.
     pub jump_to_heading: Option<Rc<dyn Fn(usize)>>,
     /// The open file was renamed or moved (new library-relative path).
@@ -74,6 +74,7 @@ pub struct ViewerApi {
     pub disk: Option<disk::DiskApi>,
 }
 
+pub type SaveFn = Rc<dyn Fn() -> LocalFuture<Result<bool, String>>>;
 pub type Cb<T> = Rc<dyn Fn(T)>;
 
 /// Everything a viewer gets from the shell (viewers.js `ctx`).

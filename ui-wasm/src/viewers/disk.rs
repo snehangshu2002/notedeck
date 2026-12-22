@@ -154,14 +154,22 @@ impl DiskApi {
     pub fn text(root: u32, disk: Rc<Disk>, path: Rc<dyn Fn() -> String>, get: Rc<dyn Fn() -> String>, set: Rc<dyn Fn(String)>) -> DiskApi {
         let d = disk.clone();
         let mine = get.clone();
+        let now = get.clone();
         DiskApi {
             disk,
             mine: Some(mine),
             reload: Some(Rc::new(move || {
-                let (d, path, set) = (d.clone(), path.clone(), set.clone());
+                let (d, path, set, now) = (d.clone(), path.clone(), set.clone(), now.clone());
                 Box::pin(async move {
                     let _turn = d.turn().await;
+                    let (before, version) = (now(), d.version.borrow().clone());
                     let text = d.read_text(&path()).await?;
+                    if now() != before {
+                        // Typed while the file was being read: keep it. The next save finds the
+                        // other version and asks.
+                        d.accept(version);
+                        return Err("you typed while the new version was loading".into());
+                    }
                     set(text);
                     Ok(())
                 })

@@ -617,8 +617,7 @@ impl Store {
         if !self.dirty.get_untracked() {
             return true;
         }
-        let has_save = self.viewer.get_value().is_some_and(|a| a.save.is_some());
-        if self.config.with_untracked(|c| c.autosave) && has_save {
+        if self.config.with_untracked(|c| c.autosave) && self.save_fn().await.is_some() {
             self.autosave_timer.with_value(|t| t.clear());
             // Again while there is text typed during the last (slow) save.
             for _ in 0..5 {
@@ -784,8 +783,7 @@ impl Store {
         }
         self.dirty.set(d);
         self.update_title();
-        let has_save = self.viewer.get_value().is_some_and(|a| a.save.is_some());
-        if d && self.config.with_untracked(|c| c.autosave) && has_save {
+        if d && self.config.with_untracked(|c| c.autosave) {
             self.autosave_timer.with_value(|t| {
                 t.set(1500, move || {
                     if self.dirty.get_untracked() && !self.saving_now.get_value() {
@@ -819,8 +817,32 @@ impl Store {
         self.rerender_view();
     }
 
+    /// The open editor's save function. An editor takes text a moment before it has told the
+    /// shell how to save it, so wait for that a little.
+    async fn save_fn(self) -> Option<crate::viewers::SaveFn> {
+        let at = self.current.get_untracked();
+        for _ in 0..100 {
+            if let Some(f) = self.viewer.get_value().and_then(|a| a.save) {
+                return Some(f);
+            }
+            if !self.edit.get_untracked() || self.current.get_untracked() != at {
+                return None;
+            }
+            crate::util::sleep(50).await;
+        }
+        None
+    }
+
+    /// True when nothing is left to save.
     pub async fn save(self, silent: bool) -> bool {
-        let Some(save_fn) = self.viewer.get_value().and_then(|a| a.save) else { return true };
+        if !self.dirty.get_untracked() {
+            return true;
+        }
+        let Some(save_fn) = self.save_fn().await else {
+            self.save_failed.set(true);
+            toast("Not saved: the editor is not ready. Try again in a moment.", "error");
+            return false;
+        };
         // A running save may have started before the last keystrokes: wait, then save those too.
         while self.saving_now.get_value() {
             crate::util::sleep(30).await;
