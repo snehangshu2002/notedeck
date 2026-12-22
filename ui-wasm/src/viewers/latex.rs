@@ -452,6 +452,8 @@ impl Ed {
         let goto: Rc<dyn Fn(u32)> = Rc::new(move |l| me.goto_line(l));
         let me = self.clone();
         let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| *me.doc.path.borrow_mut() = p);
+        let me = self.clone();
+        crate::daily::editor_mounted(self.ctx.root, Rc::new(move || me.doc.path()), self.disk.clone(), ed.clone());
         let (me1, me2, ed_get, ed_set) = (self.clone(), self.clone(), ed.clone(), ed.clone());
         let disk = DiskApi::text(
             self.ctx.root,

@@ -21,10 +21,10 @@ use crate::viewers::disk::Disk;
 use crate::viewers::editor_bridge::EditorHandle;
 use crate::viewers::{LocalFuture, ViewerCtx};
 
-/// The Markdown, text or HTML editor on screen.
+/// The Markdown, text, HTML or LaTeX editor on screen.
 struct Active {
     root: u32,
-    path: Rc<RefCell<String>>,
+    path: Rc<dyn Fn() -> String>,
     disk: Rc<Disk>,
     ed: EditorHandle,
 }
@@ -40,8 +40,8 @@ fn set_cursor(ed: &EditorHandle, at: usize) {
 }
 
 /// Every text editor calls this once mounted.
-pub fn editor_mounted(root: u32, path: Rc<RefCell<String>>, disk: Rc<Disk>, ed: EditorHandle) {
-    let cursor = CURSOR.with(|c| c.borrow_mut().take_if(|(r, p, _)| *r == root && *p == *path.borrow()));
+pub fn editor_mounted(root: u32, path: Rc<dyn Fn() -> String>, disk: Rc<Disk>, ed: EditorHandle) {
+    let cursor = CURSOR.with(|c| c.borrow_mut().take_if(|(r, p, _)| *r == root && *p == path()));
     if let Some((_, _, at)) = cursor {
         set_cursor(&ed, at);
     }
@@ -53,7 +53,7 @@ fn active_editor(store: Store) -> Option<(EditorHandle, String)> {
     ACTIVE.with(|a| {
         let a = a.borrow();
         let a = a.as_ref()?;
-        let path = a.path.borrow().clone();
+        let path = (a.path)();
         // `view_state` is None once the editor is gone.
         (store.edit.get_untracked() && store.is_current(a.root, &path) && a.disk.editable() && a.ed.view_state().is_some())
             .then(|| (a.ed.clone(), path))
@@ -212,10 +212,16 @@ impl Store {
             if !self.is_current(n.root, &n.path) {
                 return;
             }
-            if self.viewer.get_value().is_some_and(|v| v.disk.is_some()) {
-                self.load_outside_change().await;
-            } else if !self.dirty.get_untracked() {
-                self.rerender_view();
+            match self.viewer.get_value().and_then(|v| v.disk) {
+                // Co-edited (SSH): the line goes into the shared text right away, for everyone.
+                Some(api) if api.disk.shared => {
+                    if let Some(absorb) = api.absorb {
+                        absorb().await;
+                    }
+                }
+                Some(_) => self.load_outside_change().await,
+                None if !self.dirty.get_untracked() => self.rerender_view(),
+                None => {}
             }
         });
     }

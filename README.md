@@ -165,7 +165,7 @@ JSON themes are built in.
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
 | **`html-live` blocks** | A fenced block that runs as a small offline HTML/JavaScript widget in a sandbox. |
 | **Daily notes** | *Today's note* (`Alt+D`, the clock button or the command) opens or creates `Daily/YYYY-MM-DD.md`, in local time. Library, folder, file name format and template are in Settings. |
-| **Templates** | Files in a `Templates` folder can be picked in *New note* and with *Insert template…* (`Ctrl+K`) in the editor. `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
+| **Templates** | Files in a `Templates` folder can be picked in *New note* and with *Insert template…* (`Ctrl+K`) in the Markdown, text, HTML and LaTeX editors (not notebooks). `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
 | **Quick capture** | A small window that adds `- HH:MM text` to today's note or an inbox file, from the command palette, the tray icon or `notedeck --capture "text"`, whether the app is running or not. Text typed in an open note is kept too. |
 | **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |

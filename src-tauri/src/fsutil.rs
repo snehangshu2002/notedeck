@@ -198,6 +198,26 @@ pub mod tests {
     }
 
     #[test]
+    fn of_two_saves_from_one_version_only_one_wins() {
+        let dir = temp_dir("save-race");
+        let f = dir.join("note.md");
+        for _ in 0..20 {
+            fs::write(&f, "base").unwrap();
+            let base = version(b"base");
+            let threads: Vec<_> = (0..4)
+                .map(|i| {
+                    let (f, base) = (f.clone(), base.clone());
+                    std::thread::spawn(move || save(&f, format!("base {i}").as_bytes(), Some(&base)))
+                })
+                .collect();
+            let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+            assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.starts_with(CONFLICT_PREFIX)));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_save_never_erases_an_outside_change() {
         let dir = temp_dir("conflict");
         let f = dir.join("note.md");

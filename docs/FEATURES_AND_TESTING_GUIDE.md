@@ -348,7 +348,7 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
    - [ ] `Daily/<today>.md` opens in the editor. Press `Alt+D` again: the same note, unchanged.
 2. Create `Templates/Meeting.md` containing `# {{title}}`, `{{date}} {{time}}` and `- {{cursor}}`.
    - [ ] `Ctrl+N` lists *Template: Meeting*; the new note has the values filled in and the cursor after `- `.
-   - [ ] In an open note, `Ctrl+K` > *Insert template* inserts it at the cursor.
+   - [ ] In an open note, `Ctrl+K` > *Insert template* inserts it at the cursor (Markdown, text, HTML and LaTeX editors; not notebooks).
 3. With today's note open in the editor, turn *Save automatically* off and type without saving. Then run `notedeck --capture "from outside"`.
    - [ ] Both your text and the new line are in the editor, and both are in the file after `Ctrl+S`.
 4. Close NoteDeck and run `notedeck --capture "while closed"`.
