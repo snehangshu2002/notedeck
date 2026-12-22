@@ -99,9 +99,12 @@ fn main() {
             app.manage(git::GitSync::default());
             app.manage(bulk::BulkState::default());
             app.manage(google::init(app.handle())?);
+            app.manage(google::engine::Engine::default());
             git::start_auto_sync(app.handle().clone());
             desktop::start(app.handle(), show_capture)?;
             desktop::tray(app.handle());
+            // After `desktop::start`, which takes the app lock it asks about.
+            google::commands::start(app.handle().clone());
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -277,6 +280,17 @@ fn main() {
         google::google_disconnect,
         google::google_save_client,
         google::google_remove_client,
+        google::commands::google_sync_status,
+        google::commands::google_sync_now,
+        google::commands::google_lists,
+        google::commands::google_set_lists,
+        google::commands::google_send_tasks,
+        google::commands::google_unlink,
+        google::commands::google_only_tasks,
+        google::commands::google_task_edit,
+        google::commands::google_add_to_note,
+        google::commands::google_questions,
+        google::commands::google_answer,
         commands::reindex,
         debug_log,
     ]);
@@ -442,6 +456,17 @@ fn main() {
         google::google_disconnect,
         google::google_save_client,
         google::google_remove_client,
+        google::commands::google_sync_status,
+        google::commands::google_sync_now,
+        google::commands::google_lists,
+        google::commands::google_set_lists,
+        google::commands::google_send_tasks,
+        google::commands::google_unlink,
+        google::commands::google_only_tasks,
+        google::commands::google_task_edit,
+        google::commands::google_add_to_note,
+        google::commands::google_questions,
+        google::commands::google_answer,
         commands::reindex,
     ]);
 

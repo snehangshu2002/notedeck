@@ -91,6 +91,11 @@ fn drain(app: &AppHandle, only: Option<&str>) -> R<Option<String>> {
     Ok(added)
 }
 
+/// This is the process that holds the app lock: the one that talks to Google.
+pub fn holds_app_lock(app: &AppHandle) -> bool {
+    app.try_state::<Captures>().is_some_and(|c| c.lock.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+}
+
 /// Take captures in while the app runs. Called once from `setup`.
 pub fn start(app: &AppHandle, show_window: bool) -> R<()> {
     let dir = spool::dir(&app.path().app_config_dir().map_err(|e| e.to_string())?);

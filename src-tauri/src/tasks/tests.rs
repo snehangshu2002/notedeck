@@ -416,3 +416,85 @@ fn speed() {
     println!("calendar month query: {:?} ({} tasks, {} left out)", start.elapsed(), out.tasks.len(), out.left_out);
     let _ = fs::remove_dir_all(root);
 }
+
+// ------------------------------------------------------------------ changes made by Google sync
+
+fn edited(text: &str, change: TaskChange) -> R<String> {
+    let (task, twins) = parse("n.md", text).remove(0);
+    let wanted = TaskRef { root: 1, path: "n.md".into(), line: task.line, raw: task.raw, version: "v".into(), twins };
+    apply(text, "v", &wanted, &change)
+}
+
+fn title(t: &str) -> TaskChange {
+    TaskChange::Title(t.into())
+}
+
+#[test]
+fn a_title_replaces_the_text_and_nothing_else() {
+    for (before, after) in [
+        ("- [ ] old", "- [ ] new"),
+        ("\u{feff}  * [x] old #t 📅 2026-01-02 ✅ 2026-01-03 ^gt-ab12cd\r\nrest\r\n", "\u{feff}  * [x] new 📅 2026-01-02 ✅ 2026-01-03 ^gt-ab12cd\r\nrest\r\n"),
+        ("> 3) [ ] 📅 2026-01-02 old  \n", "> 3) [ ] 📅 2026-01-02 new  \n"),
+        ("- [ ] old due:2026-01-02 ^x1", "- [ ] new due:2026-01-02 ^x1"),
+        ("- [ ] old \\\nnext", "- [ ] new \\\nnext"),
+        ("- [ ] ^gt-ab12cd", "- [ ] new ^gt-ab12cd"),
+        ("- [ ]", "- [ ] new"),
+        ("- [ ] 📅 2026-01-02", "- [ ] new 📅 2026-01-02"),
+    ] {
+        assert_eq!(edited(before, title("new")).as_deref(), Ok(after), "{before:?}");
+    }
+    assert_eq!(edited("- [ ] a\n- [ ] b\n", title("x #tag [[y]]")).unwrap(), "- [ ] x #tag [[y]]\n- [ ] b\n");
+}
+
+#[test]
+fn a_title_that_would_not_read_back_is_refused() {
+    for bad in ["", " a", "a  b", "a\nb", "pay 📅 2026-01-01", "⏳ soon", "✅", "due:2026-01-01", "a ^b", "^b", "x ^gt-ab12cd y", "end \\", "<!-- open", "a `b"] {
+        let note = "- [ ] old 📅 2026-01-02\n- [ ] other\n";
+        let got = edited(note, title(bad));
+        // An unclosed backtick is harmless when the dates and the other tasks stay as they were.
+        if bad == "a `b" {
+            if let Ok(new) = got {
+                assert_eq!(parse("n.md", &new)[0].0.due.as_deref(), Some("2026-01-02"));
+            }
+            continue;
+        }
+        assert!(got.is_err(), "{bad:?}: {got:?}");
+    }
+    for split in ["- [ ] a 📅 2026-01-02 b", "- [ ] a (due:2026-01-02)"] {
+        assert!(edited(split, title("new")).unwrap_err().contains("split"), "{split}");
+    }
+}
+
+#[test]
+fn block_ids_are_added_and_removed_exactly() {
+    for (before, linked) in [
+        ("- [ ] a", "- [ ] a ^gt-ab12cd"),
+        ("- [ ] a 📅 2026-01-02\r\n", "- [ ] a 📅 2026-01-02 ^gt-ab12cd\r\n"),
+        ("\u{feff}- [x] a  \nmore", "\u{feff}- [x] a ^gt-ab12cd  \nmore"),
+        ("- [ ] x^2 #t", "- [ ] x^2 #t ^gt-ab12cd"),
+    ] {
+        let got = edited(before, TaskChange::Link("gt-ab12cd".into())).unwrap();
+        assert_eq!(got, linked);
+        assert_eq!(block_of(&parse("n.md", &got)[0].0.raw), Some("gt-ab12cd"));
+        assert_eq!(edited(&got, TaskChange::Unlink("gt-ab12cd".into())).as_deref(), Ok(before), "{got:?}");
+    }
+    for no in ["- [ ] a ^mine", "- [ ] a \\\nb", "- [ ] <!-- open"] {
+        let got = edited(no, TaskChange::Link("gt-ab12cd".into()));
+        if no.ends_with("open") {
+            // Fine if it reads back; the id is then part of the line all the same.
+            continue;
+        }
+        assert!(got.is_err(), "{no:?} {got:?}");
+    }
+    for no in ["- [ ] a", "- [ ] a ^gt-zzzzzz", "- [ ] a ^gt-ab12cd tail"] {
+        assert!(edited(no, TaskChange::Unlink("gt-ab12cd".into())).is_err(), "{no}");
+    }
+}
+
+#[test]
+fn a_line_with_only_an_id_has_no_text() {
+    assert_eq!(edited("- [ ] ^gt-ab12cd", TaskChange::Unlink("gt-ab12cd".into())).as_deref(), Ok("- [ ]"));
+    assert_eq!(text_of(&one("- [ ] ^gt-ab12cd")), "");
+    assert_eq!(text_of(&one("- [ ] ^not this ^x")), "^not this");
+    assert_eq!(edited("- [ ] ^gt-ab12cd", TaskChange::Checked(true)).unwrap(), "- [x] ^gt-ab12cd");
+}

@@ -175,6 +175,41 @@ fn block_id(line: &str) -> Option<usize> {
     ok.then(|| line[..caret].trim_end().len())
 }
 
+/// The trailing block id of a whole line, without its `^`.
+pub fn block_of(line: &str) -> Option<&str> {
+    let end = block_id(line)?;
+    line[end..].trim().strip_prefix('^')
+}
+
+/// A task's text without the backslash of a hard line break after it.
+pub fn plain_text(text: &str) -> &str {
+    text.strip_suffix('\\').map_or(text, str::trim_end)
+}
+
+/// What a task says. A line with nothing but a block ID says nothing.
+pub fn text_of(task: &Task) -> &str {
+    let text = plain_text(&task.text);
+    let only_id = text.strip_prefix('^').is_some_and(|id| task.raw.trim_end().ends_with(&format!("] ^{id}")));
+    if only_id { "" } else { text }
+}
+
+/// Titles NoteDeck can write into a line and read back unchanged.
+pub fn title_problem(title: &str) -> Option<&'static str> {
+    if title.is_empty() {
+        Some("The task has no text")
+    } else if title.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        Some("The title has more than one line")
+    } else if title.split_whitespace().collect::<Vec<_>>().join(" ") != title {
+        Some("The title has extra spaces")
+    } else if title.contains(['\u{1f4c5}', '\u{23f3}', '\u{2705}']) || title.contains("due:") {
+        Some("The title contains a date mark, which would be read as a date")
+    } else if title.contains("^gt-") || block_id(&format!(" {title}")).is_some() || title.ends_with('\\') {
+        Some("The title ends like a block ID")
+    } else {
+        None
+    }
+}
+
 /// What follows the checkbox.
 fn body(line: &str, state: usize) -> &str {
     line[state + 2..].trim()
@@ -247,7 +282,7 @@ const GONE: &str = "The task's line was changed or removed, so nothing was chang
 const UNSURE: &str = "The note changed and it is not certain which line is this task, so nothing was changed. Open the note, or try again from the reloaded list.";
 
 /// The line number that `wanted` stands for in `tasks`, read from a file in `version`.
-fn find(tasks: &[(Task, u32)], version: &str, wanted: &TaskRef) -> R<u32> {
+pub(crate) fn find(tasks: &[(Task, u32)], version: &str, wanted: &TaskRef) -> R<u32> {
     if version == wanted.version {
         // The very file the line was read from: its number is exact.
         return tasks.iter().find(|(t, _)| t.line == wanted.line && t.raw == wanted.raw).map(|(t, _)| t.line).ok_or_else(|| GONE.into());
@@ -308,8 +343,71 @@ fn change_line(line: &str, change: &TaskChange) -> R<String> {
                 _ => return Err("The line has more than one due date. Change it in the note.".into()),
             }
         }
+        TaskChange::Title(title) => {
+            if let Some(problem) = title_problem(title) {
+                return Err(format!("{problem}."));
+            }
+            let (start, end) = title_span(line, state)?;
+            // An empty task gets its text right after the checkbox.
+            let pad_before = if line[..start].ends_with(']') { " " } else { "" };
+            let pad_after = if line[end..].is_empty() || line[end..].starts_with([' ', '\t']) { "" } else { " " };
+            out.replace_range(start..end, &format!("{pad_before}{title}{pad_after}"));
+        }
+        TaskChange::Link(id) => {
+            if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                return Err("That is not a block ID.".into());
+            }
+            let at = line.trim_end().len();
+            if block_id(line).is_some() || line[..at].ends_with('\\') {
+                return Err("The line cannot take a block ID.".into());
+            }
+            out.insert_str(at, &format!(" ^{id}"));
+        }
+        TaskChange::Relink(old, new) => {
+            let start = block_id(line).filter(|_| block_of(line) == Some(old.as_str())).ok_or("The line does not end in that block ID.")?;
+            if new.is_empty() || !new.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                return Err("That is not a block ID.".into());
+            }
+            let at = start + line[start..].find('^').ok_or("The line does not end in that block ID.")? + 1;
+            out.replace_range(at..at + old.len(), new);
+        }
+        TaskChange::Unlink(id) => {
+            let start = block_id(line).filter(|_| block_of(line) == Some(id.as_str())).ok_or("The line does not end in that block ID.")?;
+            out.replace_range(start..line.trim_end().len(), "");
+        }
     }
     Ok(out)
+}
+
+/// Where the text of a task is: the one stretch of the line, after the checkbox and before the
+/// block id, that is not a date. Refused when dates stand in the middle of the text.
+fn title_span(line: &str, state: usize) -> R<(usize, usize)> {
+    let after = state + 2;
+    let mut end = block_id(line).unwrap_or_else(|| line.trim_end().len()).max(after);
+    if line[..end].ends_with('\\') {
+        end = line[..end - 1].trim_end().len().max(after);
+    }
+    let mut gaps = Vec::new();
+    let mut from = after;
+    for t in tokens(&mask(&line[after..])) {
+        let (start, stop) = (after + t.start, after + t.end());
+        if stop > end {
+            break;
+        }
+        gaps.push((from, start));
+        from = stop;
+    }
+    gaps.push((from, end));
+    let mut with_text = gaps.iter().filter(|&&(a, b)| !line[a..b].trim().is_empty());
+    match (with_text.next(), with_text.next()) {
+        (Some(&(a, b)), None) => {
+            let gap = &line[a..b];
+            Ok((a + gap.len() - gap.trim_start().len(), a + gap.trim_end().len()))
+        }
+        // No text yet: it goes right behind the checkbox.
+        (None, _) => Ok((after, after)),
+        _ => Err("The task's text is split by its dates, so it is not changed here. Open the note.".into()),
+    }
 }
 
 /// `text` (in `version`) with `change` made to the task `wanted`.
@@ -323,12 +421,37 @@ pub fn apply(text: &str, version: &str, wanted: &TaskRef, change: &TaskChange) -
     // The result must read back as the same tasks, with only the wanted difference.
     let after = parse(&wanted.path, &new);
     let done = after.len() == tasks.len()
-        && after.iter().any(|(t, _)| {
-            t.line == number
-                && match change {
-                    TaskChange::Checked(on) => t.checked == *on,
-                    TaskChange::Due(date) => t.due == *date,
+        && tasks.iter().zip(&after).all(|((old, _), (t, _))| {
+            if old.line != number {
+                return old.line == t.line && old.raw == t.raw;
+            }
+            let (old_id, new_id) = (block_of(&old.raw), block_of(&t.raw));
+            let mut expected = old.clone();
+            expected.raw = t.raw.clone();
+            match change {
+                TaskChange::Checked(on) => expected.checked = *on,
+                TaskChange::Due(date) => expected.due = date.clone(),
+                TaskChange::Title(title) => {
+                    expected.text = title.clone();
+                    // Tags are part of the text.
+                    expected.tags = t.tags.clone();
                 }
+                TaskChange::Link(_) | TaskChange::Unlink(_) | TaskChange::Relink(..) => {}
+            }
+            // Where a hard break's backslash ends up is no difference.
+            let mut read = t.clone();
+            read.text = text_of(t).to_string();
+            expected.text = match change {
+                TaskChange::Title(title) => title.clone(),
+                _ => text_of(old).to_string(),
+            };
+            let id_right = match change {
+                TaskChange::Link(id) => new_id == Some(id.as_str()),
+                TaskChange::Unlink(_) => new_id.is_none(),
+                TaskChange::Relink(_, id) => new_id == Some(id.as_str()),
+                _ => new_id == old_id,
+            };
+            id_right && read == expected
         });
     if !done {
         return Err("This line cannot be changed here without breaking it. Open the note.".into());
@@ -473,6 +596,7 @@ fn each(conn: &Connection, root: &Root, editable: bool, filter: &str, args: &[&s
             version: r.get(1)?,
             twins: r.get(2)?,
             editable,
+            linked: false,
             task: Task {
                 line: r.get(3)?,
                 raw: r.get(4)?,
@@ -601,7 +725,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) 
 
 #[tauri::command]
 pub async fn tasks_list(app: AppHandle, filter: TaskFilter) -> R<TaskList> {
-    blocking(move || list(&sources(&app.state::<AppState>()), &filter)).await
+    blocking(move || {
+        let mut out = list(&sources(&app.state::<AppState>()), &filter)?;
+        crate::google::commands::mark_linked(&app, out.tasks.iter_mut());
+        Ok(out)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -609,7 +738,9 @@ pub async fn tasks_calendar(app: AppHandle, from: String, to: String) -> R<Calen
     blocking(move || {
         let state = app.state::<AppState>();
         let config = state.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        calendar(&sources(&state), &config, &from, &to)
+        let mut out = calendar(&sources(&state), &config, &from, &to)?;
+        crate::google::commands::mark_linked(&app, out.tasks.iter_mut());
+        Ok(out)
     })
     .await
 }
@@ -650,6 +781,10 @@ pub fn edit(loc: &Loc, keeper: &crate::history::Keeper, db: &Db, wanted: &TaskRe
 #[tauri::command]
 pub async fn task_edit(app: AppHandle, task: TaskRef, change: TaskChange) -> R<()> {
     let state = app.state::<AppState>();
+    // Block ids belong to Google sync, which records them.
+    if matches!(change, TaskChange::Link(_) | TaskChange::Unlink(_) | TaskChange::Relink(..)) {
+        return Err("A task's block ID is not changed here.".into());
+    }
     if state.is_remote(task.root) {
         return Err("Tasks of SSH libraries can't be changed from here, because someone may be editing the note. Open the note to change it.".into());
     }

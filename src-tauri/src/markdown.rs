@@ -461,6 +461,7 @@ fn enrich<'a>(arena: &'a Arena<AstNode<'a>>, root: &'a AstNode<'a>) {
                         p
                     }
                 };
+                hide_sync_id(host);
                 host.prepend(make(NodeValue::HtmlInline(html), start));
             }
             NodeValue::WikiLink(link) => {
@@ -535,6 +536,45 @@ fn enrich<'a>(arena: &'a Arena<AstNode<'a>>, root: &'a AstNode<'a>) {
                 node.detach();
             }
             _ => {}
+        }
+    }
+}
+
+/// Take the ID that links a task to Google (` ^gt-xxxxxx`) off the end of its first line.
+fn hide_sync_id<'a>(paragraph: &'a AstNode<'a>) {
+    // The text nodes the first line ends in (comrak splits text at a caret).
+    let mut tail: Vec<&'a AstNode<'a>> = Vec::new();
+    for child in paragraph.children() {
+        match &child.data.borrow().value {
+            NodeValue::SoftBreak | NodeValue::LineBreak => break,
+            NodeValue::Text(_) => tail.push(child),
+            _ => tail.clear(),
+        }
+    }
+    let mut text = String::new();
+    for node in &tail {
+        if let NodeValue::Text(t) = &node.data.borrow().value {
+            text.push_str(t);
+        }
+    }
+    let line = text.trim_end();
+    let Some(at) = line.rfind("^gt-") else { return };
+    let id = &line[at + 4..];
+    let ours = id.len() == 6 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    // A space before it, or nothing at all on the line but it.
+    let alone = at == 0 && paragraph.first_child().is_some_and(|c| tail.first().is_some_and(|f| c.same_node(f)));
+    if !ours || !(alone || line[..at].ends_with([' ', '\t'])) {
+        return;
+    }
+    let mut keep = line[..at].trim_end().len();
+    for node in tail {
+        if let NodeValue::Text(t) = &mut node.data.borrow_mut().value {
+            let mut end = keep.min(t.len());
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            keep -= end;
+            t.truncate(end);
         }
     }
 }
@@ -1002,5 +1042,37 @@ mod tests {
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!html.contains("<script>"));
     }
-}
 
+    #[test]
+    fn the_google_id_of_a_task_is_not_shown() {
+        for md in [
+            "- [ ] pay rent ^gt-ab12cd",
+            "- [x] pay rent ^gt-ab12cd  \nnext",
+            "- [ ] pay rent ^gt-ab12cd\n  more text",
+            "- [ ] x^2 and y^3 pay rent ^gt-ab12cd",
+            "- [ ] **pay** rent ^gt-ab12cd",
+            "- [ ] ==pay== rent ^gt-ab12cd",
+            "> - [ ] pay rent 📅 2026-01-02 ^gt-ab12cd",
+            "- [ ] ^gt-ab12cd",
+        ] {
+            let html = render(md);
+            assert!(!html.contains("ab12cd"), "{md:?}: {html}");
+            assert!(md.contains("rent") == html.contains("rent"), "{md:?}: {html}");
+        }
+        for md in [
+            "pay rent ^gt-ab12cd",
+            "- pay rent ^gt-ab12cd",
+            "- [ ] `pay rent ^gt-ab12cd`",
+            "```\n- [ ] pay rent ^gt-ab12cd\n```",
+            "- [ ] pay ^gt-ab12cd rent",
+            "- [ ] pay rent ^gt-AB12CD",
+            "- [ ] pay rent ^mine-12",
+            "- [ ] pay rent^gt-ab12cd",
+            "- [ ] first\n  second ^gt-ab12cd",
+        ] {
+            let html = render(md);
+            assert!(html.to_lowercase().contains("12"), "{md:?}: {html}");
+        }
+        assert!(!render_inert("- [ ] a ^gt-ab12cd").contains("ab12cd"));
+    }
+}

@@ -93,6 +93,9 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
                 continue;
             }
             changed = true;
+            if let Some(engine) = app.try_state::<crate::google::engine::Engine>() {
+                engine.note_changed(&ev.path, db::now() as u64);
+            }
             if ev.path.is_file() {
                 fresh.extend(new_file(&root_cb, &db, &ev.path).map(|f| (now, f)));
                 indexer::index_file(&root_cb, &db, &ev.path);
@@ -110,6 +113,8 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
         }
         if changed {
             let adjacent = app.state::<AppState>().adjacent_sidecars();
+            let list = |v: &Seen| v.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>();
+            crate::google::follow_outside(&app.state::<AppState>(), root_id, &list(&gone), &list(&fresh));
             let history = crate::commands::keeper(&app.state::<AppState>(), root_id).ok();
             carry(&root_cb, &db, adjacent, history.as_ref(), &mut gone, &mut fresh);
             let _ = app.emit("library-changed", root_id);

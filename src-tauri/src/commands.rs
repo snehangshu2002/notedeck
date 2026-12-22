@@ -85,13 +85,22 @@ pub fn activate_root(app: &AppHandle, root: &Root) {
     indexer::run_in_background(move || {
         let adjacent = app2.state::<AppState>().adjacent_sidecars();
         index_and_follow(&app2, id, &path, &db, adjacent);
+        indexed(&app2, id);
         let _ = app2.emit("index-done", id);
     });
+}
+
+/// Google sync looks for a missing line only in libraries that were indexed completely.
+fn indexed(app: &AppHandle, root: u32) {
+    if let Some(engine) = app.try_state::<crate::google::engine::Engine>() {
+        engine.indexed(root);
+    }
 }
 
 /// A full index of a local library, then the history of what changed since the last one.
 fn index_and_follow(app: &AppHandle, root: u32, path: &Path, db: &crate::state::Db, adjacent: bool) {
     let (gone, fresh) = indexer::index_root(path, db, adjacent);
+    crate::google::follow_outside(&app.state::<AppState>(), root, &gone, &fresh);
     if let Ok(keeper) = keeper(&app.state::<AppState>(), root) {
         keeper.outside_changes(&gone, &fresh, |p| keep::local_stamp(path, p), i64::MAX);
     }
@@ -791,6 +800,13 @@ fn create_note_sync(state: &AppState, root: u32, parent: String, name: String, k
     Ok(to_rel(&state.root_path(root)?, &target).unwrap_or_default())
 }
 
+/// Tasks linked to Google go along with a note or folder that was moved inside its library.
+fn follow_links(state: &AppState, root: u32, old: &str, new: &str) {
+    if let Ok(dir) = state.root_string(root) {
+        crate::google::follow_moved(state, (&dir, old), (&dir, new));
+    }
+}
+
 /// Database and companion-note bookkeeping after an SSH library entry moved.
 fn remote_renamed(state: &AppState, root: u32, old: &str, new: &str) -> R<RenameResult> {
     let meta_root = state.meta_root(root)?;
@@ -812,7 +828,7 @@ pub async fn rename_entry(app: AppHandle, root: u32, path: String, new_name: Str
     .await
 }
 
-fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, new_name: String) -> R<RenameResult> {
+pub(crate) fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, new_name: String) -> R<RenameResult> {
     let name = check_name(&new_name)?;
     if let Some(lib) = state.remote(root) {
         if path.trim_matches('/').is_empty() {
@@ -840,6 +856,7 @@ fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String,
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
     // Before the links are rewritten: that keeps versions under the new paths.
     keeper.moved(&path, &new_rel);
+    follow_links(state, root, &path, &new_rel);
     let adjacent = state.adjacent_sidecars();
     let db = state.db(root)?;
     let mut conn = lock(&db);
@@ -865,7 +882,7 @@ pub async fn move_entry(app: AppHandle, root: u32, path: String, dest_dir: Strin
     .await
 }
 
-fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
+pub(crate) fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
     if path.is_empty() {
         return Err("Cannot move library root".into());
     }
@@ -891,6 +908,7 @@ fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, d
     move_path(&src, &dst).map_err(e)?;
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
     keeper.moved(&path, &new_rel);
+    follow_links(state, root, &path, &new_rel);
     let adjacent = state.adjacent_sidecars();
     let db = state.db(root)?;
     let mut conn = lock(&db);
@@ -1002,7 +1020,7 @@ fn import_remote(
 }
 
 /// Import into a local library: copy, or move from another folder or within the library.
-fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, files: Vec<String>, mode: &str) -> R<Vec<String>> {
+pub(crate) fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, files: Vec<String>, mode: &str) -> R<Vec<String>> {
     let root_path = state.root_path(root)?;
     let dir = state.resolve(root, dest_dir)?;
     let db = state.db(root)?;
@@ -1035,6 +1053,7 @@ fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, fi
             move_path(&canon, &dst).map_err(|err| format!("{f}: {err}"))?;
             if let Some(new_rel) = to_rel(&canon_root, &dst) {
                 keeper.moved(&old_rel, &new_rel);
+                follow_links(state, root, &old_rel, &new_rel);
                 let mut conn = lock(&db);
                 db::rename_path(&mut conn, &old_rel, &new_rel).map_err(e)?;
                 let _ = meta_sync::sync_after_rename(&root_path, &conn, &old_rel, &new_rel, adjacent);
@@ -1056,6 +1075,9 @@ fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, fi
         if let Some(rel) = to_rel(&canon_root, &dst).or_else(|| to_rel(&root_path, &dst)) {
             if let Some((from, old)) = history {
                 keeper.moved_from(&from, &old, &rel);
+                if let Ok(to) = state.root_string(root) {
+                    crate::google::follow_moved(state, (&from, &old), (&to, &rel));
+                }
             }
             enter_library(state, data, root, &rel)?;
             out.push(rel);
@@ -2571,6 +2593,7 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
             }
         }
         index_and_follow(&app, root, &path, &db, adjacent);
+        indexed(&app, root);
         let _ = app.emit("index-done", root);
     });
     Ok(())

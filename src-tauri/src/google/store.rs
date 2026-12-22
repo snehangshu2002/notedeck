@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::history::{private_dir, restrict};
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const FILE: &str = "sync.db";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,10 +30,10 @@ pub struct Account {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
-fn err(e: rusqlite::Error) -> String {
+pub(super) fn err(e: rusqlite::Error) -> String {
     format!("Google data: {e}")
 }
 
@@ -100,6 +100,9 @@ impl Store {
             )
             .map_err(err)?;
         }
+        if found < 2 {
+            tx.execute_batch(super::sync_store::SCHEMA).map_err(err)?;
+        }
         tx.pragma_update(None, "user_version", VERSION).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -138,7 +141,6 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    #[allow(dead_code)] // used from phase 2
     pub fn value(&self, sub: &str, key: &str) -> Result<Option<String>, String> {
         self.conn
             .query_row("SELECT value FROM kv WHERE sub = ?1 AND key = ?2", params![sub, key], |r| r.get(0))
@@ -146,7 +148,6 @@ impl Store {
             .map_err(err)
     }
 
-    #[allow(dead_code)] // used from phase 2
     pub fn set_value(&self, sub: &str, key: &str, value: Option<&str>) -> Result<(), String> {
         match value {
             Some(v) => self.conn.execute("INSERT OR REPLACE INTO kv VALUES (?1, ?2, ?3)", params![sub, key, v]),
@@ -227,6 +228,31 @@ mod tests {
         Store::delete(&dir).unwrap();
         assert!(Store::existing(&dir).unwrap().is_none());
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_version_1_database_is_migrated() {
+        let dir = tempdir("v1");
+        let conn = Connection::open(file(&dir)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 sub TEXT PRIMARY KEY, email TEXT NOT NULL, scope TEXT NOT NULL,
+                 want_tasks INTEGER NOT NULL, want_calendar INTEGER NOT NULL,
+                 client_id TEXT NOT NULL, persisted INTEGER NOT NULL,
+                 reconnect INTEGER NOT NULL, current INTEGER NOT NULL);
+             CREATE TABLE kv (sub TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (sub, key));
+             INSERT INTO account VALUES ('a', 'a@example.com', 'openid', 1, 0, 'c', 1, 0, 1);
+             INSERT INTO kv VALUES ('a', 'k', 'v');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::existing(&dir).unwrap().unwrap();
+        assert_eq!(store.account().unwrap(), Some(account("a")));
+        assert_eq!(store.value("a", "k").unwrap().as_deref(), Some("v"));
+        assert!(store.links("a").unwrap().is_empty() && store.lists("a").unwrap().is_empty() && store.questions("a").unwrap().is_empty());
+        assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

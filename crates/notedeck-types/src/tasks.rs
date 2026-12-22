@@ -116,6 +116,9 @@ pub struct TaskItem {
     /// False for SSH libraries, where the views only show tasks.
     pub editable: bool,
     pub task: Task,
+    /// The line is linked to a Google task.
+    #[serde(default)]
+    pub linked: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -146,6 +149,14 @@ pub enum TaskChange {
     Checked(bool),
     /// `None` removes the due date.
     Due(Option<String>),
+    /// Replaces the task's text and nothing else.
+    Title(String),
+    /// Appends the block id ` ^id`.
+    Link(String),
+    /// Removes exactly the trailing block id ` ^id`.
+    Unlink(String),
+    /// Puts the second id where exactly the first one stands.
+    Relink(String, String),
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -11,9 +11,11 @@ use super::*;
 const BOTH: GoogleParts = GoogleParts { tasks: true, calendar: true };
 
 #[derive(Clone, Default)]
-struct TestClock {
-    ahead: Arc<AtomicU64>,
-    slept: Arc<Mutex<Vec<Duration>>>,
+pub(super) struct TestClock {
+    pub(super) ahead: Arc<AtomicU64>,
+    pub(super) slept: Arc<Mutex<Vec<Duration>>>,
+    /// Run once, during the next pause.
+    pub(super) on_sleep: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
 }
 
 impl Clock for TestClock {
@@ -23,6 +25,10 @@ impl Clock for TestClock {
 
     fn sleep(&self, time: Duration) {
         lock(&self.slept).push(time);
+        let run = lock(&self.on_sleep).take();
+        if let Some(run) = run {
+            run();
+        }
     }
 
     fn jitter(&self) -> Duration {
@@ -31,7 +37,7 @@ impl Clock for TestClock {
 }
 
 #[derive(Clone, Default)]
-struct TestSettings(Arc<Mutex<(String, bool)>>);
+pub(super) struct TestSettings(Arc<Mutex<(String, bool)>>);
 
 impl ClientSettings for TestSettings {
     fn own_client(&self) -> (String, bool) {
@@ -46,7 +52,7 @@ impl ClientSettings for TestSettings {
 
 /// A memory store that outlives the `Google` using it, like a keyring over a restart.
 #[derive(Clone, Default)]
-struct Shared(Arc<MemoryStore>);
+pub(super) struct Shared(Arc<MemoryStore>);
 
 impl TokenStore for Shared {
     fn get(&self, key: &str) -> Result<Option<Secret>, Unavailable> {
@@ -89,7 +95,7 @@ impl Drop for Rig {
     }
 }
 
-fn builtin() -> ClientCreds {
+pub(super) fn builtin() -> ClientCreds {
     ClientCreds { id: "builtin-id".into(), secret: Some(Secret::new("builtin-secret")) }
 }
 
@@ -126,7 +132,7 @@ impl Rig {
 }
 
 /// Plays the browser: the fake consent page redirects to NoteDeck's loopback address.
-fn browser(url: &str) -> Result<(), String> {
+pub(super) fn browser(url: &str) -> Result<(), String> {
     let url = url.to_string();
     std::thread::spawn(move || {
         let _ = fake_browser().get(url).send();

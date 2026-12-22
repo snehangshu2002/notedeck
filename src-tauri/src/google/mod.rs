@@ -9,12 +9,21 @@ pub mod http;
 pub mod oauth;
 pub mod secrets;
 pub mod store;
+mod sync_store;
+mod tasks_api;
+pub mod tasks_sync;
+pub mod tasks_ops;
+pub mod engine;
+pub mod commands;
+pub use sync_store::{follow_moved, follow_outside};
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -28,6 +37,8 @@ use oauth::ClientCreds;
 use secrets::{Secret, Secrets};
 use store::{Account, Store};
 
+/// The key under which each sign-in leaves a random value in `sync.db`.
+pub const GENERATION: &str = "generation";
 /// Refresh an access token this long before it runs out.
 const MARGIN: u64 = 60;
 const PERMISSIONS: &str = "https://myaccount.google.com/permissions";
@@ -85,6 +96,27 @@ pub trait ClientSettings: Send + Sync {
     fn set_own_client(&self, id: &str, secret_saved: bool) -> Result<(), String>;
 }
 
+/// The clock of a request that must stop once `go` says no.
+struct While<'a> {
+    clock: &'a dyn Clock,
+    go: &'a dyn Fn() -> bool,
+}
+
+impl Clock for While<'_> {
+    fn now(&self) -> u64 {
+        self.clock.now()
+    }
+    fn sleep(&self, time: Duration) {
+        self.clock.pause(time, self.go);
+    }
+    fn jitter(&self) -> Duration {
+        self.clock.jitter()
+    }
+    fn cancelled(&self) -> bool {
+        !(self.go)()
+    }
+}
+
 struct Access {
     sub: String,
     token: Secret,
@@ -95,13 +127,20 @@ pub struct Google {
     dir: PathBuf,
     // Shared with the threads that withdraw dropped tokens.
     http: Arc<Http>,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock + Send + Sync>,
     secrets: Secrets,
     settings: Box<dyn ClientSettings>,
     builtin: Option<ClientCreds>,
     /// The access token. Also held while the account changes, so that a refresh, the end of a
     /// sign-in and a disconnect can't overlap.
     auth: Mutex<Option<Access>>,
+    /// Held around every write the sync makes, so that none follows a disconnect. Never held
+    /// during a network call.
+    data: Mutex<()>,
+    /// When this run of NoteDeck began: each list is read whole once after it.
+    born: u64,
+    /// Moves on when the account is connected or disconnected.
+    epoch: AtomicU64,
     /// The cancel flag of the sign-in that is waiting.
     signing_in: Mutex<Option<Arc<AtomicBool>>>,
     last_error: Mutex<Option<String>>,
@@ -132,13 +171,15 @@ impl Google {
     pub fn new(
         dir: PathBuf,
         endpoints: Endpoints,
-        clock: Box<dyn Clock>,
+        clock: Box<dyn Clock + Send + Sync>,
         secrets: Secrets,
         settings: Box<dyn ClientSettings>,
         builtin: Option<ClientCreds>,
         changed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
+        let born = clock.now();
         Google {
+            born,
             dir,
             http: Arc::new(Http::new(endpoints)),
             clock: clock.into(),
@@ -146,6 +187,8 @@ impl Google {
             settings,
             builtin,
             auth: Mutex::new(None),
+            data: Mutex::new(()),
+            epoch: AtomicU64::new(0),
             signing_in: Mutex::new(None),
             last_error: Mutex::new(None),
             sign_in_limit: oauth::SIGN_IN_LIMIT,
@@ -186,6 +229,7 @@ impl Google {
             }
         });
         GoogleStatus {
+            waiting: 0,
             builtin_client: self.builtin.is_some(),
             own_secret_saved: !own_id.is_empty() && (secret_saved || self.secrets.in_session(&secret_key(&own_id))),
             own_secret_session_only: !own_id.is_empty() && self.secrets.in_session(&secret_key(&own_id)),
@@ -278,6 +322,8 @@ impl Google {
     /// Store a finished sign-in; returns the account that was signed in before. When it can't
     /// be stored, no keyring entry is left that no stored account would use.
     fn keep(&self, signed: &oauth::SignedIn, wanted: GoogleParts, client_id: String) -> Result<Option<Account>, Error> {
+        let _data = lock(&self.data);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let mut store = Store::create(&self.dir)?;
         let previous = store.account()?;
         let key = token_key(&signed.sub);
@@ -291,7 +337,9 @@ impl Google {
             persisted,
             reconnect: false,
         };
-        if let Err(e) = store.set_account(&account) {
+        // Another NoteDeck's running sync tells by this that the data is not the one it read.
+        let marked = store.set_value(&signed.sub, GENERATION, Some(&uuid::Uuid::new_v4().to_string()));
+        if let Err(e) = marked.and_then(|()| store.set_account(&account)) {
             match previous.filter(|p| p.sub == signed.sub) {
                 None => drop(self.secrets.remove(&key)),
                 // The stored account says it has nothing in the keyring.
@@ -336,6 +384,42 @@ impl Google {
         }
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn born(&self) -> u64 {
+        self.born
+    }
+
+    pub fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    pub fn generation(&self, sub: &str) -> Result<String, Error> {
+        let Some(store) = Store::existing(&self.dir)? else { return Err(Error::NotConnected) };
+        Ok(store.value(sub, GENERATION)?.unwrap_or_default())
+    }
+
+    /// Run `work` on the stored data if `sub` is still the account, connected since `epoch`.
+    /// Nothing is created: after a disconnect there is no `sync.db` to write to.
+    pub fn gated<T>(&self, sub: &str, epoch: u64, generation: &str, work: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, Error> {
+        let _data = lock(&self.data);
+        if self.epoch() != epoch {
+            return Err(Error::OtherAccount);
+        }
+        let Some(mut store) = Store::existing(&self.dir)? else { return Err(Error::NotConnected) };
+        match store.account()? {
+            Some(a) if a.sub == sub && store.value(sub, GENERATION)?.unwrap_or_default() == generation => Ok(work(&mut store)?),
+            _ => Err(Error::OtherAccount),
+        }
+    }
+
+    /// Tell the windows that something about Google changed.
+    pub fn notify(&self) {
+        (self.changed)();
+    }
+
     /// An access token of the account `sub` that is good for at least a minute. Callers that arrive while one is
     /// being fetched wait for it, so only one refresh is made.
     pub fn access_token(&self, sub: &str) -> Result<Secret, Error> {
@@ -360,7 +444,12 @@ impl Google {
         let client = self.client(&account.client_id)?.ok_or(Error::NeedsReconnect)?;
         let token = self.secrets.get(&token_key(&account.sub)).map_err(|_| Error::Keyring)?;
         let refreshed = match token {
-            Some(token) => oauth::refresh(&self.http, &*self.clock, &client, &token),
+            // A disconnect must not wait for this refresh's pauses.
+            Some(token) => {
+                let epoch = self.epoch();
+                let go = || self.epoch() == epoch;
+                oauth::refresh(&self.http, &While { clock: &*self.clock, go: &go }, &client, &token)
+            }
             None => Err(ApiError::InvalidGrant),
         };
         match refreshed {
@@ -387,11 +476,17 @@ impl Google {
 
     /// Send an API request for the account `sub`; a refused access token is renewed once.
     /// Fails with `OtherAccount` rather than sending it as somebody else.
-    #[allow(dead_code)] // used from phase 2
-    pub fn authorized(&self, sub: &str, mut request: Request) -> Result<Response, Error> {
+    #[cfg(test)]
+    pub fn authorized(&self, sub: &str, request: Request) -> Result<Response, Error> {
+        self.authorized_while(sub, request, &|| true)
+    }
+
+    /// `authorized`, sent (also again, after a pause) only while `go` says so.
+    pub fn authorized_while(&self, sub: &str, mut request: Request, go: &dyn Fn() -> bool) -> Result<Response, Error> {
+        let clock = While { clock: &*self.clock, go };
         let token = self.access_token(sub)?;
         request.bearer = Some(token.clone());
-        match self.http.send(&*self.clock, &request) {
+        match self.http.send(&clock, &request) {
             Err(ApiError::Unauthorized) => {
                 {
                     let mut auth = lock(&self.auth);
@@ -401,20 +496,21 @@ impl Google {
                     }
                 }
                 request.bearer = Some(self.access_token(sub)?);
-                Ok(self.http.send(&*self.clock, &request)?)
+                if !go() {
+                    return Err(Error::OtherAccount);
+                }
+                Ok(self.http.send(&clock, &request)?)
             }
             other => Ok(other?),
         }
     }
 
     /// Where the APIs are.
-    #[allow(dead_code)] // used from phase 2
     pub fn endpoints(&self) -> &Endpoints {
         &self.http.endpoints
     }
 
     /// The private folder holding `sync.db`.
-    #[allow(dead_code)] // used from phase 2
     pub fn dir(&self) -> &std::path::Path {
         &self.dir
     }
@@ -423,6 +519,8 @@ impl Google {
     /// can't be told; the result then says what is left to do.
     pub fn disconnect(&self) -> Result<GoogleDisconnected, Error> {
         self.cancel_connect();
+        // At once, so that pauses of running requests end and `auth` comes free.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let mut auth = lock(&self.auth);
         // Data that can't be read (damaged, or from a newer version) must still be removable.
         let account = self.account();
@@ -450,7 +548,11 @@ impl Google {
             }
         }
         *auth = None;
-        Store::delete(&self.dir)?;
+        {
+            let _data = lock(&self.data);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            Store::delete(&self.dir)?;
+        }
         *lock(&self.last_error) = None;
         (self.changed)();
         Ok(GoogleDisconnected { warning: (!warnings.is_empty()).then(|| warnings.join(". ")) })
@@ -531,7 +633,7 @@ impl ClientSettings for AppSettings {
 pub struct Managed(Result<Arc<Google>, String>);
 
 impl Managed {
-    fn get(&self) -> Result<Arc<Google>, String> {
+    pub(super) fn get(&self) -> Result<Arc<Google>, String> {
         self.0.clone()
     }
 }
@@ -567,6 +669,7 @@ pub fn init(app: &AppHandle) -> Result<Managed, String> {
         fake = true;
     }
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(folder(fake));
+    let _ = app.state::<AppState>().google_data.set(dir.clone());
     let handle = app.clone();
     let settings = Box::new(AppSettings(app.clone()));
     Ok(Managed(endpoints.map(|endpoints| {
@@ -609,16 +712,26 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn google_status(google: State<'_, Managed>) -> Result<GoogleStatus, String> {
+pub async fn google_status(app: AppHandle, google: State<'_, Managed>) -> Result<GoogleStatus, String> {
     if let Err(e) = google.get() {
         return Ok(GoogleStatus { error: Some(e), ..Default::default() });
     }
-    blocking(&google, |g| Ok(g.status())).await
+    blocking(&google, move |g| {
+        let mut status = g.status();
+        if status.account.is_some() {
+            status.waiting = app.state::<engine::Engine>().status(g, &app.state::<AppState>()).waiting;
+        }
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn google_connect(app: AppHandle, google: State<'_, Managed>, parts: GoogleParts) -> Result<(), String> {
-    blocking(&google, move |g| g.connect(parts, &|url| open_browser(&app, url))).await
+    let handle = app.clone();
+    blocking(&google, move |g| g.connect(parts, &|url| open_browser(&handle, url))).await?;
+    app.state::<engine::Engine>().request();
+    Ok(())
 }
 
 #[tauri::command]

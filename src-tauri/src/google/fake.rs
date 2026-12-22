@@ -140,6 +140,10 @@ impl Fake {
             let mut state = lock(&self.state);
             state.route.as_mut().and_then(|r| r(&seen)).unwrap_or_else(|| answer(&mut state, &seen))
         };
+        // Hang up without an answer.
+        if reply.status == 0 {
+            return;
+        }
         let mut head = format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n", reply.status, reply.body.len());
         for (k, v) in &reply.headers {
             head.push_str(&format!("{k}: {v}\r\n"));
@@ -232,5 +236,185 @@ fn answer(state: &mut State, seen: &Seen) -> Reply {
         ("POST", "/revoke") if state.revoke_status == 400 => Reply::error(400, "invalid_token"),
         ("POST", "/revoke") => Reply::error(state.revoke_status, "backendError"),
         _ => Reply::error(404, "notFound"),
+    }
+}
+
+// ------------------------------------------------------------------ the Tasks API
+
+/// What to do with a request instead of the usual.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// Answer with this status.
+    Status(u16),
+    /// Answer with this status and error code.
+    Reason(u16, &'static str),
+    /// Hang up without acting on it.
+    HangUp,
+    /// Act on it, then hang up: the reply is lost.
+    LoseReply,
+}
+
+#[derive(Default)]
+pub struct Tasks {
+    /// (id, title)
+    pub lists: Vec<(String, String)>,
+    /// id → (list, task)
+    pub tasks: std::collections::BTreeMap<String, (String, serde_json::Value)>,
+    pub page_size: usize,
+    /// (method, part of the path, fault); used once each, in order of matching.
+    pub faults: Vec<(&'static str, &'static str, Fault)>,
+    /// Left out of lists, but answered when asked for by itself.
+    pub unlisted: Vec<String>,
+    /// Run once, just before the list of tasks with this ID is answered.
+    pub on_list: Option<(String, Box<dyn FnOnce(&mut Tasks) + Send>)>,
+    made: u32,
+    clock: u32,
+}
+
+impl Tasks {
+    /// Let time pass, so that older changes fall out of an incremental fetch.
+    pub fn advance(&mut self, seconds: u32) {
+        self.clock += seconds;
+    }
+
+    fn stamp(&mut self) -> String {
+        self.clock += 1;
+        format!("2026-12-22T{:02}:{:02}:{:02}.000Z", self.clock / 3600 % 24, self.clock / 60 % 60, self.clock % 60)
+    }
+
+    /// Change a task as somebody using Google would: `null` removes a field.
+    pub fn change(&mut self, id: &str, fields: serde_json::Value) {
+        let updated = self.stamp();
+        let task = &mut self.tasks.get_mut(id).expect("no such task").1;
+        for (k, v) in fields.as_object().unwrap() {
+            if v.is_null() {
+                task.as_object_mut().unwrap().remove(k);
+            } else {
+                task[k] = v.clone();
+            }
+        }
+        task["updated"] = updated.into();
+    }
+
+    pub fn add(&mut self, list: &str, mut task: serde_json::Value) -> String {
+        self.made += 1;
+        let id = format!("task-{}", self.made);
+        task["id"] = id.clone().into();
+        task["updated"] = self.stamp().into();
+        task["position"] = format!("{:08}", self.made).into();
+        if task.get("status").is_none() {
+            task["status"] = "needsAction".into();
+        }
+        self.tasks.insert(id.clone(), (list.to_string(), task));
+        id
+    }
+
+    /// The tasks that are not deleted.
+    pub fn alive(&self) -> Vec<&serde_json::Value> {
+        self.tasks.values().map(|t| &t.1).filter(|t| t["deleted"] != true).collect()
+    }
+
+    fn page(&self, items: Vec<serde_json::Value>, seen: &Seen) -> Reply {
+        let asked: usize = seen.field("maxResults").and_then(|v| v.parse().ok()).unwrap_or(20);
+        let size = if self.page_size > 0 { self.page_size.min(asked) } else { asked };
+        let from: usize = seen.field("pageToken").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut body = serde_json::json!({ "items": items.iter().skip(from).take(size).collect::<Vec<_>>() });
+        if from + size < items.len() {
+            body["nextPageToken"] = (from + size).to_string().into();
+        }
+        Reply::json(200, body)
+    }
+
+    fn answer(&mut self, seen: &Seen) -> Option<Reply> {
+        let path = seen.path.strip_prefix("/tasks/v1/")?;
+        let fault = self.faults.iter().position(|(m, p, _)| *m == seen.method && seen.path.contains(p)).map(|i| self.faults.remove(i).2);
+        match fault {
+            Some(Fault::Status(s)) => return Some(Reply::error(s, if s == 403 { "rateLimitExceeded" } else { "backendError" })),
+            Some(Fault::Reason(s, reason)) => return Some(Reply::error(s, reason)),
+            Some(Fault::HangUp) => return Some(Reply { status: 0, headers: Vec::new(), body: Vec::new() }),
+            _ => {}
+        }
+        let reply = self.act(path, seen);
+        if fault == Some(Fault::LoseReply) {
+            return Some(Reply { status: 0, headers: Vec::new(), body: Vec::new() });
+        }
+        Some(reply)
+    }
+
+    fn act(&mut self, path: &str, seen: &Seen) -> Reply {
+        let body: serde_json::Value = serde_json::from_slice(&seen.body).unwrap_or_default();
+        let parts: Vec<&str> = path.split('/').collect();
+        match (seen.method.as_str(), parts.as_slice()) {
+            ("GET", ["users", "@me", "lists"]) => {
+                let items = self.lists.iter().map(|(id, title)| serde_json::json!({ "id": id, "title": title })).collect();
+                self.page(items, seen)
+            }
+            ("GET", ["lists", list, "tasks"]) => {
+                if self.on_list.as_ref().is_some_and(|h| h.0 == *list) {
+                    let (_, run) = self.on_list.take().expect("just seen");
+                    run(self);
+                }
+                if !self.lists.iter().any(|l| l.0 == *list) {
+                    return Reply::error(404, "notFound");
+                }
+                let yes = |name| seen.field(name) == Some("true");
+                let min = seen.field("updatedMin").unwrap_or("").to_string();
+                let items = self
+                    .tasks
+                    .iter()
+                    .filter(|(id, (l, t))| {
+                        l == list
+                            && !self.unlisted.contains(id)
+                            && t["updated"].as_str().unwrap_or("") >= min.as_str()
+                            && (yes("showDeleted") || t["deleted"] != true)
+                            && (yes("showCompleted") && yes("showHidden") || t["status"] != "completed")
+                    })
+                    .map(|(_, (_, t))| t.clone())
+                    .collect();
+                self.page(items, seen)
+            }
+            ("POST", ["lists", list, "tasks"]) => {
+                if !self.lists.iter().any(|l| l.0 == *list) {
+                    return Reply::error(404, "notFound");
+                }
+                let id = self.add(list, body);
+                Reply::json(200, self.tasks[&id].1.clone())
+            }
+            (method, ["lists", list, "tasks", id]) => {
+                if !self.tasks.get(*id).is_some_and(|t| t.0 == *list) {
+                    return Reply::error(404, "notFound");
+                }
+                match method {
+                    "GET" => {}
+                    "PATCH" => self.change(id, body),
+                    "DELETE" => {
+                        self.change(id, serde_json::json!({ "deleted": true }));
+                        return Reply { status: 204, headers: Vec::new(), body: Vec::new() };
+                    }
+                    _ => return Reply::error(404, "notFound"),
+                }
+                Reply::json(200, self.tasks[*id].1.clone())
+            }
+            _ => Reply::error(404, "notFound"),
+        }
+    }
+}
+
+impl Fake {
+    /// Give the fake a Tasks API with one list, `L1`.
+    pub fn tasks(&self) -> Arc<Mutex<Tasks>> {
+        let tasks = Arc::new(Mutex::new(Tasks { lists: vec![("L1".into(), "My Tasks".into())], ..Tasks::default() }));
+        let shared = tasks.clone();
+        self.route(move |seen| lock(&shared).answer(seen));
+        tasks
+    }
+
+    /// Requests that change something at Google's APIs.
+    pub fn writes(&self) -> Vec<(String, String)> {
+        lock(&self.seen)
+            .iter()
+            .filter(|s| s.method != "GET" && s.path.starts_with("/tasks/"))
+            .map(|s| (s.method.clone(), s.path.clone()))
+            .collect()
     }
 }

@@ -47,6 +47,8 @@ pub struct GoogleStatus {
     pub account: Option<GoogleAccount>,
     /// Why the last sign-in failed, or why Google can't be used at all.
     pub error: Option<String>,
+    /// Changes not sent to Google yet; a disconnect drops them (notes keep their text).
+    pub waiting: u32,
 }
 
 /// What `google_disconnect` returns. The local data is gone either way.
@@ -55,4 +57,142 @@ pub struct GoogleStatus {
 pub struct GoogleDisconnected {
     /// Something the user still has to do by hand.
     pub warning: Option<String>,
+}
+
+// ------------------------------------------------------------------ Tasks sync
+
+/// What `google_sync_status` and `google_sync_now` return.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SyncStatus {
+    /// Unix seconds of the last round that got through.
+    pub last_sync: Option<u64>,
+    pub running: bool,
+    /// Changes made here that Google does not have yet.
+    pub waiting: u32,
+    /// Questions without an answer (`google_questions`).
+    pub questions: u32,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct TaskListInfo {
+    pub id: String,
+    pub title: String,
+    /// Its tasks are listed in NoteDeck.
+    pub shown: bool,
+    /// Sent tasks go here.
+    pub target: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendState {
+    #[default]
+    Sent,
+    /// Linked, and sent later.
+    Waiting,
+    /// Nothing was done.
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SendResult {
+    pub state: SendState,
+    pub message: Option<String>,
+}
+
+/// A task that is only in Google.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct GoogleTask {
+    pub id: String,
+    pub list_id: String,
+    pub list: String,
+    pub title: String,
+    pub checked: bool,
+    pub due: Option<String>,
+    /// A change of it is still to be sent.
+    pub waiting: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct GoogleTaskList {
+    /// The tasks of the chosen bucket.
+    pub tasks: Vec<GoogleTask>,
+    /// In the order of `Bucket::ALL`.
+    pub counts: [usize; 5],
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum GoogleTaskChange {
+    Checked(bool),
+    /// `None` removes the date.
+    Due(Option<String>),
+    /// Ask the user first.
+    Delete,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuestionKind {
+    /// Both sides changed `field`. Answers: `UseNote`, `UseGoogle`.
+    #[default]
+    Conflict,
+    /// The linked line is gone from the notes. Answers: `DeleteInGoogle`, `Unlink`.
+    Gone,
+    /// Two lines have the same ID. Answers: `Line` (when `lines` can be chosen), `Unlink`.
+    Duplicate,
+    /// The linked line can't be found. Answer: `Unlink`.
+    NotFound,
+    /// A task that was to be deleted changed in Google since. Answers: `DeleteInGoogle`,
+    /// `UseGoogle` (keep it).
+    DeleteChanged,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct QuestionLine {
+    pub root: u32,
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Question {
+    pub id: i64,
+    pub kind: QuestionKind,
+    /// The task's title.
+    pub title: String,
+    /// The note it is linked in; `None` for a task only in Google.
+    pub root: Option<u32>,
+    pub path: String,
+    /// `title`, `due` or `done` for a conflict.
+    pub field: String,
+    /// The value in the note (or, for a task only in Google, the one chosen here): a title, a
+    /// `YYYY-MM-DD` date ("" for none), or `true` / `false` for done.
+    pub note_value: String,
+    pub google_value: String,
+    /// Why one side can't be written, when that is so.
+    pub detail: String,
+    pub lines: Vec<QuestionLine>,
+    /// `Line` answers are possible.
+    pub choose_line: bool,
+    /// What was asked, as one value: `google_answer` takes it back.
+    pub revision: String,
+    /// A conflict where `UseNote` / `UseGoogle` can be carried out.
+    pub can_use_note: bool,
+    pub can_use_google: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum Answer {
+    UseNote,
+    UseGoogle,
+    DeleteInGoogle,
+    Unlink,
+    Line { root: u32, path: String, line: u32 },
 }

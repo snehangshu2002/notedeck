@@ -32,10 +32,18 @@ pub fn fake_browser() -> Client {
 }
 
 /// Time and chance, so tests need neither wait nor guess.
-pub trait Clock: Send + Sync {
+pub trait Clock {
     /// Seconds since 1970.
     fn now(&self) -> u64;
     fn sleep(&self, time: Duration);
+    /// `sleep` that may end early once `go` says no.
+    fn pause(&self, time: Duration, _go: &dyn Fn() -> bool) {
+        self.sleep(time);
+    }
+    /// What the request was for is over: don't send it again.
+    fn cancelled(&self) -> bool {
+        false
+    }
     /// Up to a second added to a backoff pause.
     fn jitter(&self) -> Duration;
 }
@@ -49,6 +57,14 @@ impl Clock for SystemClock {
 
     fn sleep(&self, time: Duration) {
         std::thread::sleep(time);
+    }
+
+    fn pause(&self, time: Duration, go: &dyn Fn() -> bool) {
+        let end = std::time::Instant::now() + time;
+        while go() {
+            let Some(left) = end.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else { break };
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
     }
 
     fn jitter(&self) -> Duration {
@@ -240,6 +256,9 @@ impl Http {
             }
             let pause = asked.unwrap_or_else(|| (Duration::from_secs(1 << attempt.min(6)) + clock.jitter()).min(MAX_BACKOFF));
             clock.sleep(pause);
+            if clock.cancelled() {
+                return Err(error);
+            }
             attempt += 1;
         }
     }

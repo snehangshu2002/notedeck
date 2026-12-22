@@ -28,6 +28,8 @@ pub struct AppState {
     pub history: Arc<History>,
     /// Unsaved editor content, for crash recovery.
     pub drafts: Arc<Drafts>,
+    /// Where Google sync keeps `sync.db`, so that links follow files the app moves.
+    pub google_data: std::sync::OnceLock<PathBuf>,
     /// Something to tell the user once the window is up.
     pub notice: Mutex<Option<String>>,
     dbs: Mutex<HashMap<u32, Db>>,
@@ -58,6 +60,7 @@ impl AppState {
             history: Arc::new(History::new(data_dir.join("history"))),
             drafts: Arc::new(Drafts::new(data_dir.join("drafts"))),
             data_dir,
+            google_data: Default::default(),
             notice: Mutex::new(notice),
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
@@ -76,6 +79,7 @@ impl AppState {
             history: Arc::new(History::new(dir.join("data/history"))),
             drafts: Arc::new(Drafts::new(dir.join("data/drafts"))),
             data_dir: dir.join("data"),
+            google_data: Default::default(),
             notice: Mutex::new(None),
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
