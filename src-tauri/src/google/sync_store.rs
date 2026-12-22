@@ -169,7 +169,10 @@ pub fn marker_of(notes: &str) -> &str {
 
 /// A title as it is compared and written: single spaces.
 pub fn canonical(title: &str) -> String {
-    title.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Control characters and the ones that reorder text would hide what a title says.
+    let hidden = |c: char| c.is_control() && !c.is_whitespace() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let seen: String = title.chars().filter(|c| !hidden(*c)).collect();
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The date part of Google's `due`, taken as it is: no time zone conversion.
@@ -209,7 +212,8 @@ fn link(r: &Row) -> rusqlite::Result<Link> {
         ours: r.get(4)?,
         task_id: r.get(5)?,
         state: r.get(6)?,
-        agreed: Agreed { title: r.get(7)?, done: r.get(8)?, due: r.get(9)? },
+        // Stored before titles were cleaned: brought to today's form, not asked about.
+        agreed: Agreed { title: r.get::<_, Option<String>>(7)?.map(|t| canonical(&t)), done: r.get(8)?, due: r.get(9)? },
         tried: r.get(10)?,
         mark: r.get(11)?,
         created: r.get(12)?,
@@ -394,6 +398,7 @@ impl Store {
     /// The link and what was asked about it.
     pub fn remove_link(&self, sub: &str, n: i64) -> Result<(), String> {
         self.run("DELETE FROM questions WHERE sub = ?1 AND link = ?2", params![sub, n])?;
+        self.run("DELETE FROM kv WHERE sub = ?1 AND key = 'seen:' || ?2", params![sub, n])?;
         self.run("DELETE FROM links WHERE sub = ?1 AND n = ?2", params![sub, n])
     }
 
@@ -424,6 +429,38 @@ impl Store {
             "INSERT INTO queue (sub, task_id, kind, value, base, list_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (sub, task_id, kind) DO UPDATE SET value = ?4",
             [sub, task_id, kind, value, base, list_id],
+        )
+    }
+
+    /// What Google has of a task after our own change `value` of `kind` (`done` or `due`)
+    /// arrived: that is what later changes of it start from, not a change by somebody else.
+    pub fn rebase(&self, sub: &str, task_id: &str, kind: &str, value: &str) -> Result<(), String> {
+        for q in self.queue(sub)?.into_iter().filter(|q| q.task_id == task_id) {
+            let base = if q.kind == kind {
+                value.to_string()
+            } else if q.kind == "delete" {
+                // The whole task as `summary` puts it: done, due, title.
+                let mut parts: Vec<&str> = q.base.splitn(3, '\n').collect();
+                let at = usize::from(kind == "due");
+                if parts.len() != 3 {
+                    continue;
+                }
+                parts[at] = value;
+                parts.join("\n")
+            } else {
+                continue;
+            };
+            self.run("UPDATE queue SET base = ?3 WHERE sub = ?1 AND n = ?2", params![sub, q.n, base])?;
+        }
+        Ok(())
+    }
+
+    /// The keys of one account that begin with `prefix`, with their values.
+    pub fn values_from(&self, sub: &str, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        self.rows(
+            "SELECT key, value FROM kv WHERE sub = ?1 AND substr(key, 1, ?3) = ?2 ORDER BY key",
+            params![sub, prefix, prefix.chars().count() as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
     }
 

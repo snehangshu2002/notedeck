@@ -106,7 +106,7 @@ pub async fn google_event(app: AppHandle, calendar: String, id: String) -> R<Eve
 
 /// The note of an event, if there is one. Works without Google: the notes say which is theirs.
 #[tauri::command]
-pub async fn google_meeting_note(app: AppHandle, calendar: String, id: String) -> R<Option<NoteRef>> {
+pub async fn google_meeting_note(app: AppHandle, calendar: String, id: String) -> R<Option<notedeck_types::google::MeetingFound>> {
     tauri::async_runtime::spawn_blocking(move || {
         let indexes = indexes(&app);
         desktop::with_libs(&app, |config, libs| meeting::find(config, libs, &indexes, &meeting::reference(&calendar, &id)))

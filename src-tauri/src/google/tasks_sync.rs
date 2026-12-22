@@ -6,7 +6,7 @@
 //! - every note write goes through `tasks::edit`, and nothing is written for an account that was
 //!   disconnected meanwhile.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,7 @@ use super::tasks_api::{Api, GTask, MAX_NOTES, MAX_TITLE};
 use super::{Error, Google};
 use crate::history::{library_key, Keeper};
 use crate::state::{safe_join, AppState, Db};
-use crate::{db, fsutil, tasks};
+use crate::{db, fsutil, markdown, tasks};
 
 /// How far before the newest change seen the next round asks again.
 const OVERLAP: i64 = 5 * 60;
@@ -29,7 +29,14 @@ const FULL_EVERY: u64 = 24 * 60 * 60;
 pub const GRACE: u64 = 60;
 /// Said in the status of a link whose line is nowhere.
 const LOST: &str = "The linked line is not found";
+const ACTIVE_TITLE: &str = "Google's title contains HTML or an image, which a note would run or load. Use Google only if you trust it.";
+const UNREADABLE: &str = "A note can't be read: ";
+const MISSING: &str = "The linked line is not found, and a library is not available";
 const UNAVAILABLE: &str = "The library of the linked note is not available";
+/// So many server errors in a row are not about one task.
+const MAX_FAILS: u32 = 3;
+/// How long the status says that a change was refused and given up.
+const REFUSAL_SHOWN: u64 = 24 * 60 * 60;
 /// Longer notes have no tasks (as in `tasks`).
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 
@@ -59,6 +66,20 @@ pub fn decide<T: PartialEq>(agreed: Option<&T>, note: &T, google: &T) -> Move {
 
 pub fn note_values(t: &Task) -> Values {
     Values { title: canonical(tasks::text_of(t)), done: t.checked, due: t.due.clone().unwrap_or_default() }
+}
+
+/// What was agreed on says nothing about a line that may not be the one it was agreed with:
+/// where they differ, it is asked.
+pub(super) fn distrust(agreed: &mut Agreed, note: &Values) {
+    if agreed.title.as_ref() != Some(&note.title) {
+        agreed.title = None;
+    }
+    if agreed.done != Some(note.done) {
+        agreed.done = None;
+    }
+    if agreed.due.as_ref() != Some(&note.due) {
+        agreed.due = None;
+    }
 }
 
 /// The shape of the IDs NoteDeck makes. Only those are looked for outside their own note.
@@ -300,8 +321,9 @@ pub enum Located {
     Many(Vec<Found>),
     /// Its note was read and it is nowhere.
     Gone,
-    /// Something is not there to be looked at yet: nothing is concluded.
-    Wait,
+    /// Something is not there to be looked at yet: nothing is concluded. With the path of a note
+    /// that is there and can't be read, when that is why.
+    Wait(Option<String>),
     /// Everything was looked at and there is no such line, nor anything to say what became of it.
     Lost,
 }
@@ -332,6 +354,16 @@ pub fn indexed_with(lib: &Lib, block: &str) -> Vec<String> {
     out
 }
 
+/// Whether the index holds a task line with `block` for a note.
+fn indexed_task(lib: &Lib, path: &str, block: &str) -> bool {
+    let conn = lib.db.lock().unwrap_or_else(|e| e.into_inner());
+    let lines = conn.prepare("SELECT raw FROM tasks WHERE path = ?1").and_then(|mut stmt| {
+        stmt.query_map([path], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    // An index that can't be asked rules nothing out.
+    lines.map_or(true, |lines| lines.iter().any(|raw| tasks::block_of(raw) == Some(block)))
+}
+
 /// Find the task line with `block`. `home` is where it was: a library's key and a path. An ID
 /// NoteDeck made (`global`) is looked for in every library. `complete`: see `libs`.
 pub fn locate(libs: &[Lib], complete: bool, home: Option<(&str, &str)>, block: &str, global: bool) -> Located {
@@ -342,9 +374,9 @@ pub fn locate(libs: &[Lib], complete: bool, home: Option<(&str, &str)>, block: &
             Some(i) if !libs[i].remote => Some((i, path)),
             Some(_) => return Located::Lost,
             // Its library may be the missing one: a copy elsewhere must not be taken for it.
-            None if !complete => return Located::Wait,
+            None if !complete => return Located::Wait(None),
             None if !ours_shaped(block) => return Located::Lost,
-            None if !indexed => return Located::Wait,
+            None if !indexed => return Located::Wait(None),
             // NoteDeck does not have that library any more (its folder may have been moved).
             None => {
                 removed = true;
@@ -370,6 +402,7 @@ pub fn locate(libs: &[Lib], complete: bool, home: Option<(&str, &str)>, block: &
     let mut found = Vec::new();
     let mut home_read = false;
     let mut mentioned = false;
+    let mut skipped = None;
     for (n, (i, path)) in candidates.into_iter().enumerate() {
         let file = libs[i].dir.join(&path);
         let file = file.canonicalize().unwrap_or(file);
@@ -387,14 +420,21 @@ pub fn locate(libs: &[Lib], complete: bool, home: Option<(&str, &str)>, block: &
                     }
                 }
             }
-            // The line may be in there.
-            Read::Unreadable => return Located::Wait,
+            // The line may be in there: the home note's, and a second one if the index saw a
+            // task line with the ID in it. Where it was only mentioned, there is no line.
+            Read::Unreadable => {
+                if n == 0 && home.is_some() || indexed_task(&libs[i], &path, block) {
+                    return Located::Wait(Some(path));
+                }
+                skipped = Some(path);
+            }
             Read::Absent => {}
         }
     }
     match found.len() {
+        0 if skipped.is_some() => Located::Wait(skipped),
         0 if removed => Located::Lost,
-        0 if !complete || !indexed => Located::Wait,
+        0 if !complete || !indexed => Located::Wait(None),
         0 if home_read && !mentioned && !over_ssh => Located::Gone,
         0 => Located::Lost,
         1 => Located::One(found.remove(0)),
@@ -425,6 +465,8 @@ pub struct Round<'a> {
     pub complete: bool,
     /// Deleted tasks that a later read of every list still did not have.
     confirmed: RefCell<HashSet<String>>,
+    /// Server errors since the last request that got through.
+    fails: Cell<u32>,
 }
 
 enum Look {
@@ -444,7 +486,8 @@ impl<'a> Round<'a> {
         let generation = env.google.generation(&account.sub)?;
         let (libs, complete) = libs(env);
         let confirmed = RefCell::default();
-        Ok(Some(Round { env, sub: account.sub, epoch, generation, online: !account.reconnect, libs, complete, confirmed }))
+        let fails = Cell::new(0);
+        Ok(Some(Round { env, sub: account.sub, epoch, generation, online: !account.reconnect, libs, complete, confirmed, fails }))
     }
 
     /// Use the stored data, only while the account is still the one this began with. Holds off
@@ -459,7 +502,22 @@ impl<'a> Round<'a> {
             self.local(|_| Ok(()))?;
         }
         // Asked again after every pause.
-        self.env.google.authorized_while(&self.sub, request, &|| self.local(|_| Ok(())).is_ok())
+        let reply = self.env.google.authorized_while(&self.sub, request, &|| self.local(|_| Ok(())).is_ok());
+        match &reply {
+            Ok(_) => self.fails.set(0),
+            Err(Error::Api(ApiError::Server { .. } | ApiError::BadReply(_))) => self.fails.set(self.fails.get() + 1),
+            Err(_) => {}
+        }
+        reply
+    }
+
+    /// Whether an error from one task's work also ends the work on the others: what is about
+    /// the account or the connection does, and so do server errors one after another.
+    fn ends(&self, e: &Error) -> bool {
+        match e {
+            Error::Api(ApiError::Server { .. } | ApiError::BadReply(_)) => self.fails.get() >= MAX_FAILS,
+            other => stops_round(other),
+        }
     }
 
     pub fn api<T>(&self, call: impl FnOnce(&Api) -> Result<T, Error>) -> Result<T, Error> {
@@ -494,7 +552,7 @@ impl<'a> Round<'a> {
                 Ok(()) => {}
                 // One link that can't be handled does not hold up the others.
                 Err(Error::Other(e)) if e.starts_with("Google data:") => self.problem(n, &e)?,
-                Err(e) if !stops_round(&e) => self.problem(n, &e.to_string())?,
+                Err(e) if !self.ends(&e) => self.problem(n, &e.to_string())?,
                 Err(e) => return Err(e),
             }
         }
@@ -535,6 +593,9 @@ impl<'a> Round<'a> {
     fn find(&self, id: &str, list: &str) -> Result<Look, Error> {
         let mut lists = self.local(|s| s.lists(&self.sub))?;
         lists.sort_by_key(|x| x.id != list);
+        // A list may answer with something else than "not found" for a task that is not in it:
+        // the others are still asked, but nothing is then taken as deleted.
+        let mut odd = None;
         for x in &lists {
             match self.api(|a| a.get(&x.id, id)) {
                 Ok(t) => {
@@ -545,9 +606,12 @@ impl<'a> Round<'a> {
                     });
                 }
                 Err(Error::Api(ApiError::NotFound)) => {}
-                Err(e) if stops_round(&e) => return Err(e),
-                Err(_) => return Ok(Look::Unknown),
+                Err(e) if self.ends(&e) => return Err(e),
+                Err(e) => odd = Some(e),
             }
+        }
+        if let Some(e) = odd {
+            return Err(e);
         }
         Ok(if lists.is_empty() { Look::Unknown } else { Look::Deleted })
     }
@@ -611,7 +675,7 @@ impl<'a> Round<'a> {
             let found = match locate(&self.libs, self.complete, None, &r.marker, true) {
                 Located::One(f) => vec![f],
                 Located::Many(f) => f,
-                Located::Gone | Located::Wait | Located::Lost => continue,
+                Located::Gone | Located::Wait(_) | Located::Lost => continue,
             };
             let link = Link {
                 n: 0,
@@ -673,15 +737,21 @@ impl<'a> Round<'a> {
 
     /// The line was found, or what became of it is known.
     fn found_again(&self, l: &mut Link) -> Result<(), Error> {
-        if l.problem == LOST || l.problem == UNAVAILABLE {
+        if l.problem == LOST || l.problem == MISSING || l.problem == UNAVAILABLE || l.problem.starts_with(UNREADABLE) {
             l.problem.clear();
         }
         self.unask(l, "lost", None)
     }
 
+    /// Say which note stands in the way.
+    fn unreadable(&self, l: &mut Link, path: &str) -> Result<(), Error> {
+        l.problem = format!("{UNREADABLE}{path}");
+        self.save(l)
+    }
+
     /// Nowhere: the user is told, and may unlink. Nothing else is done to it.
     fn lost(&self, l: &mut Link) -> Result<(), Error> {
-        for kind in ["gone", "conflict", "duplicate"] {
+        for kind in ["gone", "conflict", "duplicate", "unmarked"] {
             self.unask(l, kind, None)?;
         }
         let q = Asked {
@@ -777,7 +847,8 @@ impl<'a> Round<'a> {
         let found = match self.locate(l) {
             Located::One(f) => f,
             Located::Many(f) => return self.duplicate(l, &f),
-            Located::Wait => return Ok(()),
+            Located::Wait(Some(path)) => return self.unreadable(l, &path),
+            Located::Wait(None) => return Ok(()),
             Located::Lost => return self.lost(l),
             Located::Gone => {
                 self.found_again(l)?;
@@ -962,8 +1033,10 @@ impl<'a> Round<'a> {
             Located::One(f) => {
                 self.move_to(l, f)?;
                 self.found_again(l)?;
+                // The other line went by itself: this one may be an old copy.
                 if l.state == PAUSED {
                     l.state = ACTIVE.into();
+                    distrust(&mut l.agreed, &note_values(&f.task));
                     self.unask(l, "duplicate", None)?;
                 }
                 if l.task_id.is_empty() {
@@ -973,11 +1046,29 @@ impl<'a> Round<'a> {
                 }
                 self.save(l)?;
                 self.unask(l, "gone", None)?;
+                self.unask(l, "unmarked", None)?;
+                // Kept for when the ID goes from the line: what it last said.
+                let title = note_values(&f.task).title;
+                self.local(|s| {
+                    let key = format!("seen:{}", l.n);
+                    if s.value(&self.sub, &key)?.as_ref() != Some(&title) {
+                        s.set_value(&self.sub, &key, Some(&title))?;
+                    }
+                    Ok(())
+                })?;
             }
-            Located::Many(_) | Located::Gone => self.found_again(l)?,
-            Located::Wait => {
-                if !self.complete && !self.libs.iter().any(|x| x.key == l.library) {
-                    l.problem = UNAVAILABLE.into();
+            Located::Many(_) | Located::Gone => {
+                let before = l.problem.clone();
+                self.found_again(l)?;
+                if l.problem != before {
+                    self.save(l)?;
+                }
+            }
+            Located::Wait(Some(path)) => self.unreadable(l, path)?,
+            Located::Wait(None) => {
+                if !self.complete {
+                    let home = self.libs.iter().any(|x| x.key == l.library);
+                    l.problem = if home { MISSING } else { UNAVAILABLE }.into();
                     self.save(l)?;
                 }
             }
@@ -1006,7 +1097,7 @@ impl<'a> Round<'a> {
             Located::Many(f) => self.duplicate(l, &f),
             Located::Gone => self.line_gone(l, &remote),
             Located::Lost => self.lost(l),
-            Located::Wait => Ok(()),
+            Located::Wait(_) => Ok(()),
         }
     }
 
@@ -1045,16 +1136,85 @@ impl<'a> Round<'a> {
                 }
             }
             // Its note is not there to be tidied: wait for it.
-            Located::Wait if l.ours => return Ok(()),
+            Located::Wait(_) if l.ours => return Ok(()),
             Located::Lost if l.ours => return self.lost(l),
             _ => {}
         }
         self.remove(l)
     }
 
+    /// Task lines of the link's note that say what the linked line said: (the line, whether it
+    /// can be linked again).
+    fn without_id(&self, l: &Link) -> Result<Vec<(Found, bool)>, Error> {
+        let Some(lib) = self.libs.iter().position(|x| x.key == l.library && !x.remote) else { return Ok(Vec::new()) };
+        let Read::Note(note) = read(&self.libs[lib], &l.path) else { return Ok(Vec::new()) };
+        let seen = self.local(|s| s.value(&self.sub, &format!("seen:{}", l.n)))?;
+        let said: Vec<&String> = [&l.agreed.title, &seen].into_iter().flatten().filter(|t| !t.is_empty()).collect();
+        Ok(note
+            .tasks
+            .into_iter()
+            .filter(|(t, _)| said.contains(&&note_values(t).title))
+            .map(|(task, twins)| {
+                let free = tasks::block_of(&task.raw).is_none();
+                (Found { lib, path: l.path.clone(), task, twins, version: note.version.clone() }, free)
+            })
+            .collect())
+    }
+
+    /// The linked line lost its ID, as when somebody else stops syncing it. Nothing is gone,
+    /// so nothing offers to delete the task.
+    fn id_removed(&self, l: &mut Link, found: &[(Found, bool)]) -> Result<(), Error> {
+        self.unask(l, "gone", None)?;
+        let choose = matches!(found, [(_, true)]);
+        let lines: Vec<serde_json::Value> = found
+            .iter()
+            .map(|(f, _)| json!({ "root": self.libs[f.lib].root, "path": f.path, "line": f.task.line, "text": f.task.text }))
+            .collect();
+        let q = Asked {
+            kind: "unmarked".into(),
+            link: l.n,
+            note: l.agreed.title.clone().unwrap_or_default(),
+            google: choose.to_string(),
+            detail: serde_json::Value::from(lines).to_string(),
+            ..Asked::default()
+        };
+        let (question, answer) = self.ask(q)?;
+        if answer == "unlink" {
+            return self.local(|s| {
+                s.ignore(&self.sub, &l.task_id)?;
+                s.remove_link(&self.sub, l.n)
+            });
+        }
+        let [(f, true)] = found else { return Ok(()) };
+        if answer != format!("line:{}:{}:{}", self.libs[f.lib].root, f.path, f.task.line) {
+            return Ok(());
+        }
+        match self.write(f, &TaskChange::Link(l.block.clone()))? {
+            Written::Ok => {
+                distrust(&mut l.agreed, &note_values(&f.task));
+                l.problem.clear();
+                l.state = ACTIVE.into();
+                self.save(l)?;
+                self.unask(l, "unmarked", None)
+            }
+            Written::Later => Ok(()),
+            // It never will: said, and asked again.
+            Written::Refused(why) => {
+                self.local(|s| s.set_answer(&self.sub, question, ""))?;
+                l.problem = why;
+                self.save(l)
+            }
+        }
+    }
+
     fn line_gone(&self, l: &mut Link, remote: &Remote) -> Result<(), Error> {
         self.unask(l, "conflict", None)?;
         self.unask(l, "duplicate", None)?;
+        let found = self.without_id(l)?;
+        if !found.is_empty() {
+            return self.id_removed(l, &found);
+        }
+        self.unask(l, "unmarked", None)?;
         let q = Asked {
             kind: "gone".into(),
             link: l.n,
@@ -1172,8 +1332,28 @@ impl<'a> Round<'a> {
                     _ => None,
                 }
             };
+            // A title from Google that the note would run or load is never written unasked.
+            let warning = || -> Option<String> {
+                if field != Field::Title {
+                    return None;
+                }
+                let Read::Note(n) = read(&self.libs[f.lib], &f.path) else { return None };
+                let wanted = TaskRef {
+                    root: self.libs[f.lib].root,
+                    path: f.path.clone(),
+                    line: f.task.line,
+                    raw: f.task.raw.clone(),
+                    version: f.version.clone(),
+                    twins: f.twins,
+                };
+                let new = tasks::apply(&n.text, &n.version, &wanted, &field.change(&google)).ok()?;
+                markdown::adds_active_content(&n.text, &new).then(|| ACTIVE_TITLE.to_string())
+            };
             let mut detail = String::new();
             if let Some(why) = cant(mv) {
+                (mv, detail) = (Move::Conflict, why);
+            }
+            if let Some(why) = matches!(mv, Move::ToNote | Move::Conflict).then(warning).flatten() {
                 (mv, detail) = (Move::Conflict, why);
             }
             match mv {
@@ -1307,7 +1487,8 @@ impl<'a> Round<'a> {
             // The line was never written: the task stays Google's alone.
             Located::Gone if self.now() >= l.created as u64 + GRACE => self.remove(l),
             Located::Lost => self.lost(l),
-            Located::Gone | Located::Wait => Ok(()),
+            Located::Wait(Some(path)) => self.unreadable(l, &path),
+            Located::Gone | Located::Wait(None) => Ok(()),
         }
     }
 
@@ -1333,25 +1514,21 @@ impl<'a> Round<'a> {
             if adding.contains(&q.task_id) {
                 continue;
             }
-            // Missing from a list is not deleted: ask for it by itself.
-            let look = match self.local(|s| s.remote(&self.sub, &q.task_id))? {
-                Some(r) if !r.deleted => Look::There(r),
-                Some(r) => self.still_there(&q.task_id, &r.list_id)?,
-                None => match self.find(&q.task_id, &q.list_id)? {
-                    Look::Deleted => self.still_there(&q.task_id, &q.list_id)?,
-                    other => other,
-                },
-            };
-            let r = match look {
-                Look::There(r) => r,
-                Look::Deleted => {
-                    self.local(|s| s.drop_task_work(&self.sub, &q.task_id))?;
+            // An earlier row's work may have changed or removed this one.
+            let Some(q) = self.local(|s| Ok(s.queue(&self.sub)?.into_iter().find(|x| x.n == q.n)))? else { continue };
+            let r = match self.queued_task(&q) {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
+                Err(e) if self.ends(&e) => return Err(e),
+                // Not knowing where the task is never gives a change up.
+                Err(e) => {
+                    self.refused(&q.task_id, 0, &format!("{e}. The change is kept"))?;
                     continue;
                 }
-                Look::Unknown => continue,
             };
             match self.queued_one(&q, &r) {
                 Ok(()) => {
+                    self.not_refused(&q.task_id)?;
                     let before = changed.entry(q.task_id.clone()).or_default();
                     match q.kind.as_str() {
                         "done" => before.done = Some(q.base == "true"),
@@ -1359,32 +1536,100 @@ impl<'a> Round<'a> {
                         _ => {}
                     }
                 }
-                Err(e) if stops_round(&e) => return Err(e),
                 // Only a refusal of this very change gives it up.
-                Err(Error::Api(ApiError::Rejected { status: 400, .. })) => self.local(|s| {
+                Err(Error::Api(ApiError::Rejected { status: 400, .. })) => {
                     let what = match q.kind.as_str() {
                         "done" => "tick",
                         "due" => "due date",
                         _ => "deletion",
                     };
-                    s.set_value(&self.sub, "refused", Some(&format!("Google refused the change of a task's {what}")))?;
-                    s.unqueue(&self.sub, q.n, &q.value)
-                })?,
-                Err(e) => self.local(|s| s.set_value(&self.sub, "refused", Some(&e.to_string())))?,
+                    self.refused(&q.task_id, self.now() + REFUSAL_SHOWN, &format!("Google refused the change of a task's {what}"))?;
+                    self.local(|s| {
+                        s.set_value(&self.sub, &format!("sent:{}:{}", q.task_id, q.kind), None)?;
+                        s.unqueue(&self.sub, q.n, &q.value)
+                    })?;
+                }
+                Err(e) if self.ends(&e) => return Err(e),
+                Err(e) => self.refused(&q.task_id, 0, &format!("{e}. The change is kept"))?,
+            }
+        }
+        // What was sent only matters while something of that task still waits.
+        let waiting: HashSet<String> = self.local(|s| Ok(s.queue(&self.sub)?.into_iter().map(|q| q.task_id).collect()))?;
+        for (key, _) in self.local(|s| s.values_from(&self.sub, "sent:"))? {
+            let id = key["sent:".len()..].rsplit_once(':').map_or("", |(id, _)| id);
+            if !waiting.contains(id) {
+                self.local(|s| s.set_value(&self.sub, &key, None))?;
+            }
+        }
+        // A task that is deleted leaves nothing to report.
+        for (key, _) in self.local(|s| s.values_from(&self.sub, "refused:"))? {
+            let id = &key["refused:".len()..];
+            if self.local(|s| s.remote(&self.sub, id))?.is_none_or(|r| r.deleted) {
+                self.not_refused(id)?;
             }
         }
         Ok(changed)
     }
 
-    fn queued_one(&self, q: &super::sync_store::Queued, r: &Remote) -> Result<(), Error> {
-        let Some(now) = self.fresh(&q.task_id, &r.list_id)? else {
-            // The next round sends it where the task is now, or drops it.
-            if let Look::Deleted = self.still_there(&q.task_id, &r.list_id)? {
-                self.local(|s| s.drop_task_work(&self.sub, &q.task_id))?;
-            }
-            return Ok(());
+    /// Keep a message about one task's change for the status; `until` 0: until the change works.
+    fn refused(&self, task_id: &str, until: u64, message: &str) -> Result<(), Error> {
+        self.local(|s| s.set_value(&self.sub, &format!("refused:{task_id}"), Some(&format!("{until}\n{message}"))))
+    }
+
+    fn not_refused(&self, task_id: &str) -> Result<(), Error> {
+        self.local(|s| s.set_value(&self.sub, &format!("refused:{task_id}"), None))
+    }
+
+    /// The task a queued change is for, as Google has it now; `None` when nothing is to be done
+    /// with it now.
+    fn queued_task(&self, q: &super::sync_store::Queued) -> Result<Option<Remote>, Error> {
+        // Missing from a list is not deleted: ask for it by itself.
+        let look = match self.local(|s| s.remote(&self.sub, &q.task_id))? {
+            Some(r) if !r.deleted => Look::There(r),
+            Some(r) => self.still_there(&q.task_id, &r.list_id)?,
+            None => match self.find(&q.task_id, &q.list_id)? {
+                Look::Deleted => self.still_there(&q.task_id, &q.list_id)?,
+                other => other,
+            },
         };
-        let now = Remote::from((r.list_id.as_str(), &now));
+        Ok(match look {
+            Look::There(r) => match self.fresh(&q.task_id, &r.list_id)? {
+                Some(t) => Some(Remote::from((r.list_id.as_str(), &t))),
+                None => {
+                    // The next round sends it where the task is now, or drops it.
+                    if let Look::Deleted = self.still_there(&q.task_id, &r.list_id)? {
+                        self.local(|s| s.drop_task_work(&self.sub, &q.task_id))?;
+                    }
+                    None
+                }
+            },
+            Look::Deleted => {
+                self.local(|s| s.drop_task_work(&self.sub, &q.task_id))?;
+                None
+            }
+            Look::Unknown => None,
+        })
+    }
+
+    /// A change that was sent and is seen to have arrived (also after its reply was lost) is
+    /// where the waiting changes of that task now start from.
+    fn settle_sent(&self, task_id: &str, now: &Remote) -> Result<(), Error> {
+        self.local(|s| {
+            for (kind, value) in [("done", now.done.to_string()), ("due", now.due.clone())] {
+                let key = format!("sent:{task_id}:{kind}");
+                if s.value(&self.sub, &key)?.as_ref() == Some(&value) {
+                    s.rebase(&self.sub, task_id, kind, &value)?;
+                    s.set_value(&self.sub, &key, None)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn queued_one(&self, q: &super::sync_store::Queued, now: &Remote) -> Result<(), Error> {
+        let now = now.clone();
+        self.settle_sent(&q.task_id, &now)?;
+        let Some(q) = self.local(|s| Ok(s.queue(&self.sub)?.into_iter().find(|x| x.n == q.n)))? else { return Ok(()) };
         if q.kind == "delete" {
             // Changed since the user chose to delete it: ask.
             if summary(&now) != q.base {
@@ -1454,10 +1699,14 @@ impl<'a> Round<'a> {
                 _ => return Ok(()),
             }
         }
+        // Remembered apart from the row, which a newer change may rewrite or remove.
+        self.local(|s| s.set_value(&self.sub, &format!("sent:{}:{}", q.task_id, q.kind), Some(&q.value)))?;
+        self.step("queued-patch")?;
         let t = self.api(|a| a.patch(&now.list_id, &q.task_id, patch_body(&[field], &wanted)))?;
         self.local(|s| {
             s.put_remote(&self.sub, &now.list_id, &t)?;
             answered(s, old.map(|a| a.n))
-        })
+        })?;
+        self.settle_sent(&q.task_id, &Remote::from((now.list_id.as_str(), &t)))
     }
 }

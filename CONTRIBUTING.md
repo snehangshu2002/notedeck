@@ -56,9 +56,19 @@ Also run the tests of the shared types crate and check the UI compiles:
 
 `cargo test` runs the Google sync against a fake Google on this computer
 (`src-tauri/src/google/fake.rs`) with secrets in memory, so it needs no account, client or
-keyring. A debug build can also be pointed at a fake server of your own with
-`NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:<port>`; the repository has no standalone one. See the
-testing guide in `docs/`.
+keyring.
+
+To try the screens by hand, run the pretend Google in `scripts/fake-google.py` (Python 3, standard
+library only, listens on 127.0.0.1) and point a **debug** build at it:
+
+```bash
+python3 ../scripts/fake-google.py &        # prints NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:8642
+NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:8642 cargo tauri dev
+```
+
+It serves sign-in, Tasks and Calendar with a few invented entries, and `/ctl` changes them as
+somebody using Google would (see the top of the script). It is far simpler than Google and says
+nothing about how Google behaves. See the testing guide in `docs/`.
 
 The UI is compiled into the app binary, so after changing anything in `ui-wasm/` or `ui/`,
 rebuild and restart the app (reloading the window is not enough).
@@ -117,7 +127,8 @@ can't be merged.
 - [ ] `trunk build` in `ui-wasm/` succeeds with no warnings
 - [ ] New behaviour has unit tests where practical (parsers and renderers especially)
 - [ ] You tried the change in the running app
-- [ ] No network access added; no new dependency without a reason in the PR
+- [ ] No network access added beyond what ground rule 1 allows; no new dependency without a
+      reason in the PR
 - [ ] README updated if you changed features, shortcuts or build steps
 
 Write commit messages in the imperative mood with a short summary line

@@ -1863,3 +1863,420 @@ fn a_confirmed_deletion_is_not_confirmed_again_every_round() {
     assert!(seen[lists..].iter().all(|s| s.field("updatedMin").is_some()), "no full read");
     assert_eq!(rig.fake.seen(&format!("/tasks/v1/lists/L1/tasks/{id}")).len(), gets);
 }
+
+// ------------------------------------------------------------------ final review
+
+fn error_of(rig: &Rig) -> String {
+    status(rig).error.unwrap_or_default()
+}
+
+/// 1: a pause that ends by itself does not let an old copy speak for the task.
+#[test]
+fn an_old_copy_left_after_a_duplicate_is_asked_about() {
+    for google_newer in [false, true] {
+        let (rig, id, block) = sent("- [ ] Pay rent");
+        // The line is edited and synced; an old copy of it turns up, and the line goes.
+        rig.write("a/n.md", &note(&format!("- [ ] Pay the new rent ^{block}")));
+        rig.settle();
+        rig.write("b/old.md", &format!("- [ ] Pay rent ^{block}\n"));
+        rig.settle();
+        assert_eq!(kinds(&rig), [QuestionKind::Duplicate]);
+        if google_newer {
+            rig.change(&id, json!({ "title": "Newest from Google" }));
+        }
+        rig.write("a/n.md", "nothing\n");
+        let writes = rig.fake.writes().len();
+        rig.settle();
+        let google = if google_newer { "Newest from Google" } else { "Pay the new rent" };
+        assert_eq!(rig.only_task()["title"], google);
+        assert_eq!(rig.fake.writes().len(), writes);
+        assert_eq!(rig.read("b/old.md"), format!("- [ ] Pay rent ^{block}\n"));
+        assert_eq!(kinds(&rig), [QuestionKind::Conflict], "google newer: {google_newer}");
+        // Asked until answered.
+        rig.settle();
+        rig.answer(rig.questions()[0].id, Answer::UseGoogle);
+        assert_eq!(rig.read("b/old.md"), format!("- [ ] {google} ^{block}\n"));
+        rig.settle();
+    }
+}
+
+/// 2: the user's own change is not a conflict with the user.
+#[test]
+fn a_change_made_while_another_is_on_its_way_is_not_a_conflict() {
+    for lost_reply in [false, true] {
+        for then in ["due", "delete"] {
+            let rig = Rig::new();
+            let a = rig.api().add("L1", json!({ "title": "t", "due": "2026-06-01T00:00:00.000Z" }));
+            rig.settle();
+            let first = if then == "due" { GoogleTaskChange::Due(Some("2026-06-02".into())) } else { GoogleTaskChange::Checked(true) };
+            let second = if then == "due" { GoogleTaskChange::Due(Some("2026-06-03".into())) } else { GoogleTaskChange::Delete };
+            rig.run(|r| r.edit_google(&a, &first)).unwrap();
+            if lost_reply {
+                rig.api().faults.push(("PATCH", "/tasks/", Fault::LoseReply));
+                assert!(rig.sync().is_err() || lost_reply);
+                rig.run(|r| r.edit_google(&a, &second)).unwrap();
+            } else {
+                let (task, change) = (a.clone(), second.clone());
+                *rig.at.borrow_mut() = Some(("queued-patch", Box::new(move |rig: &Rig| {
+                    rig.run(|r| r.edit_google(&task, &change)).unwrap();
+                })));
+                rig.sync().unwrap();
+            }
+            rig.settle();
+            assert!(rig.questions().is_empty(), "{then}, lost: {lost_reply}: {:?}", rig.questions());
+            if then == "due" {
+                assert_eq!(rig.api().tasks[&a].1["due"], "2026-06-03T00:00:00.000Z");
+            } else {
+                assert_eq!(rig.api().tasks[&a].1["deleted"], true);
+            }
+            assert_eq!(status(&rig).waiting, 0);
+        }
+    }
+}
+
+/// 3
+#[test]
+fn a_refusal_is_no_longer_reported_when_it_is_over() {
+    // Kept, and accepted at the next round.
+    let rig = Rig::new();
+    let a = rig.api().add("L1", json!({ "title": "t" }));
+    rig.settle();
+    rig.run(|r| r.edit_google(&a, &GoogleTaskChange::Checked(true))).unwrap();
+    rig.api().faults.push(("PATCH", "/tasks/", Fault::Status(409)));
+    rig.sync().unwrap();
+    assert!(!error_of(&rig).is_empty());
+    rig.settle();
+    assert_eq!(error_of(&rig), "");
+    // Dropped, and the task is deleted afterwards.
+    rig.run(|r| r.edit_google(&a, &GoogleTaskChange::Due(Some("2026-06-02".into())))).unwrap();
+    rig.api().faults.push(("PATCH", "/tasks/", Fault::Status(400)));
+    rig.sync().unwrap();
+    assert!(error_of(&rig).contains("due date"));
+    rig.change(&a, json!({ "deleted": true }));
+    rig.settle();
+    assert_eq!(error_of(&rig), "");
+}
+
+/// 4: "Stop syncing" on another computer that shares the notes takes the ID off the line.
+#[test]
+fn a_line_that_lost_its_id_is_not_reported_as_gone() {
+    for link_again in [true, false] {
+        let (rig, id, block) = sent("- [ ] Pay rent");
+        rig.write("a/n.md", &note("- [ ] Pay rent"));
+        let writes = rig.fake.writes().len();
+        rig.settle();
+        assert_eq!(kinds(&rig), [QuestionKind::IdRemoved]);
+        let q = rig.questions().remove(0);
+        assert!(q.choose_line && q.lines.len() == 1, "{q:?}");
+        assert!(rig.run(|r| r.answer(q.id, &q.revision, &Answer::DeleteInGoogle)).is_err());
+        assert_eq!(rig.fake.writes().len(), writes);
+        if link_again {
+            let l = q.lines[0].clone();
+            rig.answer(q.id, Answer::Line { root: l.root, path: l.path, line: l.line });
+            assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] Pay rent ^{block}")));
+            rig.change(&id, json!({ "title": "Again" }));
+            rig.settle();
+            assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] Again ^{block}")));
+        } else {
+            rig.answer(q.id, Answer::Unlink);
+            rig.settle();
+            assert!(rig.links().is_empty());
+            assert_eq!(rig.read("a/n.md"), note("- [ ] Pay rent"));
+        }
+        assert!(rig.questions().is_empty());
+        assert_eq!(rig.api().alive().len(), 1);
+    }
+    // Two lines that could be it: only stopping is offered.
+    let (rig, _, _) = sent("- [ ] Pay rent");
+    rig.write("a/n.md", "- [ ] Pay rent\n- [ ] Pay rent\n");
+    rig.settle();
+    let q = rig.questions().remove(0);
+    assert_eq!((q.kind, q.choose_line), (QuestionKind::IdRemoved, false));
+    // A text that was seen in the line but never agreed on.
+    let (rig, id, block) = sent("- [ ] Pay rent");
+    rig.busy.borrow_mut().insert(rig.file("a/n.md"));
+    rig.write("a/n.md", &note(&format!("- [ ] Pay rent today ^{block}")));
+    rig.settle();
+    rig.write("a/n.md", &note("- [ ] Pay rent today"));
+    rig.busy.borrow_mut().clear();
+    let _ = id;
+    rig.settle();
+    assert_eq!(kinds(&rig), [QuestionKind::IdRemoved]);
+}
+
+/// 5
+#[test]
+fn a_library_that_is_missing_at_start_holds_nothing_up_and_is_taken_when_it_appears() {
+    let rig = Rig::new();
+    fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
+    let engine = Engine::default();
+    engine.mark_absent(2);
+    engine.indexed(1);
+    assert!(engine.ready(&rig.state));
+    assert!(engine.take_returned(&rig.state).is_empty());
+    fs::rename(rig.tmp.join("away"), rig.tmp.join("b")).unwrap();
+    assert!(engine.ready(&rig.state), "not held up before it is activated");
+    let back = engine.take_returned(&rig.state);
+    assert_eq!(back.iter().map(|r| r.id).collect::<Vec<_>>(), [2]);
+    assert!(engine.take_returned(&rig.state).is_empty(), "once");
+    assert!(!engine.ready(&rig.state), "being indexed now");
+    engine.indexed(2);
+    assert!(engine.ready(&rig.state));
+}
+
+/// 6
+#[test]
+fn an_unreadable_note_is_named_and_only_blocks_when_it_may_hold_the_line() {
+    // Only a mention in it: the readable home line goes on.
+    let (rig, id, block) = sent("- [ ] Pay rent");
+    fs::write(rig.file("b/x.md"), [format!("about ^{block}\n").as_bytes(), &[0xff]].concat()).unwrap();
+    rig.reindex();
+    rig.change(&id, json!({ "title": "New" }));
+    rig.settle();
+    assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] New ^{block}")));
+    // A task line with the ID in it: may be a duplicate, so wait and say which file.
+    fs::write(rig.file("b/x.md"), [format!("- [ ] copy ^{block}\n").as_bytes(), &[0xff]].concat()).unwrap();
+    rig.reindex();
+    rig.change(&id, json!({ "title": "Newer" }));
+    rig.settle();
+    assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] New ^{block}")));
+    assert!(error_of(&rig).contains("x.md"), "{}", error_of(&rig));
+    fs::remove_file(rig.file("b/x.md")).unwrap();
+    rig.reindex();
+    rig.settle();
+    assert_eq!(error_of(&rig), "");
+    // The home note itself.
+    fs::write(rig.file("a/n.md"), [0xff, 0xfe]).unwrap();
+    rig.reindex();
+    rig.settle();
+    assert!(error_of(&rig).contains("n.md"));
+    assert!(rig.questions().is_empty());
+}
+
+/// Three tasks sent from one note: their Google IDs.
+fn three() -> (Rig, Vec<String>) {
+    let rig = Rig::new();
+    rig.write("a/n.md", "- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n");
+    for n in 0..4 {
+        rig.send("a/n.md", n);
+    }
+    rig.settle();
+    let ids = rig.links().into_iter().map(|l| l.task_id).collect();
+    (rig, ids)
+}
+
+/// 7
+#[test]
+fn one_task_that_keeps_failing_does_not_starve_the_others() {
+    let (rig, ids) = three();
+    rig.api().broken.push((format!("tasks/{}", ids[0]), 500));
+    rig.change(&ids[0], json!({ "title": "one!" }));
+    rig.change(&ids[1], json!({ "title": "two!" }));
+    rig.sync().unwrap();
+    assert!(rig.read("a/n.md").contains("two!"));
+    assert!(error_of(&rig).contains("n.md"), "{}", error_of(&rig));
+    // Several in a row: something bigger is wrong, and the round stops.
+    for id in &ids[1..3] {
+        rig.api().broken.push((format!("tasks/{id}"), 500));
+    }
+    rig.change(&ids[1], json!({ "title": "two!!" }));
+    rig.change(&ids[2], json!({ "title": "three!" }));
+    rig.change(&ids[3], json!({ "title": "four!" }));
+    assert!(rig.sync().is_err());
+    assert!(!rig.read("a/n.md").contains("four!"), "stopped before the fourth");
+    rig.api().broken.clear();
+    rig.settle();
+    assert!(rig.read("a/n.md").contains("four!"));
+    assert_eq!(error_of(&rig), "");
+}
+
+/// 8
+#[test]
+fn a_400_for_the_wrong_list_still_finds_the_task_or_says_why_not() {
+    let rig = Rig::new();
+    rig.api().lists.push(("L2".into(), "Other".into()));
+    rig.run(|r| {
+        r.fetch().unwrap();
+        r.set_lists(Some("L2".into()), &["L2".into()]).unwrap();
+    });
+    rig.write("a/n.md", "- [ ] t\n");
+    rig.send("a/n.md", 0);
+    rig.settle();
+    let (id, block) = (rig.id(), rig.block("a/n.md"));
+    // The copy is gone from the full list, and asking the first list says 400.
+    let forget = |rig: &Rig| {
+        rig.run(|r| {
+            r.local(|s| {
+                s.conn.execute("DELETE FROM remote", []).map_err(super::store::err)?;
+                s.conn.execute("UPDATE links SET list_id = 'L1'", []).map_err(super::store::err)
+            })
+        })
+        .unwrap();
+    };
+    rig.api().unlisted.push(id.clone());
+    rig.api().broken.push((format!("lists/L1/tasks/{id}"), 400));
+    forget(&rig);
+    rig.sync().unwrap();
+    assert_eq!(rig.run(|r| r.local(|s| s.remote(&r.sub, &id))).unwrap().unwrap().list_id, "L2");
+    // Nowhere answers but with 400: said, and nothing is concluded from it.
+    rig.api().broken.push((format!("lists/L2/tasks/{id}"), 400));
+    forget(&rig);
+    rig.settle();
+    assert!(error_of(&rig).contains("400"), "{}", error_of(&rig));
+    assert_eq!(rig.read("a/n.md"), format!("- [ ] t ^{block}\n"));
+    assert_eq!(rig.links().len(), 1);
+}
+
+/// 9
+#[test]
+fn a_google_title_that_would_run_or_load_something_is_not_written_silently() {
+    for bad in [
+        "<img src=https://evil.example/x> hi",
+        "<script>fetch('https://evil.example')</script>",
+        "![](https://evil.example/p.png)",
+        "see ![[Secret]]",
+        "<a href=https://evil.example>x</a>",
+        "[x](javascript:alert(1))",
+        "vector<int> size",
+        "a <!-- b",
+    ] {
+        let (rig, id, block) = sent("- [ ] Pay rent");
+        rig.change(&id, json!({ "title": bad }));
+        rig.settle();
+        if bad == "a <!-- b" {
+            // Harmless alone: an unclosed comment is shown as written.
+            continue;
+        }
+        assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] Pay rent ^{block}")), "{bad}");
+        let q = rig.questions().remove(0);
+        assert!(q.detail.contains("HTML") && q.can_use_google && q.can_use_note, "{bad}: {q:?}");
+        assert_eq!(q.google_value, bad);
+        // The user may still want it.
+        rig.answer(q.id, Answer::UseGoogle);
+        assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] {bad} ^{block}")));
+        rig.settle();
+        assert!(rig.questions().is_empty());
+    }
+    for fine in ["a < b", "x > 3 && y < 4", "R&D <3", "mail me@example.com", "https://example.com/a?b=1&c=2", "`<b>` in code", "[docs](https://example.com)", "C++ templates"] {
+        let (rig, id, block) = sent("- [ ] Pay rent");
+        rig.change(&id, json!({ "title": fine }));
+        rig.settle();
+        assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] {fine} ^{block}")), "{fine}");
+    }
+}
+
+#[test]
+fn such_a_title_is_not_added_to_a_note() {
+    let rig = Rig::new();
+    let a = rig.api().add("L1", json!({ "title": "<img src=https://evil.example/x>" }));
+    rig.write("a/n.md", "text\n");
+    rig.settle();
+    assert!(rig.run(|r| r.add_to_note(&a, Some((1, "n.md".into())))).unwrap_err().contains("HTML"));
+    assert_eq!(rig.read("a/n.md"), "text\n");
+    assert!(rig.links().is_empty());
+}
+
+#[test]
+fn control_and_direction_characters_are_left_out_without_a_loop() {
+    let (rig, id, block) = sent("- [ ] Pay rent");
+    rig.change(&id, json!({ "title": "in\u{202e}voice\u{7} \u{2066}now \u{1f469}\u{200d}\u{1f4bb}" }));
+    rig.settle();
+    assert_eq!(rig.read("a/n.md"), note(&"- [ ] invoice now \u{1f469}\u{200d}\u{1f4bb} ^ID".replace("ID", &block)));
+    assert!(rig.questions().is_empty());
+    // A note with such characters and a Google title without them are the same.
+    let (rig, _, _) = sent("- [ ] a\u{202e}b");
+    assert_eq!(rig.only_task()["title"], "ab");
+    rig.settle();
+    assert!(rig.read("a/n.md").contains("a\u{202e}b"), "the note is not rewritten for it");
+}
+
+/// A second process working while a round is held up at Google.
+#[test]
+fn a_second_process_on_its_own_thread_during_a_round() {
+    for add in [false, true] {
+        let rig = Rig::new();
+        let a = rig.api().add("L1", json!({ "title": "Call Bob" }));
+        rig.write("a/n.md", "- [ ] one\n");
+        rig.settle();
+        rig.fake.hold(Some("/tasks/v1/users/@me/lists"));
+        let asked = rig.fake.seen("/tasks/v1/users/@me/lists").len();
+        let (tmp, fake, api, clock, keyring) = (rig.tmp.clone(), rig.fake.clone(), rig.api.clone(), rig.clock.clone(), rig.keyring.clone());
+        let task = a.clone();
+        let other = std::thread::spawn(move || {
+            while fake.seen("/tasks/v1/users/@me/lists").len() == asked {
+                std::thread::yield_now();
+            }
+            let state = AppState::for_test(&tmp.join("state2"), &[&tmp.join("a"), &tmp.join("b")]);
+            state.config.lock().unwrap().daily_root = 1;
+            let other = Rig::build(tmp, state, fake, api, clock, keyring, true);
+            for root in other.state.roots() {
+                other.index(root.id);
+            }
+            if add {
+                other.run(|r| r.add_to_note(&task, Some((2, "added.md".into())))).map(|_| ()).unwrap();
+            } else {
+                let line = other.task("a/n.md", 0);
+                other.run(|r| r.prepare_send(&line)).map(|_| ()).unwrap();
+            }
+            other.fake.hold(None);
+        });
+        if add {
+            fs::write(rig.file("b/added.md"), "").unwrap();
+        }
+        let _ = rig.sync();
+        other.join().unwrap();
+        rig.reindex();
+        rig.later(GRACE + 1);
+        rig.settle();
+        assert_eq!(rig.links().len(), 1, "add: {add}");
+        assert_eq!(rig.api().alive().len(), if add { 1 } else { 2 });
+        let (path, text) = if add { ("b/added.md", "Call Bob") } else { ("a/n.md", "one") };
+        assert_eq!(rig.read(path).matches(text).count(), 1);
+        assert_eq!(rig.read(path).matches("^gt-").count(), 1);
+    }
+}
+
+#[test]
+fn a_400_when_only_asking_never_drops_a_queued_change() {
+    let rig = Rig::new();
+    let a = rig.api().add("L1", json!({ "title": "t" }));
+    rig.settle();
+    rig.run(|r| r.edit_google(&a, &GoogleTaskChange::Checked(true))).unwrap();
+    rig.api().broken.push((format!("lists/L1/tasks/{a}"), 400));
+    rig.sync().unwrap();
+    assert_eq!(status(&rig).waiting, 1);
+    assert!(error_of(&rig).contains("kept"), "{}", error_of(&rig));
+    rig.api().broken.clear();
+    rig.settle();
+    assert_eq!(rig.api().tasks[&a].1["status"], "completed");
+    assert_eq!(error_of(&rig), "");
+}
+
+#[test]
+fn a_line_that_cannot_take_its_id_back_is_said() {
+    let (rig, _, _) = sent("- [ ] Pay rent");
+    rig.write("a/n.md", "- [ ] Pay rent \\\nmore\n");
+    rig.settle();
+    let q = rig.questions().remove(0);
+    assert_eq!(q.kind, QuestionKind::IdRemoved);
+    let l = q.lines[0].clone();
+    rig.answer(q.id, Answer::Line { root: l.root, path: l.path, line: l.line });
+    rig.settle();
+    assert_eq!(kinds(&rig), [QuestionKind::IdRemoved], "asked again, not retried silently");
+    assert!(!error_of(&rig).is_empty());
+}
+
+#[test]
+fn a_line_looked_for_while_a_library_is_missing_is_said() {
+    let (rig, _, _) = sent("- [ ] Pay rent");
+    fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
+    rig.write("a/n.md", "nothing\n");
+    rig.settle();
+    assert!(rig.questions().is_empty());
+    assert!(error_of(&rig).contains("not available"), "{}", error_of(&rig));
+    fs::rename(rig.tmp.join("away"), rig.tmp.join("b")).unwrap();
+    rig.reindex();
+    rig.settle();
+    assert_eq!(kinds(&rig), [QuestionKind::Gone]);
+    assert_eq!(error_of(&rig), "");
+}

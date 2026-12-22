@@ -294,6 +294,24 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
             );
             buttons.push(unlink);
         }
+        QuestionKind::IdRemoved => {
+            body.push_str("<span class=\"q-text\">The ID was taken off the line of this task, but the line is still in your note. This happens when the notes are shared and someone stops syncing the task.</span>");
+            if q.choose_line {
+                body.push_str("<span class=\"q-text\"><b>Link this line again</b> puts the ID back and keeps the line and the Google task the same.</span>");
+                rows = q
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| ModalRow {
+                        label: l.text.clone(),
+                        hint: format!("{}:{}", l.path, l.line),
+                        actions: vec![answer("Link this line again", &format!("line:{i}"))],
+                    })
+                    .collect();
+            }
+            body.push_str("<span class=\"q-text\"><b>Stop syncing</b> keeps your note and the Google task, and copies no more changes.</span>");
+            buttons.push(unlink);
+        }
         QuestionKind::DeleteChanged => {
             body.push_str("<span class=\"q-text\">You chose to delete this task, but it changed in Google since then.</span>");
             body.push_str(&two_values("When you chose", &q.note_value, "In Google now", &q.google_value));
@@ -464,12 +482,34 @@ async fn have_target() -> bool {
     }
 }
 
-/// Send tasks to Google; `labels` are their texts, in the same order. Says whether it was tried.
+/// Send tasks to Google; `labels` are their texts, in the same order. Says whether it was
+/// done, so that a selection stays when it was not.
 pub async fn send(tasks: Vec<TaskRef>, labels: Vec<String>) -> bool {
     let busy = sending();
     if tasks.is_empty() || busy.get_untracked() {
         return false;
     }
+    // Before anything is waited for: a second click must find it set.
+    busy.set(true);
+    let got = try_send(&tasks).await;
+    busy.set(false);
+    let Some(got) = got else { return false };
+    spawn(refresh());
+    match got {
+        // Not waited for: the page can drop its selection while the results are read.
+        Ok(results) => {
+            spawn(async move { report(&results, &labels).await });
+            true
+        }
+        Err(e) => {
+            toast_err(e);
+            false
+        }
+    }
+}
+
+/// `None`: the user stopped before anything was asked for.
+async fn try_send(tasks: &[TaskRef]) -> Option<Result<Vec<SendResult>, String>> {
     if storage_get(EXPLAINED).is_none() {
         let ok = confirm_box(
             "Send to Google",
@@ -479,23 +519,14 @@ pub async fn send(tasks: Vec<TaskRef>, labels: Vec<String>) -> bool {
         )
         .await;
         if !ok {
-            return false;
+            return None;
         }
         storage_set(EXPLAINED, "1");
     }
     if !have_target().await {
-        return false;
+        return None;
     }
-    busy.set(true);
-    let got = invoke::<_, Vec<SendResult>>("google_send_tasks", &json!({ "tasks": tasks })).await;
-    busy.set(false);
-    spawn(refresh());
-    match got {
-        // Not waited for: the page can drop its selection while the results are read.
-        Ok(results) => spawn(async move { report(&results, &labels).await }),
-        Err(e) => toast_err(e),
-    }
-    true
+    Some(invoke::<_, Vec<SendResult>>("google_send_tasks", &json!({ "tasks": tasks })).await)
 }
 
 /// The start of a long task text, enough to know which one it is.

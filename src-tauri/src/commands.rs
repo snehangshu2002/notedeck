@@ -70,6 +70,9 @@ pub(crate) fn build_note_file(name: &str, kind: &str) -> (String, String) {
 
 /// Start the watcher and queue a background full index for a library.
 pub fn activate_root(app: &AppHandle, root: &Root) {
+    if let Some(engine) = app.try_state::<crate::google::engine::Engine>() {
+        engine.activated(root.id);
+    }
     let state = app.state::<AppState>();
     let Ok(db) = state.db(root.id) else { return };
     if let Some(lib) = state.remote(root.id) {

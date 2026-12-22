@@ -60,6 +60,8 @@ pub struct Engine {
     /// One round, or one change by a command, at a time.
     turn: Mutex<()>,
     indexed: Mutex<HashSet<u32>>,
+    /// Configured libraries that have not been activated, as their folder was missing.
+    absent: Mutex<HashSet<u32>>,
     plan: Mutex<Plan>,
     wake: Condvar,
     running: AtomicBool,
@@ -88,8 +90,33 @@ impl Engine {
 
     pub fn ready(&self, state: &AppState) -> bool {
         let indexed = lock(&self.indexed);
+        let absent = lock(&self.absent);
         // An SSH library has no index to wait for, nor has one that is not there.
-        state.roots().iter().all(|r| state.is_remote(r.id) || !std::path::Path::new(&r.path).is_dir() || indexed.contains(&r.id))
+        state.roots().iter().all(|r| state.is_remote(r.id) || !std::path::Path::new(&r.path).is_dir() || indexed.contains(&r.id) || absent.contains(&r.id))
+    }
+
+    /// A library whose folder is not there at start is not activated, and holds nothing up.
+    pub fn mark_absent(&self, root: u32) {
+        lock(&self.absent).insert(root);
+    }
+
+    pub fn activated(&self, root: u32) {
+        lock(&self.absent).remove(&root);
+    }
+
+    /// The absent libraries whose folder has appeared, to be activated now. Each only once.
+    pub fn take_returned(&self, state: &AppState) -> Vec<notedeck_types::Root> {
+        let mut absent = lock(&self.absent);
+        if absent.is_empty() {
+            return Vec::new();
+        }
+        let roots = state.roots();
+        absent.retain(|id| roots.iter().any(|r| r.id == *id));
+        let back: Vec<_> = roots.into_iter().filter(|r| absent.contains(&r.id) && std::path::Path::new(&r.path).is_dir()).collect();
+        for r in &back {
+            absent.remove(&r.id);
+        }
+        back
     }
 
     pub fn request(&self) {
@@ -255,7 +282,12 @@ impl Engine {
                 let why = l.problem.split_once(' ').filter(|(h, _)| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()));
                 format!("{}: {}", l.path, why.map_or(l.problem.as_str(), |(_, w)| w))
             }).collect();
-            out.error = store.value(sub, "last-error")?.or(store.value(sub, "refused")?).or_else(|| problems.first().map(|first| {
+            let now = google.now();
+            let refused = store.values_from(sub, "refused:")?.into_iter().find_map(|(_, v)| {
+                let (until, message) = v.split_once('\n')?;
+                until.parse::<u64>().ok().filter(|u| *u == 0 || *u > now).map(|_| message.to_string())
+            });
+            out.error = store.value(sub, "last-error")?.or(refused).or_else(|| problems.first().map(|first| {
                 if problems.len() == 1 { first.clone() } else { format!("{first} (and {} more)", problems.len() - 1) }
             }));
             Ok(())

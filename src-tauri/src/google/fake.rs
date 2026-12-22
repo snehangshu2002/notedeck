@@ -287,6 +287,8 @@ pub struct Tasks {
     pub unlisted: Vec<String>,
     /// Run once, just before the list of tasks with this ID is answered.
     pub on_list: Option<(String, Box<dyn FnOnce(&mut Tasks) + Send>)>,
+    /// (part of the path, status): every request for it is answered so, until removed.
+    pub broken: Vec<(String, u16)>,
     made: u32,
     clock: u32,
 }
@@ -347,6 +349,9 @@ impl Tasks {
 
     fn answer(&mut self, seen: &Seen) -> Option<Reply> {
         let path = seen.path.strip_prefix("/tasks/v1/")?;
+        if let Some((_, status)) = self.broken.iter().find(|(p, _)| seen.path.contains(p.as_str())) {
+            return Some(Reply::error(*status, if *status == 400 { "invalid" } else { "backendError" }));
+        }
         let fault = self.faults.iter().position(|(m, p, _)| *m == seen.method && seen.path.contains(p)).map(|i| self.faults.remove(i).2);
         match fault {
             Some(Fault::Status(s)) => return Some(Reply::error(s, if s == 403 { "rateLimitExceeded" } else { "backendError" })),

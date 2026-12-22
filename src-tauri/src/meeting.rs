@@ -11,6 +11,7 @@
 use std::sync::Mutex;
 
 use notedeck_types::daily::{self, Meeting, NoteRef, Vars};
+use notedeck_types::google::MeetingFound;
 use notedeck_types::{Config, Root};
 
 use crate::daily::{create_new, join, library, open, read_template, Libraries};
@@ -51,8 +52,10 @@ fn links_to(bytes: &[u8], wanted: &str) -> bool {
     indexer::parse_frontmatter(&text).0.iter().any(|p| p.key == PROPERTY && p.value == wanted)
 }
 
-/// The note of an event, looked up in the index of every library, the daily notes one first.
-pub fn find(config: &Config, libs: &Libraries, indexes: &[(Root, Db)], wanted: &str) -> R<Option<NoteRef>> {
+/// The note of an event, looked up in the index of every library, the one meeting notes are made
+/// in first. A note from another library is named as such: anybody who shares a library can put
+/// one there.
+pub fn find(config: &Config, libs: &Libraries, indexes: &[(Root, Db)], wanted: &str) -> R<Option<MeetingFound>> {
     let daily = library(config).map(|r| r.id).ok();
     let mut indexes: Vec<&(Root, Db)> = indexes.iter().collect();
     indexes.sort_by_key(|(r, _)| Some(r.id) != daily);
@@ -76,7 +79,8 @@ pub fn find(config: &Config, libs: &Libraries, indexes: &[(Root, Db)], wanted: &
                 Err(_) => matches!(loc, Loc::Remote(_)),
             };
             if still {
-                return Ok(Some(NoteRef { root: root.id, path, cursor: None }));
+                let other = (Some(root.id) != daily).then(|| root.name.clone());
+                return Ok(Some(MeetingFound { note: NoteRef { root: root.id, path, cursor: None }, library: other }));
             }
         }
     }
@@ -181,8 +185,8 @@ pub fn create(config: &Config, libs: &Libraries, indexes: &[(Root, Db)], event: 
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let wanted = reference(&event.calendar, &event.id);
-    if let Some(note) = find(config, libs, indexes, &wanted)? {
-        return Ok(note);
+    if let Some(found) = find(config, libs, indexes, &wanted)?.filter(|f| f.library.is_none()) {
+        return Ok(found.note);
     }
     let root = library(config)?;
     let loc = open(libs, root)?;

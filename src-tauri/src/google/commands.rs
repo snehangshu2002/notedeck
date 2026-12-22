@@ -73,6 +73,10 @@ pub fn start(app: AppHandle) {
     });
     std::thread::spawn(move || loop {
         let engine = app.state::<Engine>();
+        // A library folder that was missing at start and is there now.
+        for root in engine.take_returned(&app.state::<AppState>()) {
+            crate::commands::activate_root(&app, &root);
+        }
         if engine.wait(&app.state::<AppState>(), || db::now() as u64, || desktop::holds_app_lock(&app)) {
             with_env(&app, &google, |env| {
                 if let Err(e) = engine.sync_all(env) {

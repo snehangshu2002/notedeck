@@ -240,12 +240,19 @@ both. A build without its own Google client needs yours: see
   to the line and keeps the text, done state and due date the same on both sides. If both sides
   changed the same thing, you are asked. Deleting a task in Google never deletes note text. Tasks
   made in Google are listed too, and can be ticked, re-dated, deleted or added to a note.
+  A title from Google that would run or load something in a note (HTML, a picture) is never
+  written without asking. If a linked line loses its ID, for example because somebody sharing the
+  notes stopped syncing it, you can link it again or stop syncing; nothing is deleted.
 * **Calendar:** events of the calendars you tick show in the month and week views. You can change
   events that your account organises (in a calendar you can edit), and those a calendar you own
   organises; others are read-only. New events go into calendars you own. For events with guests you
   choose whether Google emails them. Changes made offline wait and are sent later.
 * One Google account at a time: to use another, disconnect the first.
 * Tasks in SSH libraries can't be sent.
+
+**Meeting notes** made from an event hold the guests' names or emails and the calendar's ID, so
+choose their folder with care if you share it. A note for an event found in another library than
+your meeting notes is only opened after asking.
 
 **What goes over the network.** Google is not contacted until you sign in. After that NoteDeck
 exchanges the sign-in data with Google and downloads your task lists and tasks, your list of

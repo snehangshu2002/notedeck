@@ -111,6 +111,8 @@ fn main() {
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
+                } else {
+                    app.state::<google::engine::Engine>().mark_absent(root.id);
                 }
             }
             #[cfg(target_os = "linux")]

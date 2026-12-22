@@ -171,6 +171,9 @@ pub enum QuestionKind {
     /// A single event repeats now, or a series does not repeat as it did. Answers: `LetGo`,
     /// and `UseNote` where the change of the series can still be made.
     EventRepeatChanged,
+    /// The ID was taken off the linked line, which is still there. Answers: `Line` (link that
+    /// line again, when `lines` can be chosen), `Unlink`.
+    IdRemoved,
 }
 
 /// One field of an event that differs.
@@ -235,4 +238,13 @@ pub enum Answer {
     CreateAgain,
     Email(bool),
     Retry,
+}
+
+/// The meeting note there is of an event.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeetingFound {
+    pub note: crate::daily::NoteRef,
+    /// The name of its library when that is not the one meeting notes are made in: such a
+    /// note is only opened after asking.
+    pub library: Option<String>,
 }

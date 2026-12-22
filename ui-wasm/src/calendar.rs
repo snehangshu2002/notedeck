@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use leptos::prelude::*;
 use notedeck_types::calendar::{day_layout, CalEvent, CalendarInfoList, EventDetail, EventList, GuestResponse, DAY_MINUTES};
-use notedeck_types::google::GoogleTask;
+use notedeck_types::google::{GoogleTask, MeetingFound};
 use notedeck_types::{
     add_days, add_months, day_number, month_days, week_days, CalendarData, DailyNote, TaskChange, TaskItem, TASK_LIMIT,
 };
@@ -221,10 +221,25 @@ fn detail_html(d: &EventDetail) -> String {
     html
 }
 
-/// Open the meeting note of an event, or make it first.
-async fn meeting_note(store: Store, calendar: String, id: String, there: Option<NoteRef>) {
-    if let Some(note) = there {
-        return store.open_note(note.root, note.path);
+/// Open the meeting note of an event, or make it first. A note in another library than the
+/// one meeting notes are made in is only opened after asking: whoever shares that library could
+/// have put it there.
+async fn meeting_note(store: Store, calendar: String, id: String, there: Option<MeetingFound>) {
+    match there {
+        Some(MeetingFound { note, library: None }) => return store.open_note(note.root, note.path),
+        Some(MeetingFound { note, library: Some(library) }) => {
+            let mut spec = ModalSpec::new("Meeting note in another library");
+            spec.message = esc(&format!(
+                "A note for this event is in the library \u{201c}{library}\u{201d}, not where your meeting notes go."
+            ));
+            spec.buttons = vec![Btn::cancel(), Btn::plain("Open that note", "open"), Btn::primary("Create my own", "create")];
+            match modal(spec).await.map(|r| r.button).as_deref() {
+                Some("open") => return store.open_note(note.root, note.path),
+                Some("create") => {}
+                _ => return,
+            }
+        }
+        None => {}
     }
     if !store.choose_library().await {
         return;
@@ -246,7 +261,7 @@ fn open_event(store: Store, calendar: String, id: String) {
         let note = if d.event.busy {
             None
         } else {
-            invoke::<_, Option<NoteRef>>("google_meeting_note", &args).await.unwrap_or_default()
+            invoke::<_, Option<MeetingFound>>("google_meeting_note", &args).await.unwrap_or_default()
         };
         let mut spec = ModalSpec::new(&name_of(&d.event));
         spec.message = detail_html(&d);

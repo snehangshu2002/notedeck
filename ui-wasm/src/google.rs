@@ -281,12 +281,12 @@ fn OwnClient(need_client: RwSignal<bool>) -> impl IntoView {
         </form>
         <h4>"How to get a client ID"</h4>
         <ol class="google-guide">
-            <li>"At console.cloud.google.com, create a Google Cloud project."</li>
-            <li>"Under APIs & Services, enable the Google Tasks API and the Google Calendar API."</li>
-            <li>"Set up the OAuth consent screen."</li>
-            <li>"Set its publishing status to \"In production\". In \"Testing\" the sign-in ends after 7 days."</li>
-            <li>"Create an OAuth client of type \"Desktop app\"."</li>
-            <li>"Paste its client ID and secret above and press Save."</li>
+            <li>"At console.cloud.google.com, create a project and keep it selected."</li>
+            <li>"Under APIs & Services > Library, enable the Google Tasks API and the Google Calendar API."</li>
+            <li>"Open Google Auth platform > Branding > Get Started. Enter an app name and your email, choose External, and press Create."</li>
+            <li>"Under Google Auth platform > Audience, press Publish app, so that it says \"In production\". In \"Testing\" the sign-in ends after 7 days."</li>
+            <li>"Under Google Auth platform > Clients, press Create Client and choose the type \"Desktop app\"."</li>
+            <li>"Copy the client ID and secret at once (Google may show the secret only then), paste them above and press Save."</li>
         </ol>
     }
 }

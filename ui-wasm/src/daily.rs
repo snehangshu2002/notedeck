@@ -468,7 +468,7 @@ pub fn MeetingSettings() -> impl IntoView {
     });
     view! {
         <h4>"Meeting notes"</h4>
-        <TextSetting label="Folder" hint="Folder of new meeting notes, in the daily notes library. Empty: the top of the library."
+        <TextSetting label="Folder" hint="Folder of new meeting notes, in the daily notes library. Empty: the top of the library. A meeting note holds the guests\u{2019} names or emails and the calendar\u{2019}s ID, so take care with a shared folder."
             key="meetingFolder" value=|c| c.meeting_folder.clone()/>
         <SelectSetting label="Template" hint="A Markdown template can use {{title}}, {{date}}, {{start}}, {{end}}, {{location}}, {{attendees}} and {{event_link}}."
             key="meetingTemplate" value=|c| c.meeting_template.clone() options=options/>

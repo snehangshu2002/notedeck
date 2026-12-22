@@ -10,11 +10,11 @@ use notedeck_types::google::{
 use notedeck_types::{day_number, Bucket, Task, TaskChange, TaskFilter, TaskItem, TaskRef, CONFLICT_PREFIX, TASK_LIMIT};
 
 use super::sync_store::{Agreed, Link, Queued, Remote, Values, APPEND, PENDING};
-use super::tasks_sync::{google_title_problem, locate, mentions, note_values, ours_shaped, read, summary, Found, Located, Read, Round, Written};
+use super::tasks_sync::{distrust, google_title_problem, locate, mentions, note_values, ours_shaped, read, summary, Found, Located, Read, Round, Written};
 use super::store::Store;
 use crate::history::library_key;
 use crate::state::safe_join;
-use crate::{daily, db, fsutil, indexer, tasks};
+use crate::{daily, db, fsutil, indexer, markdown, tasks};
 
 type R<T> = Result<T, String>;
 
@@ -151,11 +151,12 @@ impl Round<'_> {
             }
             match self.locate(&l) {
                 Located::Gone | Located::Lost => {}
-                Located::Wait => return Err("This ID is linked to a task in a note that can't be looked at now. Try again later".into()),
+                Located::Wait(_) => return Err("This ID is linked to a task in a note that can't be looked at now. Try again later".into()),
                 Located::One(_) | Located::Many(_) if ours_shaped(block) => return Err("Another line with this ID is linked already".into()),
                 Located::One(_) | Located::Many(_) => continue,
             }
             self.move_to(&mut l, f).map_err(text)?;
+            distrust(&mut l.agreed, &note_values(&f.task));
             l.state = if l.task_id.is_empty() { PENDING } else { super::sync_store::ACTIVE }.into();
             l.problem.clear();
             self.local(|s| {
@@ -254,7 +255,7 @@ impl Round<'_> {
                 GoogleTaskChange::Delete => ("delete", String::new(), summary(&r)),
             };
             // A new change: what Google refused before no longer matters.
-            s.set_value(&self.sub, "refused", None)?;
+            s.set_value(&self.sub, &format!("refused:{id}"), None)?;
             s.enqueue(&self.sub, id, &r.list_id, kind, &value, &base)
         })
         .map_err(text)
@@ -407,6 +408,9 @@ impl Round<'_> {
             if !good {
                 return Err("A task can't be added at the end of this note. Choose another note".into());
             }
+            if markdown::adds_active_content(&old, &new) {
+                return Err("This task can't be written into a note: its title contains HTML or an image, which the note would run or load".into());
+            }
             let saved = self.local(|_| Ok(keeper.save(&loc, path, new.as_bytes(), Some(&version)))).map_err(text)?;
             match saved {
                 Ok(_) => {
@@ -463,8 +467,8 @@ impl Round<'_> {
                 ("conflict", Answer::UseNote) => "note".to_string(),
                 ("conflict" | "changed", Answer::UseGoogle) => "google".to_string(),
                 ("gone" | "changed", Answer::DeleteInGoogle) => "delete".to_string(),
-                ("gone" | "duplicate" | "lost", Answer::Unlink) => "unlink".to_string(),
-                ("duplicate", Answer::Line { root, path, line }) if q.google == "true" => format!("line:{root}:{path}:{line}"),
+                ("gone" | "duplicate" | "lost" | "unmarked", Answer::Unlink) => "unlink".to_string(),
+                ("duplicate" | "unmarked", Answer::Line { root, path, line }) if q.google == "true" => format!("line:{root}:{path}:{line}"),
                 _ => return Err("That is no answer to this question".into()),
             };
             s.set_answer(&self.sub, id, &value)
@@ -562,6 +566,7 @@ pub fn questions(s: &Store, sub: &str, roots: &[notedeck_types::Root]) -> R<Vec<
             "duplicate" => QuestionKind::Duplicate,
             "lost" => QuestionKind::NotFound,
             "changed" => QuestionKind::DeleteChanged,
+            "unmarked" => QuestionKind::IdRemoved,
             _ => QuestionKind::Conflict,
         };
         let task_id = link.as_ref().map_or(q.task_id.as_str(), |l| l.task_id.as_str());
@@ -615,6 +620,13 @@ pub fn questions(s: &Store, sub: &str, roots: &[notedeck_types::Root]) -> R<Vec<
                 question.choose_line = question.google_value == "true";
                 question.title = question.lines.first().map(|l| l.text.clone()).unwrap_or(question.title);
                 question.note_value.clear();
+                question.google_value.clear();
+                question.detail.clear();
+            }
+            QuestionKind::IdRemoved => {
+                question.lines = serde_json::from_str::<Vec<QuestionLine>>(&question.detail).unwrap_or_default();
+                question.choose_line = question.google_value == "true";
+                question.title = std::mem::take(&mut question.note_value);
                 question.google_value.clear();
                 question.detail.clear();
             }

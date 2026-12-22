@@ -249,6 +249,43 @@ pub fn render_inert(text: &str) -> String {
     render_with(text, &o, false).html
 }
 
+/// Everything in a note that runs, or is fetched or pulled in, when the note is shown.
+fn active_parts(text: &str) -> Vec<String> {
+    let arena = Arena::new();
+    let root = parse_document(&arena, strip_front_matter(text), &options());
+    let mut out = Vec::new();
+    for node in root.descendants() {
+        let part = match &node.data.borrow().value {
+            NodeValue::HtmlInline(html) => Some(html.clone()),
+            NodeValue::HtmlBlock(block) => Some(block.literal.clone()),
+            NodeValue::Image(link) => Some(format!("image {}", link.url)),
+            NodeValue::Link(link) => {
+                let url = link.url.trim().to_ascii_lowercase();
+                ["javascript:", "vbscript:", "data:"].iter().any(|s| url.starts_with(s)).then(|| format!("link {url}"))
+            }
+            // `![[embeds]]`, which `split_marks` finds in text.
+            NodeValue::Text(text) if text.contains("![[") => Some(format!("embed {text}")),
+            NodeValue::CodeBlock(cb) if cb.info.trim_start().to_ascii_lowercase().starts_with("html-live") => Some(cb.literal.clone()),
+            _ => None,
+        };
+        out.extend(part);
+    }
+    out
+}
+
+/// Whether `new` runs or loads something that `old` did not: asked before text from outside is
+/// written into a note.
+pub fn adds_active_content(old: &str, new: &str) -> bool {
+    let mut had = active_parts(old);
+    active_parts(new).into_iter().any(|part| match had.iter().position(|h| *h == part) {
+        Some(i) => {
+            had.swap_remove(i);
+            false
+        }
+        None => true,
+    })
+}
+
 /// Render Markdown and, from the same parse, its outline and word statistics.
 pub fn render_full(text: &str) -> Rendered {
     render_with(text, &options(), true)

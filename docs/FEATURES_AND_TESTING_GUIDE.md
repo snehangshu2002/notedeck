@@ -526,12 +526,19 @@ replaced library file is kept in the version history.
 ### How to test without Google
 - [ ] `cargo test` in `src-tauri` runs sign-in and sync against a built-in fake Google, with no
   account or keyring. Also run `cargo test` in `crates/notedeck-types`.
-- Debug builds only: `NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:<port> cargo tauri dev` sends every
-  Google address to a fake server **that you run**; the repository has none outside `cargo test`.
-  It has to answer `/auth`, `/token`, `/revoke`, `/tasks/v1/...` and `/calendar/v3/...`
-  (`src-tauri/src/google/fake.rs` shows what the sign-in routes must return). The
-  keyring is not used, the browser is not opened, and the data goes to `google-fake/` in the app
-  data folder. Release builds ignore the variable.
+- Debug builds only: `NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:<port>` sends every Google address to
+  a server on this computer. `python3 scripts/fake-google.py` is one (sign-in, Tasks and Calendar
+  with invented data; it prints the address):
+
+  ```bash
+  python3 scripts/fake-google.py &
+  cd src-tauri && NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:8642 cargo tauri dev
+  ```
+
+  The keyring is not used, the browser is not opened, and the data goes to `google-fake/` in the
+  app data folder. Release builds ignore the variable. Change things "in Google" with
+  `curl http://127.0.0.1:8642/ctl` (see the top of the script). It does not model rate limits,
+  token checks or repeating rules beyond daily and weekly with a count.
 
 ### How to test with a real account
 Use a copy of `sample-notes`, a Google account you can safely experiment with, and a client from
@@ -556,6 +563,12 @@ people.
 - [ ] Delete a linked line from a note: you are asked whether to delete in Google or keep it.
 - [ ] Copy a linked line so that two have the same ID: you are asked which is linked.
 - [ ] **Stop syncing**: both tasks stay.
+- [ ] Take only the ID off a linked line (as another computer sharing the notes would): you are
+  offered **Link this line again** or **Stop syncing**, never a deletion.
+- [ ] Leave two copies of a linked line, then delete one without answering: if the other says
+  something different, you are asked before anything is copied.
+- [ ] Give a task a title in Google with HTML or a picture, such as `<img src=…>`: the note is not
+  changed and you are asked. **Add to note** refuses such a title.
 - [ ] Make a task in Google: it is listed in Tasks. Tick it, change its date, **Add to note**, and
   delete another one (asks first).
 - [ ] Rename and move a note with linked tasks: they stay linked.
@@ -625,6 +638,10 @@ reads **Open meeting note**. Folder and template are under **Settings > Google**
 - [ ] Rename and move the note: it is still found.
 - [ ] Set a template with the placeholders and create a note for another event.
 - [ ] With a different note already named like that, the new one gets a number; nothing is replaced.
+- [ ] Put a note with the same `google_event` property into another library: the event asks
+  before opening it, and offers to create your own.
+- A meeting note holds the guests' names or emails and the calendar's ID: check the folder is not
+  one you share with people who should not see them.
 
 ---
 

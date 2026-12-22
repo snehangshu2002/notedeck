@@ -200,7 +200,7 @@ fn a_note_is_made_once_found_after_a_rename_and_made_again_after_a_delete() {
     // Renamed in the app: the index is told.
     fs::rename(l.lib.join(&made.path), l.lib.join("Moved.md")).unwrap();
     db::rename_path(&mut ix[0].1.lock().unwrap(), &made.path, "Moved.md").unwrap();
-    assert_eq!(find(&l.config, &libs, &ix, &wanted).unwrap().unwrap().path, "Moved.md");
+    assert_eq!(find(&l.config, &libs, &ix, &wanted).unwrap().unwrap().note.path, "Moved.md");
     // Deleted, with the index still behind.
     fs::remove_file(l.lib.join("Moved.md")).unwrap();
     assert_eq!(find(&l.config, &libs, &ix, &wanted).unwrap(), None);
@@ -247,5 +247,30 @@ fn the_folder_stays_inside_the_library() {
     let e = Event { title: "../../x".into(), ..event() };
     assert_eq!(create(&l.config, &libs, &[], &e).unwrap().path, "2026-12-22 x.md");
     assert!(!l.dir.join("out").exists());
+    let _ = fs::remove_dir_all(&l.dir);
+}
+
+#[test]
+fn a_note_in_another_library_is_not_taken_without_asking() {
+    let mut l = setup("meet-other");
+    let other = l.dir.join("shared");
+    fs::create_dir_all(&other).unwrap();
+    let daily = l.config.roots[0].clone();
+    l.config.daily_root = daily.id;
+    l.config.roots.push(Root { id: daily.id + 1, path: other.to_string_lossy().into_owned(), name: "Shared".into() });
+    let wanted = reference(&event().calendar, &event().id);
+    fs::write(other.join("planted.md"), format!("---\ngoogle_event: \"{wanted}\"\n---\nplanted\n")).unwrap();
+    let indexes = indexes(&l);
+    for (root, index) in &indexes {
+        indexer::index_root(std::path::Path::new(&root.path), index, false);
+    }
+    let libs = |r: &Root| -> R<Loc> { Ok(Loc::Local(r.path.clone().into())) };
+    let found = find(&l.config, &libs, &indexes, &wanted).unwrap().unwrap();
+    assert_eq!((found.library.as_deref(), found.note.path.as_str()), (Some("Shared"), "planted.md"));
+    // Creating makes one where meeting notes are made, and that one is then opened directly.
+    let made = create(&l.config, &libs, &indexes, &event()).unwrap();
+    assert_eq!(made.root, daily.id);
+    let found = find(&l.config, &libs, &indexes, &wanted).unwrap().unwrap();
+    assert_eq!((found.library, found.note.root), (None, daily.id));
     let _ = fs::remove_dir_all(&l.dir);
 }
