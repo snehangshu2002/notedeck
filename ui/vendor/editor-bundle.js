@@ -46,6 +46,7 @@ $$`,cursorOffset:3,detail:"$$...$$",info:"Display LaTeX / KaTeX equation",boost:
 gantt
   title Plan
   dateFormat YYYY-MM-DD
+  axisFormat %d %b
   section Work
   Task one :a1, 2027-01-01, 7d
   Task two :after a1, 5d

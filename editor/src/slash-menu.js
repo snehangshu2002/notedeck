@@ -128,7 +128,7 @@ const SLASH_COMMANDS = [
   },
   {
     label: 'Mermaid Gantt',
-    applyText: '```mermaid\ngantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section Work\n  Task one :a1, 2027-01-01, 7d\n  Task two :after a1, 5d\n```',
+    applyText: '```mermaid\ngantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  axisFormat %d %b\n  section Work\n  Task one :a1, 2027-01-01, 7d\n  Task two :after a1, 5d\n```',
     cursorOffset: 11,
     cursorSelectLen: 5,
     detail: 'mermaid',

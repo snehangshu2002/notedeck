@@ -3991,7 +3991,7 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .task-date:disabled { cursor: default; }
 .task-date.overdue { color: var(--danger); }
 .cal-title { font-size: 15px; margin: 0; min-width: 12em; }
-.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(92px, 1fr)); overflow-x: auto; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
 .cal-weekday, .cal-day { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .cal-weekday { padding: 4px 6px; font-size: 11px; color: var(--fg-muted); }
 .cal-day { min-height: 104px; padding: 4px; min-width: 0; }
