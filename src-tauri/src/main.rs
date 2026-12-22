@@ -73,6 +73,8 @@ fn main() {
     askpass_main();
     pdftext::helper_main();
     let show_capture = capture::main_hook();
+    #[cfg(target_os = "linux")]
+    soften_realtime_limit();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -447,11 +449,32 @@ fn main() {
     });
 }
 
+/// WebKit gives some of its threads realtime priority. Linux then allows them 0.2 s of work without
+/// a pause and kills the whole app (signal 9) when one needs longer, which happens while a window
+/// opens on a busy computer. With a lower soft limit WebKit gets a signal first, and its own handler
+/// takes the priority back. The kernel raises the soft limit when it sends that signal, so this is
+/// called again for every window.
+#[cfg(target_os = "linux")]
+fn soften_realtime_limit() {
+    const SOFT: libc::rlim_t = 100_000; // microseconds
+    const HARD: libc::rlim_t = 200_000; // the most that rtkit accepts
+    // SAFETY: plain system calls on a local struct.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_RTTIME, &mut limit) == 0 && limit.rlim_max >= SOFT {
+            limit.rlim_max = limit.rlim_max.min(HARD);
+            limit.rlim_cur = SOFT;
+            libc::setrlimit(libc::RLIMIT_RTTIME, &limit);
+        }
+    }
+}
+
 /// The UI is one local page, so WebKit's browsing caches (page and resource caches sized for the
 /// web, back/forward snapshots) only cost memory.
 #[cfg(target_os = "linux")]
 fn tune_webkit(webview: &webkit2gtk::WebView) {
     use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
+    soften_realtime_limit();
     if let Some(context) = webview.context() {
         context.set_cache_model(CacheModel::DocumentViewer);
     }
