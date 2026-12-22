@@ -77,10 +77,12 @@ fn next_rev() -> u64 {
 }
 
 /// Any typing may leave something unsaved, also where the editor has not said so yet (a
-/// spreadsheet cell being typed in).
+/// spreadsheet cell being typed in). Leaving a field may take it back again (Escape).
 pub fn watch_typing(store: Store) {
-    let h = window_event_listener_untyped("input", move |_| store.draft_touch());
-    on_cleanup(move || h.remove());
+    for event in ["input", "focusout"] {
+        let h = window_event_listener_untyped(event, move |_| store.draft_touch());
+        on_cleanup(move || h.remove());
+    }
 }
 
 /// A new editor is there: what was discarded is gone with the old one.
@@ -103,9 +105,7 @@ async fn clear(root: u32, path: &str, part: &str, rev: u64) {
 impl Store {
     /// Something may have changed: write the draft soon.
     pub fn draft_touch(self) {
-        if self.viewer.get_value().is_none_or(|v| v.disk.is_none()) {
-            return;
-        }
+        // Also before the editor has registered: the write checks again when it is due.
         typing(|t| t.file.schedule(move || spawn(async move { self.draft_write_now(false).await })));
     }
 
@@ -128,7 +128,14 @@ impl Store {
             (None, Some(mine)) if dirty => Some(DraftContent::Text { text: mine() }),
             _ => None,
         };
-        let Some(content) = content else { return };
+        let Some(content) = content else {
+            // What was stored for this file is no longer unsaved: typed and then taken back.
+            let file = format!("{root}\0{path}\0");
+            if typing(|t| t.last.as_ref().is_some_and(|l| l.starts_with(&file))) {
+                self.draft_clear().await;
+            }
+            return;
+        };
         let base = api.disk.version();
         let now = format!("{root}\0{path}\0{base}\0{}", serde_json::to_string(&content).unwrap_or_default());
         if !seal && typing(|t| t.last.as_ref() == Some(&now)) {
