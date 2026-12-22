@@ -6,12 +6,16 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use serde_json::json;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
+use crate::image_drop;
 use crate::state::{use_store, Current, Store};
 use crate::tauri::{delete_pdf_annotation, get_backlinks, invoke, list_pdf_annotations, update_pdf_annotation};
 use crate::util::{
-    add_listener, base_name, body_class, icon_view, query, set_root_var, spawn, storage_set, time_hm, timeout, toast, toast_err,
+    add_listener, base_name, body_class, esc, icon_view, query, set_root_var, spawn, storage_set, time_hm, timeout, toast, toast_err,
 };
+use crate::viewers::common::dir_url;
+use crate::viewers::note_links::{add_dropped_images, save_pasted_image};
 use notedeck_types::{Backlink, PdfAnnotation};
 
 impl Store {
@@ -43,7 +47,10 @@ impl Store {
             return;
         }
         match invoke::<_, String>("render_markdown", &json!({"text": body})).await {
-            Ok(h) => self.notes_html.set(h),
+            Ok(h) => self.notes_html.set(match self.notes_target.get_untracked() {
+                Some((root, path)) => local_images(&h, &dir_url(root, &path)),
+                None => h,
+            }),
             Err(_) => self.notes_html.set(crate::util::esc(&body)),
         }
     }
@@ -61,13 +68,42 @@ impl Store {
         }
     }
 
+    /// Before a rename or move, which may rewrite links in the companion note: save what was
+    /// typed and take no more until `release_note`, so that no save is left that would go to the
+    /// old path or bring the old links back. False when saving failed; the text stays and the
+    /// rename must not happen.
+    pub async fn hold_note(self) -> bool {
+        set_note_locked(true);
+        self.flush_notes_save().await;
+        self.notes_timer.with_value(|t| t.clear());
+        if !self.notes_dirty.get_value() {
+            return true;
+        }
+        set_note_locked(false);
+        if let Some(target) = self.notes_target.get_untracked() {
+            self.edit_note(target, self.notes_body.get_untracked()); // try again later
+        }
+        false
+    }
+
+    /// After the rename or move: show what is stored now and take typing again.
+    pub async fn release_note(self) {
+        if !self.notes_dirty.get_value() {
+            self.sync_notes_drawer().await;
+        }
+        set_note_locked(false);
+    }
+
     pub async fn save_note_now(self, target: (u32, String), body: String) {
         let mark = self.draft_note_mark();
         match invoke::<_, bool>("save_file_note", &json!({"root": target.0, "path": target.1, "body": body})).await {
             Ok(has_note) => {
                 self.draft_note_saved(&target, &body, mark).await;
                 if self.notes_target.get_untracked().as_ref() == Some(&target) {
-                    self.notes_dirty.set_value(false);
+                    // Text typed while this was being saved is not saved yet.
+                    if self.notes_body.with_untracked(|now| *now == body) {
+                        self.notes_dirty.set_value(false);
+                    }
                     self.notes_status.set(if has_note { format!("Saved {}", time_hm()) } else { "Empty".into() });
                 }
                 if self.is_current(target.0, &target.1) {
@@ -116,6 +152,180 @@ impl Store {
             Err(_) => self.notes_status.set("Unavailable".into()),
         }
     }
+}
+
+/// Companion notes are shown in the app's own page, so their pictures need full addresses:
+/// relative ones are looked up in the folder of the file the note belongs to.
+fn local_images(html: &str, base: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(tag) = rest.find("<img ") {
+        let end = rest[tag..].find('>').map_or(rest.len(), |e| tag + e);
+        let Some(src) = rest[tag..end].find(" src=\"").map(|s| tag + s + 6) else {
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        };
+        let len = rest[src..].find('"').unwrap_or(0);
+        let value = rest[src..src + len].replace("&amp;", "&");
+        let relative = !value.starts_with(['/', '#']) && !value.split(['/', '?', '#']).next().unwrap_or("").contains(':');
+        out.push_str(&rest[..src]);
+        match web_sys::Url::new_with_base(&value, base) {
+            Ok(url) if relative && !value.is_empty() => out.push_str(&esc(&url.href())),
+            _ => out.push_str(&rest[src..src + len]),
+        }
+        rest = &rest[src + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Store {
+    /// The companion note of `target` is loaded in the drawer, so it can be added to. While it
+    /// loads (or when that failed) the text is empty, and saving would erase the note.
+    fn note_ready(self, target: &(u32, String)) -> bool {
+        self.notes_open.get_untracked()
+            && self.notes_target.get_untracked().as_ref() == Some(target)
+            && !note_area().is_some_and(|a| a.read_only())
+            && !self.notes_status.with_untracked(|s| s.starts_with("Loading") || s == "Unavailable")
+    }
+
+    fn edit_note(self, target: (u32, String), body: String) {
+        self.notes_body.set(body.clone());
+        self.notes_dirty.set_value(true);
+        self.draft_note_changed(target.clone(), body.clone());
+        self.notes_status.set("Saving\u{2026}".into());
+        self.notes_timer.with_value(|t| {
+            t.set(600, move || {
+                spawn(async move { self.save_note_now(target, body).await });
+            })
+        });
+    }
+
+    /// Put picture links into the companion note: after `before`, the text that was left of the
+    /// caret when the pictures were given, or at the caret if that text was changed since.
+    fn insert_into_note(self, target: (u32, String), links: Vec<String>, before: String) {
+        if links.is_empty() {
+            return;
+        }
+        let area = note_area();
+        let Some(area) = area.filter(|_| self.note_ready(&target)) else {
+            toast_err("The companion note was closed or switched, so the saved picture was not linked in it");
+            return;
+        };
+        let text = links.iter().map(|l| format!("![]({l})")).collect::<Vec<_>>().join("\n\n");
+        let value = js_sys::JsString::from(area.value());
+        let caret = caret_of(&area);
+        let kept = js_sys::JsString::from(before.as_str()).length();
+        let at = if area.value().starts_with(&before) { kept } else { caret };
+        let _ = area.set_selection_range(at, at);
+        // Typing it keeps Ctrl+Z working and reports the change itself (`on_input`).
+        if !typed(&area, &text) {
+            let new = format!("{}{text}{}", String::from(value.slice(0, at)), String::from(value.slice(at, value.length())));
+            area.set_value(&new);
+            self.edit_note(target, new);
+            if self.notes_preview.get_untracked() {
+                spawn(async move { self.render_notes_preview().await });
+            }
+        }
+        // Back to where the user went on typing.
+        let added = js_sys::JsString::from(text.as_str()).length();
+        let back = if caret >= at { caret + added } else { caret };
+        let _ = area.set_selection_range(back, back);
+    }
+
+    fn paste_into_note(self, ev: web_sys::ClipboardEvent) {
+        let Some(data) = ev.clipboard_data() else { return };
+        // Text wins, as in the note editor.
+        if data.get_data("text/plain").is_ok_and(|t| !t.is_empty()) {
+            return;
+        }
+        let Some(list) = data.files() else { return };
+        let files: Vec<(web_sys::File, &str)> = (0..list.length())
+            .filter_map(|i| list.get(i))
+            .filter_map(|f| {
+                let ext = match f.type_().as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    "image/bmp" => "bmp",
+                    "image/svg+xml" => "svg",
+                    _ => return None,
+                };
+                Some((f, ext))
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        ev.prevent_default();
+        let Some(target) = self.notes_target.get_untracked().filter(|t| self.note_ready(t)) else { return };
+        let before = note_area().map(|a| before_caret(&a)).unwrap_or_default();
+        spawn(async move {
+            let mut links = Vec::new();
+            for (file, ext) in files {
+                match JsFuture::from(file.array_buffer()).await {
+                    Ok(buf) => {
+                        let link = save_pasted_image(target.0, &target.1, ext, &js_sys::Uint8Array::new(&buf)).await;
+                        links.extend((!link.is_empty()).then_some(link));
+                    }
+                    Err(_) => toast_err("Cannot read the pasted picture"),
+                }
+            }
+            self.insert_into_note(target, links, before);
+        });
+    }
+
+    fn drop_on_note(self, paths: Vec<String>) {
+        let Some(target) = self.notes_target.get_untracked().filter(|t| self.note_ready(t)) else {
+            toast_err("The companion note isn't ready, so no picture was added");
+            return;
+        };
+        let before = note_area()
+            .map(|a| {
+                let _ = a.focus();
+                before_caret(&a)
+            })
+            .unwrap_or_default();
+        spawn(async move {
+            let links = add_dropped_images(target.0, &target.1, paths).await;
+            self.insert_into_note(target, links, before);
+        });
+    }
+}
+
+/// Stop or allow typing in the companion note.
+pub fn set_note_locked(on: bool) {
+    if let Some(area) = note_area() {
+        area.set_read_only(on);
+    }
+}
+
+fn note_area() -> Option<web_sys::HtmlTextAreaElement> {
+    query("#notes-editor").and_then(|e| e.dyn_into().ok())
+}
+
+/// The end of the selection, in UTF-16 units.
+fn caret_of(area: &web_sys::HtmlTextAreaElement) -> u32 {
+    let length = js_sys::JsString::from(area.value()).length();
+    area.selection_end().ok().flatten().unwrap_or(length).min(length)
+}
+
+fn before_caret(area: &web_sys::HtmlTextAreaElement) -> String {
+    js_sys::JsString::from(area.value()).slice(0, caret_of(area)).into()
+}
+
+/// `document.execCommand("insertText")`: false when the field did not take it.
+fn typed(area: &web_sys::HtmlTextAreaElement, text: &str) -> bool {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return false };
+    if doc.active_element().as_ref() != Some(area.as_ref()) {
+        return false;
+    }
+    let Ok(run) = js_sys::Reflect::get(&doc, &"execCommand".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else {
+        return false;
+    };
+    run.call3(&doc, &"insertText".into(), &false.into(), &text.into()).is_ok_and(|r| r.is_truthy())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,17 +393,19 @@ pub fn NotesDrawer() -> impl IntoView {
     };
     let on_input = move |ev: web_sys::Event| {
         let Some(target) = store.notes_target.get_untracked() else { return };
-        let v = event_target_value(&ev);
-        store.notes_body.set(v.clone());
-        store.notes_dirty.set_value(true);
-        store.draft_note_changed(target.clone(), v.clone());
-        store.notes_status.set("Saving\u{2026}".into());
-        store.notes_timer.with_value(|t| {
-            t.set(600, move || {
-                spawn(async move { store.save_note_now(target, v).await });
-            })
-        });
+        store.edit_note(target, event_target_value(&ev));
     };
+    let note_area = NodeRef::<leptos::html::Textarea>::new();
+    let drop_target = StoredValue::new(None);
+    note_area.on_load(move |el| {
+        let take: image_drop::Take = Rc::new(move |paths, _, _| store.drop_on_note(paths));
+        drop_target.set_value(Some(image_drop::register(el.into(), take)));
+    });
+    on_cleanup(move || {
+        if let Some(id) = drop_target.get_value() {
+            image_drop::unregister(id);
+        }
+    });
     let pointerdown = move |ev: web_sys::PointerEvent| {
         let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
         let _ = el.set_pointer_capture(ev.pointer_id());
@@ -254,7 +466,8 @@ pub fn NotesDrawer() -> impl IntoView {
                 </button>
             </div>
             <div class="notes-body" hidden=move || active_tab.get() != NotesTab::Note>
-                <textarea id="notes-editor" class="notes-editor" placeholder="Notes on this file, in Markdown" spellcheck="true"
+                <textarea node_ref=note_area on:paste=move |ev| store.paste_into_note(ev.unchecked_into())
+                    id="notes-editor" class="notes-editor" placeholder="Notes on this file, in Markdown" spellcheck="true"
                     hidden=move || store.notes_preview.get()
                     prop:value=move || store.notes_body.get() on:input=on_input></textarea>
                 <div id="notes-preview" class="notes-preview" hidden=move || !store.notes_preview.get() inner_html=move || store.notes_html.get()

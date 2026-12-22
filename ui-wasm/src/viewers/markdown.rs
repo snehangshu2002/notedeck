@@ -15,16 +15,17 @@ use super::disk::Disk;
 use super::text::editor_disk_api;
 use super::common::{dir_url, frame, next_token, preview_url, show_load_error};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
-use super::note_links::{embed_html, flip_task, missing_links, open_link, save_pasted_image};
+use super::note_links::{add_dropped_images, embed_html, flip_task, missing_links, open_link, save_pasted_image};
 use super::text_util::{
     build_md_doc, drop_preview, listen_frame, markdown_css, md_wide, on_load_once, post, read_text, recall_line,
     remember_line, render_md, set_md_wide, set_preview, set_timeout, word_stats, Debounce, FindWaiter,
     FrameMsg, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
 };
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
+use crate::image_drop;
 use crate::state::{use_store, Store};
 use crate::tauri::list_link_targets;
-use crate::util::{icon, storage_get, storage_set, toast_err};
+use crate::util::{icon, parent_path, storage_get, storage_set, toast_err};
 
 /// Message `type: "theme"` with the app theme and the custom-theme preview colours.
 pub fn theme_msg(theme: &str, vars: Option<serde_json::Value>) -> serde_json::Value {
@@ -415,6 +416,8 @@ struct MdEd {
     stats_debounce: Debounce,
     guard: RefCell<Option<MsgGuard>>,
     live_tokens: RefCell<HashSet<String>>,
+    /// Registration for dropped pictures (`image_drop`).
+    drop_target: Cell<Option<u64>>,
     store: Store,
 }
 
@@ -539,8 +542,38 @@ impl MdEd {
         Ok(true)
     }
 
+    /// Picture files dropped on the editor or its preview.
+    fn take_images(self: Rc<Self>, paths: Vec<String>, x: f64, y: f64) {
+        let Some(ed) = self.editor.borrow().clone() else { return };
+        let id = ed.begin_insert(x, y);
+        if id == 0 {
+            toast_err("This note cannot be changed right now, so no picture was added");
+            return;
+        }
+        let note = self.path.borrow().clone();
+        spawn_local(async move {
+            let links = add_dropped_images(self.ctx.root, &note, paths).await;
+            if !links.is_empty() {
+                self.insert_images(&ed, id, &links, &note);
+            } else {
+                ed.finish_insert(id, &[]);
+            }
+        });
+    }
+
+    /// Put the links where they were asked for, unless the note has gone elsewhere meanwhile.
+    fn insert_images(&self, ed: &EditorHandle, id: u32, links: &[String], note: &str) {
+        let same_folder = parent_path(&self.path.borrow()) == parent_path(note);
+        if self.destroyed.get() || !same_folder || !ed.finish_insert(id, links) {
+            toast_err("The note was closed or changed, so the saved picture was not linked in it");
+        }
+    }
+
     fn destroy(&self) {
         self.destroyed.set(true);
+        if let Some(id) = self.drop_target.take() {
+            image_drop::unregister(id);
+        }
         self.preview_debounce.cancel();
         self.stats_debounce.cancel();
         if let Some(g) = self.guard.borrow_mut().take() {
@@ -612,6 +645,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         stats_debounce: Debounce::default(),
         guard: RefCell::new(None),
         live_tokens: RefCell::new(HashSet::new()),
+        drop_target: Cell::new(None),
         store,
     });
 
@@ -739,8 +773,16 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     on_paste_image: {
                         let st = st.clone();
                         Some(Rc::new(move |ext: String, bytes: js_sys::Uint8Array| {
-                            let note = st.path.borrow().clone();
-                            Box::pin(async move { save_pasted_image(root, &note, &ext, &bytes).await })
+                            let (note, st) = (st.path.borrow().clone(), st.clone());
+                            Box::pin(async move {
+                                let link = save_pasted_image(root, &note, &ext, &bytes).await;
+                                let moved = parent_path(&st.path.borrow()) != parent_path(&note);
+                                if !link.is_empty() && (st.destroyed.get() || moved) {
+                                    toast_err("The note was closed or moved, so the saved picture was not linked in it");
+                                    return String::new();
+                                }
+                                link
+                            })
                         }))
                     },
                     on_query_links: Some(Rc::new(move |query: String| {
@@ -791,6 +833,16 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     }
                 };
                 *st.editor.borrow_mut() = Some(ed.clone());
+                if st.disk.editable() {
+                    if let Some(area) = el.closest(".md-editor-wrap").ok().flatten() {
+                        let me = Rc::downgrade(&st);
+                        st.drop_target.set(Some(image_drop::register(area, Rc::new(move |paths, x, y| {
+                            if let Some(me) = me.upgrade() {
+                                me.take_images(paths, x, y);
+                            }
+                        }))));
+                    }
+                }
                 // Back in the same mode at the same place: with the exact cursor. Else (the other
                 // mode was scrolled meanwhile) at the line on top there.
                 let line = recall_line(ctx.root, &st.path.borrow());

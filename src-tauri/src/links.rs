@@ -12,6 +12,7 @@ use crate::db;
 use crate::fsutil;
 use crate::indexer;
 use crate::library;
+use crate::mdlinks;
 use crate::state::safe_join;
 
 const SNIPPET_MAX_CHARS: usize = 160;
@@ -564,7 +565,8 @@ fn rewrite_markdown_wikilinks(
     (out, changed)
 }
 
-/// Rewrite incoming `[[old]]` / `![[old]]` references in Markdown files after a rename or move.
+/// Rewrite incoming `[[old]]` / `![[old]]` references in Markdown files after a rename or move,
+/// and the relative Markdown links and pictures of and to what moved (`mdlinks`).
 /// Call **after** the filesystem rename and `db::rename_path(conn, old_rel, new_rel)` so paths
 /// in `files` and `links` match the live filesystem layout.
 /// Returns the number of `.md` files rewritten on disk. These are files the user isn't looking
@@ -609,14 +611,14 @@ pub fn rewrite_links_on_rename(
         }
     }
 
-    if old_to_new.is_empty() {
-        return Ok(0);
-    }
+    // Not returned early: ordinary links can point at files the index does not have yet.
+    let moved = mdlinks::Move { old: old_rel, new: new_rel, is_dir };
+    let exists = |rel: &str| safe_join(root_path, rel).is_ok_and(|p| p.exists());
 
     let (old_exact_lower, old_by_name, old_by_stem) = build_path_maps(&old_paths);
     let (_, new_by_name, new_by_stem) = build_path_maps(&new_paths);
 
-    // Candidate Markdown source files: every indexed `.md` file currently linking to any renamed path.
+    // Candidate Markdown source files: every indexed `.md` file with a wikilink to a renamed path.
     let new_prefix_len = new_prefix.chars().count() as i64;
     let mut candidate_srcs: BTreeSet<String> = BTreeSet::new();
     {
@@ -648,6 +650,10 @@ pub fn rewrite_links_on_rename(
         }
     }
 
+    // Ordinary links and pictures are not in the link table: look through the other notes too.
+    let wiki_srcs = candidate_srcs.clone();
+    candidate_srcs.extend(new_paths.iter().filter(|p| is_markdown_path(p)).cloned());
+
     let mut updated_count = 0usize;
     let mut rewritten_any = false;
     let mut skipped_any = false;
@@ -656,15 +662,28 @@ pub fn rewrite_links_on_rename(
         let Ok(abs) = safe_join(root_path, &src_path) else {
             continue;
         };
+        let linked = wiki_srcs.contains(&src_path);
         let Ok(bytes) = fs::read(&abs) else {
-            skipped_any = true;
+            skipped_any |= linked;
             continue;
         };
+        if !linked && !moved.may_be_linked(&String::from_utf8_lossy(&bytes)) {
+            continue;
+        }
         let version = fsutil::version(&bytes);
         // Not UTF-8: rewriting it would damage it, so its links stay as they are.
-        let Ok(content) = fsutil::utf8(bytes) else {
-            skipped_any = true;
-            continue;
+        let content = match fsutil::utf8(bytes.clone()) {
+            Ok(content) => content,
+            Err(_) => {
+                let lossy = String::from_utf8_lossy(&bytes);
+                if mdlinks::rewrite(&lossy, &src_path, &moved, &exists).is_some() {
+                    if let Some(keeper) = keeper {
+                        keeper.links_not_updated(&src_path, "It isn't UTF-8 text");
+                    }
+                }
+                skipped_any |= linked;
+                continue;
+            }
         };
         let old_src_path = new_to_old.get(&src_path).map(String::as_str).unwrap_or(&src_path);
         let (new_content, changed) = rewrite_markdown_wikilinks(
@@ -678,6 +697,10 @@ pub fn rewrite_links_on_rename(
             &new_by_name,
             &new_by_stem,
         );
+        let (new_content, changed) = match mdlinks::rewrite(&new_content, &src_path, &moved, &exists) {
+            Some(rewritten) => (rewritten, true),
+            None => (new_content, changed),
+        };
         if !changed {
             continue;
         }
@@ -1082,5 +1105,101 @@ mod tests {
         assert_eq!(rewrite_links_on_rename(&mut conn, &root, "img.png", "photo.png", false, Some(&kept.keeper)).unwrap(), 0);
         assert_eq!(intact(&conn), 0);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_links_follow_a_renamed_picture_and_a_moved_note() {
+        let root = temp_dir("plain-links");
+        fs::create_dir_all(root.join("notes/assets")).unwrap();
+        fs::create_dir_all(root.join("done")).unwrap();
+        fs::write(root.join("notes/assets/a b.png"), b"x").unwrap();
+        fs::write(root.join("notes/n.md"), "![](assets/a%20b.png) [[other]]\n").unwrap();
+        fs::write(root.join("notes/other.md"), "see [n](n.md)\n").unwrap();
+        fs::write(root.join("unrelated.md"), "![](nothing.png)\n").unwrap();
+        let db = index_all(&root);
+        let kept = crate::history::testing::Kept::new(&root);
+        let mut conn = db.lock().unwrap();
+
+        let (old, new) = ("notes/assets/a b.png", "notes/assets/c.png");
+        fs::rename(root.join(old), root.join(new)).unwrap();
+        db::rename_path(&mut conn, old, new).unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, old, new, false, Some(&kept.keeper)).unwrap(), 1);
+        assert_eq!(fs::read_to_string(root.join("notes/n.md")).unwrap(), "![](assets/c.png) [[other]]\n");
+        assert_eq!(kept.of("notes/n.md"), [b"![](assets/a%20b.png) [[other]]\n".to_vec()]);
+
+        fs::rename(root.join("notes/n.md"), root.join("done/n.md")).unwrap();
+        db::rename_path(&mut conn, "notes/n.md", "done/n.md").unwrap();
+        rewrite_links_on_rename(&mut conn, &root, "notes/n.md", "done/n.md", false, Some(&kept.keeper)).unwrap();
+        assert_eq!(fs::read_to_string(root.join("done/n.md")).unwrap(), "![](../notes/assets/c.png) [[other]]\n");
+        assert_eq!(fs::read_to_string(root.join("notes/other.md")).unwrap(), "see [n](../done/n.md)\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_links_are_kept_first_or_left_alone() {
+        let root = temp_dir("plain-unkept");
+        fs::write(root.join("a.png"), b"x").unwrap();
+        fs::write(root.join("n.md"), "![](a.png)\n").unwrap();
+        fs::write(root.join("latin1.md"), b"\xe9 ![](a.png)\n").unwrap();
+        let db = index_all(&root);
+        let kept = crate::history::testing::Kept::broken(&root);
+        let mut conn = db.lock().unwrap();
+        fs::rename(root.join("a.png"), root.join("b.png")).unwrap();
+        db::rename_path(&mut conn, "a.png", "b.png").unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "a.png", "b.png", false, Some(&kept.keeper)).unwrap(), 0);
+        assert_eq!(fs::read_to_string(root.join("n.md")).unwrap(), "![](a.png)\n");
+        assert_eq!(fs::read(root.join("latin1.md")).unwrap(), b"\xe9 ![](a.png)\n");
+        let told = kept.keeper.take_notice().unwrap();
+        assert!(told.contains("n.md") && told.contains("latin1.md"), "{told}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn companion_notes_follow_their_file_and_its_pictures() {
+        let root = temp_dir("companion-links");
+        fs::create_dir_all(root.join("d/assets")).unwrap();
+        fs::write(root.join("d/paper.pdf"), b"%PDF").unwrap();
+        fs::write(root.join("d/assets/a.png"), b"x").unwrap();
+        let db = index_all(&root);
+        let kept = crate::history::testing::Kept::new(&root);
+        let mut conn = db.lock().unwrap();
+        db::save_file_note(&mut conn, "d/paper.pdf", "![](assets/a.png)").unwrap();
+        fs::rename(root.join("d/paper.pdf"), root.join("paper.pdf")).unwrap();
+        db::rename_path(&mut conn, "d/paper.pdf", "paper.pdf").unwrap();
+        let moved = mdlinks::Move { old: "d/paper.pdf", new: "paper.pdf", is_dir: false };
+        mdlinks::rewrite_companion_links(&mut conn, &root, &moved, &kept.keeper, false);
+        assert_eq!(db::get_file_note(&conn, "paper.pdf").unwrap(), "![](d/assets/a.png)");
+        assert_eq!(kept.note_of("paper.pdf"), [b"![](assets/a.png)".to_vec()]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_companion_note_is_kept_before_its_links_change_or_left_alone() {
+        for blocked in [false, true] {
+            let root = temp_dir("companion-kept");
+            fs::write(root.join("paper.pdf"), b"%PDF").unwrap();
+            fs::write(root.join("a.png"), b"x").unwrap();
+            let db = index_all(&root);
+            let kept = if blocked { crate::history::testing::Kept::broken(&root) } else { crate::history::testing::Kept::new(&root) };
+            let mut conn = db.lock().unwrap();
+            db::save_file_note(&mut conn, "paper.pdf", "new ![](a.png)").unwrap();
+            // A snapshot a moment ago: the five-minute rule must not apply.
+            kept.keeper.note_replaced("paper.pdf", "old", "new ![](a.png)");
+            fs::rename(root.join("a.png"), root.join("b.png")).unwrap();
+            db::rename_path(&mut conn, "a.png", "b.png").unwrap();
+            let moved = mdlinks::Move { old: "a.png", new: "b.png", is_dir: false };
+            let keeper = kept.next_command();
+            mdlinks::rewrite_companion_links(&mut conn, &root, &moved, &keeper, false);
+            let now = db::get_file_note(&conn, "paper.pdf").unwrap();
+            if blocked {
+                assert_eq!(now, "new ![](a.png)");
+                let told = keeper.take_notice().unwrap();
+                assert!(told.contains("companion note of paper.pdf"), "{told}");
+            } else {
+                assert_eq!(now, "new ![](b.png)");
+                assert_eq!(kept.note_of("paper.pdf"), [b"new ![](a.png)".to_vec(), b"old".to_vec()]);
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

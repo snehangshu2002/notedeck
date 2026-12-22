@@ -15,10 +15,11 @@ use serde::Deserialize;
 use wasm_bindgen::JsCast;
 
 use crate::state::{key, Current, MainView, Store, Target};
+use crate::image_drop;
 use crate::tauri::listen_here;
 use crate::util::{
     add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
-    icon, kind_icon_static, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast_err,
+    icon, kind_icon_static, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
 };
 use crate::dialogs::{context_menu, CtxItem};
 use crate::folder_views::FolderMode;
@@ -998,6 +999,16 @@ fn Resizer() -> impl IntoView {
 struct DropPayload {
     #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    position: DropPoint,
+}
+
+#[derive(Deserialize, Default)]
+struct DropPoint {
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
 }
 
 impl Store {
@@ -1007,19 +1018,39 @@ impl Store {
             Some((root, path)) => format!("{}{}", s.root_name(root), if path.is_empty() { String::new() } else { format!(" / {path}") }),
             None => "a new library".to_string(),
         };
-        let _ = listen_here("tauri://drag-enter", move |_| self.drop_overlay.set(Some(label(self)))).await;
-        let _ = listen_here("tauri://drag-over", move |_| {
-            if self.drop_overlay.get_untracked().is_none() {
-                self.drop_overlay.set(Some(label(self)));
+        // Only entering and dropping say which files are dragged.
+        let images = StoredValue::new(false);
+        // The overlay's text: empty when the pictures would go into a note.
+        let over = move |p: DropPayload| {
+            let (x, y) = image_drop::css_point(p.position.x, p.position.y);
+            let into_note = images.get_value() && image_drop::target_at(x, y).is_some();
+            let text = if into_note { String::new() } else { label(self) };
+            if self.drop_overlay.get_untracked().as_ref() != Some(&text) {
+                self.drop_overlay.set(Some(text));
             }
+        };
+        let payload = |p| serde_wasm_bindgen::from_value::<DropPayload>(p).unwrap_or_default();
+        let _ = listen_here("tauri://drag-enter", move |p| {
+            let p = payload(p);
+            images.set_value(image_drop::all_images(&p.paths));
+            over(p);
         })
         .await;
+        let _ = listen_here("tauri://drag-over", move |p| over(payload(p))).await;
         let _ = listen_here("tauri://drag-leave", move |_| self.drop_overlay.set(None)).await;
         let _ = listen_here("tauri://drag-drop", move |p| {
             self.drop_overlay.set(None);
-            let paths = serde_wasm_bindgen::from_value::<DropPayload>(p).unwrap_or_default().paths;
+            let DropPayload { paths, position } = payload(p);
             if paths.is_empty() {
                 return;
+            }
+            let (x, y) = image_drop::css_point(position.x, position.y);
+            if let Some(take) = image_drop::target_at(x, y) {
+                if image_drop::all_images(&paths) {
+                    take(paths, x, y);
+                    return;
+                }
+                toast("Only pictures can be dropped into a note, so these files are imported instead", "info");
             }
             match self.drop_target() {
                 None => {
@@ -1048,7 +1079,10 @@ pub fn DropOverlay() -> impl IntoView {
     let store = crate::state::use_store();
     view! {
         <div id="drop-overlay" class:show=move || store.drop_overlay.with(|o| o.is_some())>
-            <div>"Drop to import into "<b>{move || store.drop_overlay.get().unwrap_or_default()}</b></div>
+            <div>{move || match store.drop_overlay.get().unwrap_or_default() {
+                into if into.is_empty() => "Drop to insert into the note".into_any(),
+                into => view! { "Drop to import into "<b>{into}</b> }.into_any(),
+            }}</div>
         </div>
     }
 }

@@ -170,7 +170,10 @@ class ImageWidget extends WidgetType {
   }
 
   toDOM(view) {
-    const img = document.createElement('img');
+    // The widget's own element must stay: replacing it would be read as typing, and the note's
+    // link would turn into the message.
+    const box = document.createElement('span');
+    const img = box.appendChild(document.createElement('img'));
     img.className = 'nd-image';
     img.alt = this.alt;
     img.title = this.alt;
@@ -183,7 +186,7 @@ class ImageWidget extends WidgetType {
       img.replaceWith(miss);
       view.requestMeasure();
     });
-    return img;
+    return box;
   }
 
   ignoreEvent() {

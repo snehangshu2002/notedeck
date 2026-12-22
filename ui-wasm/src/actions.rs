@@ -656,14 +656,24 @@ impl Store {
                 if name.is_empty() {
                     return Err("Enter a name".into());
                 }
-                self.flush_notes_save().await;
-                invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await
+                if !self.hold_note().await {
+                    return Err("Not renamed: the companion note could not be saved".into());
+                }
+                let res = invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await;
+                if res.is_err() {
+                    self.release_note().await;
+                }
+                res
             }
         })
         .await;
+        if res.as_ref().is_some_and(|r| r.path == path) {
+            self.release_note().await;
+        }
         match res.filter(|r| r.path != path) {
             Some(res) => {
                 let np = res.path;
+                self.warn_links_kept(root, &np);
                 self.remap_expanded(root, path, &np);
                 let moved = self.remap_paths(root, path, root, &np);
                 self.load_tree(root).await;
@@ -695,6 +705,7 @@ impl Store {
                     }
                 }
                 self.update_title();
+                self.release_note().await;
                 self.load_overview().await;
                 if res.updated_links > 0 {
                     let s = if res.updated_links == 1 { "" } else { "s" };
@@ -702,6 +713,18 @@ impl Store {
                 }
             }
             None => {}
+        }
+    }
+
+    /// SSH libraries don't have links updated after a rename or move: say so where it matters.
+    fn warn_links_kept(self, root: u32, path: &str) {
+        let name = base_name(path);
+        let linkable = !name.contains('.')
+            || [".md", ".markdown", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"]
+                .iter()
+                .any(|e| name.to_ascii_lowercase().ends_with(e));
+        if linkable && self.is_remote_root(root) {
+            toast("In SSH libraries, links in notes are not updated", "info");
         }
     }
 
@@ -714,16 +737,21 @@ impl Store {
         if self.dirty.get_untracked() && !self.save(true).await {
             return;
         }
-        self.flush_notes_save().await;
+        if !self.hold_note().await {
+            toast_err("Not moved: the companion note could not be saved");
+            return;
+        }
         match invoke::<_, notedeck_types::RenameResult>("move_entry", &json!({"root": root, "path": path, "destDir": dest_dir})).await {
             Ok(res) => {
                 let np = res.path;
+                self.warn_links_kept(root, &np);
                 self.remap_expanded(root, path, &np);
                 self.remap_paths(root, path, root, &np);
                 self.expanded.update(|e| {
                     e.insert(key(root, dest_dir));
                 });
                 self.load_tree(root).await;
+                self.release_note().await;
                 self.load_overview().await;
                 self.scroll_tree_to(root, &np);
                 let mut msg = format!("Moved to {}", self.place_name(root, dest_dir));
@@ -742,7 +770,10 @@ impl Store {
                     toast(msg, "info");
                 }
             }
-            Err(e) => toast_err(e),
+            Err(e) => {
+                self.release_note().await;
+                toast_err(e);
+            }
         }
     }
 

@@ -118,6 +118,9 @@ pub struct Config {
     /// Searches the user named, in the order they were saved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved_searches: Vec<SavedSearch>,
+    /// Pasted and dropped pictures go beside the note instead of into its `assets` folder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub images_beside_note: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -162,6 +165,14 @@ fn is_default_capture_target(s: &str) -> bool {
 
 fn is_default_inbox_file(s: &str) -> bool {
     s == "Inbox.md"
+}
+
+/// What became of picture files dropped on a note: link destinations relative to the note, and
+/// why the others were not added.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ImageImport {
+    pub links: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 /// One earlier version of a file.
@@ -232,6 +243,7 @@ impl Default for Config {
             capture_target: "daily".into(),
             inbox_file: "Inbox.md".into(),
             saved_searches: Vec::new(),
+            images_beside_note: false,
         }
     }
 }
@@ -884,6 +896,7 @@ mod tests {
         // The legacy file from before autosave / tabs / engines existed.
         let old: Config = serde_json::from_str(r#"{"roots":[],"next_id":2,"theme":"dark","font_size":16,"sidebar_width":300}"#).unwrap();
         assert!(old.autosave && old.open_tabs.is_empty() && old.custom_themes.is_empty());
+        assert!(!old.images_beside_note, "pictures keep going to assets/");
         assert_eq!((old.next_id, old.theme.as_str(), old.latex_engine.as_str()), (2, "dark", "auto"));
         assert!(!old.adjacent_sidecars);
     }
