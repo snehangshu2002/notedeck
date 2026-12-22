@@ -16,6 +16,7 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("appearance", "Appearance", "eye"),
     ("editor", "Editor", "edit"),
     ("latex", "LaTeX", "tex"),
+    ("daily", "Daily notes", "clock"),
     ("libraries", "Libraries", "library"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
@@ -121,7 +122,7 @@ pub fn SettingsPanel() -> impl IntoView {
 
 /// A setting: its name and hint on the left, the control on the right.
 #[component]
-fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: Children) -> impl IntoView {
+pub fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: Children) -> impl IntoView {
     view! {
         <div class="set-row">
             <div class="set-text">
@@ -134,7 +135,7 @@ fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: C
 }
 
 /// A row of buttons of which one is chosen.
-fn choice_seg(
+pub fn choice_seg(
     label: &'static str,
     options: &[(&'static str, &'static str)],
     value: impl Fn() -> String + Copy + Send + Sync + 'static,
@@ -186,6 +187,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                         {move || match section.get() {
                             Some("editor") => view! { <EditorPage/> }.into_any(),
                             Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
+                            Some("daily") => view! { <crate::daily::DailyPage/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),
                         }}

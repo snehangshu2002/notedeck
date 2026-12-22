@@ -109,6 +109,14 @@ pub fn ActivityRail() -> impl IntoView {
                 >{icon_view("plus", "")}</button>
                 <button
                     class="rail-btn"
+                    id="rail-today"
+                    hidden=hidden("today")
+                    title="Today's note (Alt+D)"
+                    aria-label="Today's note"
+                    on:click=move |_| spawn(async move { store.open_today().await })
+                >{icon_view("clock", "")}</button>
+                <button
+                    class="rail-btn"
                     class:active=db_active
                     id="rail-folder-db"
                     hidden=hidden("folder-db")
@@ -191,6 +199,7 @@ const RAIL_ITEMS: &[(&str, &str)] = &[
     ("ssh", "Remote (SSH)"),
     ("search", "Search (while the sidebar is hidden)"),
     ("new-note", "New note"),
+    ("today", "Today's note"),
     ("folder-db", "Folder as a table"),
     ("graph", "Link graph"),
 ];

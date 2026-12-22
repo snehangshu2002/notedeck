@@ -8,6 +8,7 @@ mod app;
 #[cfg(debug_assertions)]
 mod debug;
 mod conflict;
+mod daily;
 mod dialogs;
 mod findbar;
 mod folder;
@@ -39,5 +40,9 @@ fn main() {
     #[cfg(not(debug_assertions))]
     console_error_panic_hook::set_once();
     dialogs::init();
-    mount_to_body(app::App);
+    if daily::is_capture_window() {
+        mount_to_body(daily::CaptureApp);
+    } else {
+        mount_to_body(app::App);
+    }
 }

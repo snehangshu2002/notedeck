@@ -39,6 +39,9 @@ struct CmdDef {
 
 const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "new-note", label: "New note", icon: "plus", shortcut: "Ctrl+N" },
+    CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock", shortcut: "Alt+D" },
+    CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note", shortcut: "" },
+    CmdDef { id: "insert-template", label: "Insert template\u{2026}", icon: "file", shortcut: "" },
     CmdDef { id: "new-folder", label: "New folder", icon: "folder", shortcut: "" },
     CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file", shortcut: "Ctrl+O" },
     CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen", shortcut: "Ctrl+Shift+O" },
@@ -157,6 +160,7 @@ fn run_command(store: Store, id: &str) {
                 spawn(async move { store.add_root().await });
             }
         }
+        "today" | "capture" | "insert-template" => crate::daily::run_command(store, id),
         "new-folder" => {
             if let Some((root, dir)) = current_folder(store) {
                 spawn(async move { store.new_folder(root, &dir).await });

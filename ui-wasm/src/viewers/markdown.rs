@@ -855,6 +855,20 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 });
                 let ed_gt = ed.clone();
                 let goto_line: Rc<dyn Fn(u32)> = Rc::new(move |line| ed_gt.reveal_line(line));
+                let mut disk = editor_disk_api(&ctx, st.disk.clone(), st.path.clone(), st.original.clone(), ed);
+                if let Some(absorb) = disk.absorb.take() {
+                    let st = st.clone();
+                    disk.absorb = Some(Rc::new(move || {
+                        let (st, merged) = (st.clone(), absorb());
+                        Box::pin(async move {
+                            let added = merged.await;
+                            if added {
+                                spawn_local(st.update_preview(false));
+                            }
+                            added
+                        })
+                    }));
+                }
                 (ctx.register)(ViewerApi {
                     can_edit: true,
                     find: Some(find),
@@ -863,7 +877,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     jump_to_heading: Some(jump),
                     set_path: Some(set_path),
                     goto_line: Some(goto_line),
-                    disk: Some(editor_disk_api(&ctx, st.disk.clone(), st.path.clone(), st.original.clone(), ed)),
+                    disk: Some(disk),
                 });
             });
         });

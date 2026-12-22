@@ -1843,6 +1843,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> 
             set_path: Some(set_path),
             goto_line: None,
             disk: Some(DiskApi {
+                absorb: None,
                 disk: nb.disk.clone(),
                 mine: None,
                 reload: None,

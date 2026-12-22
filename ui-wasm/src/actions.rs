@@ -437,6 +437,7 @@ impl Store {
     pub async fn new_note_named(self, root: u32, parent: &str, name: &str) {
         let mut spec = ModalSpec::new("New note");
         spec.message = format!("In {}", crate::util::esc(&self.place_name(root, parent)));
+        let templates = crate::daily::template_kinds().await;
         let kinds = [
             ("md", "Markdown (.md)"),
             ("html", "HTML page (.html)"),
@@ -447,14 +448,13 @@ impl Store {
             ("tex-letter", "LaTeX \u{2014} letter (.tex)"),
             ("ipynb", "Jupyter notebook (.ipynb)"),
         ];
+        let kinds: Vec<(String, String)> =
+            kinds.iter().map(|(v, l)| (v.to_string(), l.to_string())).chain(templates).collect();
+        // A template that was chosen last time may be gone.
+        let last = storage_get("noteKind").filter(|k| kinds.iter().any(|(v, _)| v == k)).unwrap_or_else(|| "md".into());
         spec.fields = vec![
             Field::text("name", "Name", name),
-            Field::select(
-                "kind",
-                "Type",
-                &storage_get("noteKind").unwrap_or_else(|| "md".into()),
-                kinds.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(),
-            ),
+            Field::select("kind", "Type", &last, kinds),
         ];
         spec.buttons = vec![Btn::cancel(), Btn::primary("Create", "ok")];
         let dir = parent.to_string();
@@ -465,7 +465,10 @@ impl Store {
                 if name.is_empty() {
                     return Err("Enter a name".into());
                 }
-                let path = invoke::<_, String>("create_note", &json!({"root": root, "parent": dir, "name": name, "kind": kind})).await?;
+                let path = match kind.strip_prefix("tpl:") {
+                    Some(t) => crate::daily::create_from_template(root, &dir, &name, t).await?,
+                    None => invoke::<_, String>("create_note", &json!({"root": root, "parent": dir, "name": name, "kind": kind})).await?,
+                };
                 storage_set("noteKind", &kind);
                 Ok(path)
             }

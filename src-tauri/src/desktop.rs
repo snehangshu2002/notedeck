@@ -10,7 +10,7 @@ use notedeck_types::daily::{CaptureNotice, Expanded, NoteRef, Template};
 use notedeck_types::{Config, Root};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::daily::{self, Appender};
@@ -303,12 +303,18 @@ fn set_setting(c: &mut Config, key: &str, value: &str) -> R<()> {
     Ok(())
 }
 
+// Async: a running drain (an SSH library can be slow) holds `failed`, and the main thread must
+// not wait for it.
 #[tauri::command]
-pub fn set_daily_setting(state: State<AppState>, captures: State<Captures>, key: String, value: String) -> R<()> {
-    set_setting(&mut state.config.lock().unwrap_or_else(|e| e.into_inner()), &key, &value)?;
-    // What waits may fit the new setting.
-    captures.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    state.save_config()
+pub async fn set_daily_setting(app: AppHandle, key: String, value: String) -> R<()> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        set_setting(&mut state.config.lock().unwrap_or_else(|e| e.into_inner()), &key, &value)?;
+        // What waits may fit the new setting.
+        app.state::<Captures>().failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        state.save_config()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -337,9 +343,13 @@ pub async fn capture_submit(app: AppHandle, text: String) -> R<String> {
 
 /// Captures that are waiting and why, for a window that starts after they were tried.
 #[tauri::command]
-pub fn capture_status(captures: State<Captures>) -> Vec<CaptureNotice> {
-    let failed = captures.failed.lock().unwrap_or_else(|e| e.into_inner());
-    failed.values().map(|(_, e)| CaptureNotice { error: Some(e.clone()), ..Default::default() }).collect()
+pub async fn capture_status(app: AppHandle) -> R<Vec<CaptureNotice>> {
+    blocking(move || {
+        let captures = app.state::<Captures>();
+        let failed = captures.failed.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(failed.values().map(|(_, e)| CaptureNotice { error: Some(e.clone()), ..Default::default() }).collect())
+    })
+    .await
 }
 
 #[cfg(test)]

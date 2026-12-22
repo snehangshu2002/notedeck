@@ -71,6 +71,10 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
                 spawn(async move { s.add_root().await });
                 true
             }),
+            run("Alt+D", "Today's note", First, |s| {
+                spawn(async move { s.open_today().await });
+                true
+            }),
             run("F2", "Rename the open file", Free, |s| {
                 let Some(Current::Entry { root, path, .. }) = s.current.get_untracked() else { return false };
                 if path.is_empty() {
