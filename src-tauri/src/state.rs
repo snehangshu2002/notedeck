@@ -180,6 +180,11 @@ impl AppState {
             return Ok(db.clone());
         }
         let root = self.meta_root(id)?;
+        // Opening the index makes its folder: that must not bring back a library that was moved
+        // away or is on a disk that isn't there, or new notes would go into the empty copy.
+        if !root.is_dir() {
+            return Err(format!("The library folder is missing: {}", root.display()));
+        }
         let adjacent = self.adjacent_sidecars() && !self.is_remote(id);
         let conn = db::open_with_sidecars(&root, adjacent).map_err(|e| format!("Cannot open index: {e}"))?;
         let db = Arc::new(Mutex::new(conn));
@@ -394,6 +399,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notedeck-state-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_missing_library_folder_is_not_made_again() {
+        let dir = temp_dir("missing");
+        let (lib, away) = (dir.join("lib"), dir.join("away"));
+        fs::create_dir_all(&lib).unwrap();
+        fs::rename(&lib, &away).unwrap();
+        let state = AppState::for_test(&dir, &[&lib]);
+        assert!(state.db(1).err().unwrap().contains("missing"));
+        assert!(!lib.exists());
+        fs::rename(&away, &lib).unwrap();
+        assert!(state.db(1).is_ok(), "it works again once the folder is back");
+        drop(state);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
