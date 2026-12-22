@@ -175,8 +175,8 @@
       btn.addEventListener("click", function(e) {
         e.preventDefault();
         e.stopPropagation();
-        var s = sizedSvg(holder);
-        if (s) send({ type: "diagram", svg: s.text });
+        var s = sizedSvg(holder), at = btn.getBoundingClientRect();
+        if (s) send({ type: "diagram", svg: s.text, x: at.left, y: at.bottom });
       });
       el.appendChild(btn);
     }
@@ -575,6 +575,9 @@
         setSuppress();
         target.scrollIntoView({ behavior: "smooth", block: "start" });
       }
+    } else if (d.type === "print") {
+      // HTML notes are printed from a frame of their own (see the app's export module).
+      renderMath(function() { window.print(); });
     } else if (d.type === "find") {
       runFind(d.query, d.forward !== false, !!d.again, false);
     } else if (d.type === "clear-find") {

@@ -49,6 +49,7 @@ fn note_msg(store: Store, root: u32, path: &str, pf: &Rc<RefCell<Option<HtmlIFra
     let (path, pf, token) = (path.to_string(), pf.clone(), token.to_string());
     match m.kind.as_str() {
         "open-wiki" | "open-url" => open_link(store, root, path, m.target),
+        "diagram" => crate::export::diagram_menu_at(root, &path, pf.borrow().as_ref(), m.svg, m.x, m.y),
         "open-path" => {
             let t = js_sys::decode_uri_component(&m.target).map(String::from).unwrap_or(m.target);
             open_link(store, root, path, t);
@@ -765,6 +766,26 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                                     String::new()
                                 }
                             })
+                        }))
+                    },
+                    on_stage_diagram: {
+                        let st = st.clone();
+                        Some(Rc::new(move |source: String, theme: String| {
+                            let st = st.clone();
+                            Box::pin(async move {
+                                let url = crate::export::stage_diagram(source, theme).await;
+                                if let Some(token) = url.split("__preview/").nth(1).and_then(|t| t.split('?').next()) {
+                                    // Dropped with the editor if the widget does not release it.
+                                    st.live_tokens.borrow_mut().insert(token.to_string());
+                                }
+                                url
+                            })
+                        }))
+                    },
+                    on_diagram: {
+                        let st = st.clone();
+                        Some(Rc::new(move |svg: String, x: f64, y: f64| {
+                            crate::export::diagram_menu(root, &st.path.borrow(), svg, x, y);
                         }))
                     },
                     on_release_html: {

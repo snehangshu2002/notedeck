@@ -96,6 +96,10 @@ pub struct FrameMsg {
     pub checked: bool,
     pub target: String,
     pub list: Vec<String>,
+    /// `diagram` messages: the drawing, and where in the frame its button is.
+    pub svg: String,
+    pub x: f64,
+    pub y: f64,
 }
 
 fn parse_msg(data: &JsValue, token: &str) -> Option<FrameMsg> {
@@ -118,6 +122,9 @@ fn parse_msg(data: &JsValue, token: &str) -> Option<FrameMsg> {
         line: num("line"),
         checked: get("checked").and_then(|v| v.as_bool()).unwrap_or(false),
         target: get("target").and_then(|v| v.as_string()).unwrap_or_default(),
+        svg: get("svg").and_then(|v| v.as_string()).unwrap_or_default(),
+        x: num("x"),
+        y: num("y"),
         list: get("list")
             .and_then(|v| v.dyn_into::<js_sys::Array>().ok())
             .map(|a| a.iter().take(400).filter_map(|v| v.as_string()).collect())
@@ -217,7 +224,7 @@ impl FindWaiter {
 
 // ------------------------------------------------------------------ preview documents
 
-fn app_url(rel: &str) -> String {
+pub fn app_url(rel: &str) -> String {
     let href = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
     web_sys::Url::new_with_base(rel, &href).map(|u| u.href()).unwrap_or_else(|_| rel.to_string())
 }

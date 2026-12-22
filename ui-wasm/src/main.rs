@@ -9,6 +9,7 @@ mod app;
 mod debug;
 mod conflict;
 mod dialogs;
+mod export;
 mod findbar;
 mod folder;
 mod folder_views;
@@ -40,5 +41,6 @@ fn main() {
     #[cfg(not(debug_assertions))]
     console_error_panic_hook::set_once();
     dialogs::init();
+    export::detect_pandoc();
     mount_to_body(app::App);
 }

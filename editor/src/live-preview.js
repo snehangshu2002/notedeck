@@ -752,7 +752,8 @@ class MermaidWidget extends WidgetType {
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.title = 'Diagram';
-    iframe.style.height = `${diagramHeights.get(this.source) || 200}px`;
+    // Start small: the page never reports less than the height it is given.
+    iframe.style.height = `${diagramHeights.get(this.source) || DIAGRAM_MIN_HEIGHT}px`;
     wrap.appendChild(iframe);
 
     const host = view.dom.closest('[data-theme]');
@@ -771,7 +772,10 @@ class MermaidWidget extends WidgetType {
         view.requestMeasure();
       } else if (d.type === 'diagram' && typeof d.svg === 'string') {
         const cb = this.getCallbacks().onDiagram;
-        if (cb) cb(d.svg);
+        if (cb) {
+          const at = iframe.getBoundingClientRect();
+          cb(d.svg, at.left + (Number(d.x) || 0), at.top + (Number(d.y) || 0));
+        }
       }
     };
     window.addEventListener('message', onMessage);

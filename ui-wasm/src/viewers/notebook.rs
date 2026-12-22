@@ -1083,6 +1083,7 @@ fn SandboxedFrame(
         // Listen for `{nd: true, token, type: "size", height}` from this iframe's window only.
         let tok_m = tok_setup.clone();
         let iframe_m = iframe_setup.clone();
+        let (root, path) = (nb_setup.ctx.root, nb_setup.path.borrow().clone());
         let cb = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
             let Some(f) = iframe_m.borrow().clone() else { return };
             let (Some(src), Some(win)) = (e.source(), f.content_window()) else { return };
@@ -1099,6 +1100,12 @@ fn SandboxedFrame(
             }
             if get("token").and_then(|v| v.as_string()).as_deref() != Some(tok_m.as_str()) {
                 return;
+            }
+            if get("type").and_then(|v| v.as_string()).as_deref() == Some("diagram") {
+                let num = |k: &str| get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if let Some(svg) = get("svg").and_then(|v| v.as_string()) {
+                    crate::export::diagram_menu_at(root, &path, Some(&f), svg, num("x"), num("y"));
+                }
             }
             if get("type").and_then(|v| v.as_string()).as_deref() == Some("size") {
                 if let Some(h) = get("height").and_then(|v| v.as_f64()) {
