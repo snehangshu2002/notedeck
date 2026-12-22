@@ -5,7 +5,7 @@
 # NoteDeck
 
 **All your notes in one window: Markdown, HTML, LaTeX, PDF, Word, Excel, PowerPoint and Jupyter notebooks.**
-Offline, open-format and fast. For Linux and Windows.
+Offline by default, open-format and fast. For Linux and Windows.
 
 [![Latest release](https://img.shields.io/github/v/release/snehangshu2002/notedeck?label=release)](https://github.com/snehangshu2002/notedeck/releases/latest)
 [![Build installers](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml/badge.svg)](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml)
@@ -81,9 +81,11 @@ NoteDeck opens all of it in one window, without importing or converting anything
 * **Write, not just read.** Edit Markdown, HTML, text, LaTeX, spreadsheets and notebooks in place.
 * **Annotate anything.** Highlight PDFs, attach a Markdown *companion note* to any file, and tag
   or star it. The original file is never changed.
-* **Small and local.** A native Rust backend with the system web view: no Electron, no account,
-  no cloud. The network is used only when something you do needs it: an HTML note that links to
-  web resources, the bundled TeX engine fetching a package, or setting up Python for notebooks.
+* **Small and local.** A native Rust backend with the system web view: no Electron, and no
+  account or cloud needed. The network is used only when something you do needs it: an HTML note
+  that links to web resources, the bundled TeX engine fetching a package, setting up Python for
+  notebooks, Git or SSH, or [Google Tasks and Calendar](#google-tasks-and-calendar-optional),
+  which is off until you sign in.
 * **Careful with untrusted files.** HTML notes, notebook HTML output and `html-live` blocks run
   in a sandbox, so their scripts can't reach the app or your other files. Notebook *code* runs
   only when you press Run, and then it has the same access as any Python program you start.
@@ -184,7 +186,10 @@ JSON themes are built in.
 | **Search** | Ranked search over names, contents, companion notes and highlights. `"exact phrase"`, `OR`, `-word` or `NOT` and brackets; filters `ext:`, `tag:`, `folder:`, `prop:key=value` and `in:note` (also negated: `-tag:old`); match case, whole word and saved searches. Picking a result jumps to the PDF page or the line. |
 | **Find and replace in all files** | In the command palette. Markdown, HTML, LaTeX and text files, plain text only, with a preview and a tick box for every match, and one Undo. Earlier contents go to the version history first. Not for SSH libraries. |
 | **Rename or merge a tag** | In the command palette. Changes front matter, inline `#tags` (not those in code, links, headings, HTML or math) and tags added in the app, with the same preview and Undo. Not for SSH libraries. |
-| **Tasks & calendar** | Every `- [ ]` line of your Markdown notes in one list (Overdue, Today, Upcoming, No date, Done) with library, folder and tag filters, and a month or week calendar with your daily notes. Reads `📅 2026-01-31`, `due:2026-01-31`, `⏳` and `✅` dates. Ticking or changing a date edits that one line; SSH libraries show tasks but don't change them. |
+| **Tasks & calendar** | Every `- [ ]` line of your Markdown notes in one list (Overdue, Today, Upcoming, No date, Done) with library, folder and tag filters, and a calendar (month, or a week hour by hour) with your daily notes. Reads `📅 2026-01-31`, `due:2026-01-31`, `⏳` and `✅` dates. Ticking or changing a date edits that one line; SSH libraries show tasks but don't change them. |
+| **Google sync (optional)** | Send the tasks you choose to Google Tasks, and see, create, change and delete Google Calendar events. [Details below](#google-tasks-and-calendar-optional). |
+| **Meeting notes** | From a calendar event, create or open its Markdown note (by default `Meetings/YYYY-MM-DD Title.md` in the daily notes library), with a built-in layout or your own template. |
+| **Reminders** | Desktop notifications, while NoteDeck is running: before Google Calendar events (at their popup times), and an optional daily summary of due and overdue tasks, which needs no Google account. |
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
@@ -225,6 +230,34 @@ Press `F1` in the app for this list.
 | Ctrl+Alt+1 / 2 / 3 | LaTeX: source only, both, PDF only |
 | Ctrl+Alt+O | Contents and files of the LaTeX document |
 
+## Google Tasks and Calendar (optional)
+
+*Not in the 0.3.0 installers.* Sign in under **Settings > Google** and choose Tasks, Calendar or
+both. A build without its own Google client needs yours: see
+[docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md).
+
+* **Tasks:** *Send to Google* on a task (or *Select* several) adds a short ID such as `^gt-ab12cd`
+  to the line and keeps the text, done state and due date the same on both sides. If both sides
+  changed the same thing, you are asked. Deleting a task in Google never deletes note text. Tasks
+  made in Google are listed too, and can be ticked, re-dated, deleted or added to a note.
+* **Calendar:** events of the calendars you tick show in the month and week views. You can change
+  events you organise in calendars you can edit; others are read-only. For events with guests you
+  choose whether Google emails them. Changes made offline wait and are sent later.
+* Tasks in SSH libraries can't be sent.
+
+**What goes over the network.** Google is not contacted until you sign in. After that NoteDeck
+exchanges the sign-in data with Google and downloads your task lists and tasks, your list of
+calendars and the events of the calendars shown. What it uploads is:
+
+* for the tasks you send: title, done state, due date and a marker (`NoteDeck ^gt-…`), and later
+  changes of the first three;
+* what you do to a task that is only in Google (tick, date, delete, and the marker when you add
+  it to a note), and the deletion of a linked one if you ask for it;
+* the events you create, change or delete (title, time, place, description) and whether to email
+  guests.
+
+The rest of your notes is never sent.
+
 ## Where data lives
 
 * **Your notes**: wherever you put them. NoteDeck never moves files unless you ask it to.
@@ -246,6 +279,13 @@ Press `F1` in the app for this list.
 * **Quick captures not yet added** (for example while an SSH library is offline): one small file
   each in `~/.config/dev.notedeck.app/capture/` (`%APPDATA%\dev.notedeck.app\capture\`), removed
   once the line is in its note.
+* **Google sync**: `google/sync.db` in the app data folder (`~/.local/share/dev.notedeck.app/`
+  on Linux, `%APPDATA%\dev.notedeck.app\` on Windows), never in a library: the account, a copy of
+  your tasks and events, and changes still to be sent. It is not encrypted. The lasting sign-in
+  token and your own client secret are kept in the system keyring (without one, only until
+  NoteDeck closes); your client ID is in `config.json`. *Disconnect* removes `sync.db` and the
+  token; *Remove* under Advanced removes your client ID and secret. Which reminders were shown is
+  in `reminders.json` in the app data folder.
 * **Deleted files** go to the system trash (for SSH libraries, to `.notedeck/trash` on the server).
   Their tags, notes and highlights are kept, and come back if you restore the file.
 
@@ -323,6 +363,9 @@ src-tauri/src/
   embeds.rs     cross-format embeds
   views.rs      folder table / gallery data
   tasks.rs      task lines: index, lists, safe line edits
+  google/       optional Google Tasks and Calendar: sign-in, sync, offline queue
+  meeting.rs    meeting notes for calendar events
+  reminders.rs  desktop notifications for events and due tasks
   indexer.rs    text extraction (HTML, MD, PDF, DOCX, PPTX, XLSX, ODT, notebooks)
   notebook.rs   .ipynb load and save
   kernel.rs     Jupyter kernels

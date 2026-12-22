@@ -60,11 +60,21 @@ jobs:
       - name: Build (Linux)
         if: runner.os == 'Linux'
         working-directory: src-tauri
+        # NoteDeck's Google client, built into the app. Without the secrets (forks) both are
+        # empty and the build works; users then enter a client of their own.
+        env:
+          NOTEDECK_GOOGLE_CLIENT_ID: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_ID }}
+          NOTEDECK_GOOGLE_CLIENT_SECRET: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_SECRET }}
         run: cargo tauri build --bundles deb,appimage
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         working-directory: src-tauri
+        # NoteDeck's Google client, built into the app. Without the secrets (forks) both are
+        # empty and the build works; users then enter a client of their own.
+        env:
+          NOTEDECK_GOOGLE_CLIENT_ID: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_ID }}
+          NOTEDECK_GOOGLE_CLIENT_SECRET: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_SECRET }}
         run: cargo tauri build --bundles msi,nsis
 
       # The release job needs this job, so a failing test on either platform stops the release.

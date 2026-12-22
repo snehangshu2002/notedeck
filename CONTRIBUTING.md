@@ -54,6 +54,12 @@ Also run the tests of the shared types crate and check the UI compiles:
 (cd ../ui-wasm && trunk build)
 ```
 
+`cargo test` runs the Google sync against a fake Google on this computer
+(`src-tauri/src/google/fake.rs`) with secrets in memory, so it needs no account, client or
+keyring. A debug build can also be pointed at a fake server of your own with
+`NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:<port>`; the repository has no standalone one. See the
+testing guide in `docs/`.
+
 The UI is compiled into the app binary, so after changing anything in `ui-wasm/` or `ui/`,
 rebuild and restart the app (reloading the window is not enough).
 
@@ -77,9 +83,11 @@ The README's *Project layout* section lists each backend module.
 These protect users' notes and keep the app working offline. Pull requests that break them
 can't be merged.
 
-1. **Offline only.** NoteDeck must never load fonts, scripts or anything else from the network.
-   Third-party code is vendored under `ui/vendor/` with its version and license noted in the
-   README.
+1. **Offline by default.** NoteDeck must never load fonts, scripts or anything else from the
+   network. Third-party code is vendored under `ui/vendor/` with its version and license noted in
+   the README. Google sync is the only feature where NoteDeck itself calls a web service: it is
+   optional, runs from Rust only (the UI never sees a token), and nothing is contacted until the
+   user connects.
 2. **Path safety.** Paths from the UI are always `(root, relative path)`. Turn them into
    filesystem paths only through `AppState::resolve` / `state::safe_join`, which reject `..`
    and symlinks that escape the library. Never `root.join(rel)` directly.

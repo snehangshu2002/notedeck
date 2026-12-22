@@ -511,6 +511,138 @@ replaced library file is kept in the version history.
 2. Print the same note and choose "Print to File" (PDF).
 3. Export to the same name again: you are asked before it is replaced.
 
+## 15. Google Tasks and Calendar (optional)
+
+### What it does
+- **Settings > Google**: sign in with Tasks, Calendar or both. Off until you do.
+- **Tasks:** *Send to Google* on a task, or **Select** then **Send N to Google**. The line gets an ID
+  such as `^gt-ab12cd` (hidden in the reading view). Text, done state and due date then stay the
+  same on both sides. Google Tasks keeps only a date.
+- **Calendar:** events in the month view and in the **Week** view, which is hour by hour. **New
+  event**, the **+** of a day, or a click or drag on an empty time makes one.
+- Sync runs after start, every 5 minutes, about 10 seconds after a linked note changes, and on
+  **Sync now**. Only one running NoteDeck syncs.
+
+### How to test without Google
+- [ ] `cargo test` in `src-tauri` runs sign-in and sync against a built-in fake Google, with no
+  account or keyring. Also run `cargo test` in `crates/notedeck-types`.
+- Debug builds only: `NOTEDECK_GOOGLE_FAKE=http://127.0.0.1:<port> cargo tauri dev` sends every
+  Google address to a fake server **that you run**; the repository has none outside `cargo test`.
+  It has to answer `/auth`, `/token`, `/revoke`, `/tasks/v1/...` and `/calendar/v3/...`
+  (`src-tauri/src/google/fake.rs` shows what the sign-in routes must return). The
+  keyring is not used, the browser is not opened, and the data goes to `google-fake/` in the app
+  data folder. Release builds ignore the variable.
+
+### How to test with a real account
+Use a copy of `sample-notes`, a Google account you can safely experiment with, and a client from
+[GOOGLE_SETUP.md](GOOGLE_SETUP.md). For guests, use a **second account of your own**, never other
+people.
+
+**Sign in**
+- [ ] **Sign in with Google**, finish in the browser. Settings shows your address and *Allowed*.
+- [ ] Sign in again (after disconnecting) with one box unticked in Google's page: the other part
+  works and Settings says which was not allowed.
+- [ ] Start a sign-in and press **Cancel**: nothing is connected.
+
+**Tasks**
+- [ ] Choose the list under *Send tasks to*. Send one task, then several with **Select**. Each line
+  gets an ID and each task appears once in Google.
+- [ ] Change text, date and tick in the note, then in Google: each change arrives on the other side.
+- [ ] Remove the date in Google, and in the note: it is removed on the other side.
+- [ ] Untick a done task in the note: Google shows it as not done.
+- [ ] **Conflict:** change the title on both sides before syncing. A question appears
+  (*N question to answer*) with **Use note** / **Use Google**.
+- [ ] Delete a linked task in Google: the text stays in the note; the ID goes.
+- [ ] Delete a linked line from a note: you are asked whether to delete in Google or keep it.
+- [ ] Copy a linked line so that two have the same ID: you are asked which is linked.
+- [ ] **Stop syncing**: both tasks stay.
+- [ ] Make a task in Google: it is listed in Tasks. Tick it, change its date, **Add to note**, and
+  delete another one (asks first).
+- [ ] Rename and move a note with linked tasks: they stay linked.
+
+**Events**
+- [ ] Tick calendars in Settings. Events show in Month and Week, all-day ones in the *All day* row.
+  Page to a month more than half a year ahead: it loads.
+- [ ] Create, edit and delete a timed and an all-day event. Switch one event from timed to all-day
+  and back.
+- [ ] Change different fields of one event here and in Google before syncing: both are kept. Change
+  the same field: you are asked.
+- [ ] Delete an event in Google that has a waiting change here: you are asked.
+- [ ] Repeating event: edit and delete **This event**, then **All events**. For all events, time
+  and repetition are changed in Google Calendar (**Open in Google Calendar**).
+- [ ] Guests: invite your second account in Google Calendar, then edit and delete here. Try **Yes**
+  and **No** at *Email the guests about this change?* and check the second mailbox.
+- [ ] As the second account, the event is read-only. So are birthdays and focus time, and events of
+  calendars you can only view.
+- [ ] Give an event a formatted description: it shows as plain text, with a warning when editing.
+
+**Offline, restart, disconnect**
+- [ ] Go offline. Change a linked task and an event: *changes waiting* shows. Go online, **Sync
+  now**: each arrives once.
+- [ ] Do the same, but close and reopen NoteDeck before going online.
+- [ ] Restart: still signed in, no duplicates.
+- [ ] Remove NoteDeck's access at <https://myaccount.google.com/permissions>: after a sync it says
+  to sign in again; **Reconnect** carries on.
+- [ ] **Disconnect**: it names unsent changes, then forgets the account. Notes keep their text and
+  IDs. Sign in again: tasks pair up again through their markers, without duplicates.
+- [ ] On Linux without a keyring service (or if you refuse to unlock it): Settings says the sign-in
+  lasts only until NoteDeck closes.
+
+### Not yet confirmed against the real Google
+The automated tests only show what NoteDeck sends to a fake. Check these and note the result:
+
+- [ ] Sending `"due": null` clears a task's date.
+- [ ] Sending `"status": "needsAction"` with `"completed": null` unticks a task.
+- [ ] Sending `null` for `date` or `dateTime` (and `timeZone`) switches an event between all-day
+  and timed.
+- [ ] `If-Match` with the etag works on one occurrence of a repeating event, for change and delete.
+- [ ] A calendar's default reminders apply to all-day events too. NoteDeck assumes so, counted from
+  local midnight.
+- [ ] With a missing client secret Google answers `invalid_request` naming `client_secret`, so
+  NoteDeck says to check the ID and secret.
+- [ ] The keyring keeps the sign-in over a restart on Windows (Credential Manager) and on Linux
+  (GNOME Keyring, KWallet).
+- [ ] Notifications appear on Windows (use an installed build) and on Linux (GNOME, KDE).
+
+---
+
+## 16. Meeting Notes
+
+### What it does
+An event's dialog has **Create meeting note**. The note goes to the daily notes library, by default
+as `Meetings/YYYY-MM-DD Title.md`, with `google_event` in its front matter; afterwards the button
+reads **Open meeting note**. Folder and template are under **Settings > Google**. A template can use
+`{{title}}`, `{{date}}`, `{{time}}`, `{{start}}`, `{{end}}`, `{{location}}`, `{{attendees}}`,
+`{{event_link}}` and `{{cursor}}`. Nothing is written to Google.
+
+### How to test it
+- [ ] Create a note from an event; open the event again: **Open meeting note** opens the same one.
+- [ ] Rename and move the note: it is still found.
+- [ ] Set a template with the placeholders and create a note for another event.
+- [ ] With a different note already named like that, the new one gets a number; nothing is replaced.
+
+---
+
+## 17. Reminders
+
+### What it does
+Desktop notifications while NoteDeck is running. **Event reminders** (Settings > Google, on once
+Calendar is allowed) use the event's popup reminders or the calendar's defaults. **Daily task
+summary** (Settings > Daily notes, off by default, 09:00) counts due and overdue tasks and needs no
+Google account. Clicking a notification is not expected to do anything.
+
+### How to test it
+- [ ] **Test reminder** (Settings > Daily notes, or Settings > Google with Calendar connected) shows a
+  notification.
+- [ ] Make an event a few minutes ahead with a popup reminder: one notification, not repeated after
+  a restart.
+- [ ] Let the computer sleep past a reminder: it shows on waking only if the event has not ended.
+- [ ] Switch the summary on and set the time a minute ahead, with a task due today: one summary
+  that day.
+- [ ] Switch each kind off: it stops.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).
