@@ -164,6 +164,9 @@ JSON themes are built in.
 | **Links** | `[[note]]`, `[[file\|label]]`, `[[note#section]]` to any file type. Backlinks panel, link graph, and links that are rewritten when you rename or move files. |
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
 | **`html-live` blocks** | A fenced block that runs as a small offline HTML/JavaScript widget in a sandbox. |
+| **Daily notes** | *Today's note* (`Alt+D`, the clock button or the command) opens or creates `Daily/YYYY-MM-DD.md`, in local time. Library, folder, file name format and template are in Settings. |
+| **Templates** | Files in a `Templates` folder can be picked in *New note* and with *Insert template…* (`Ctrl+K`) in the editor. `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
+| **Quick capture** | A small window that adds `- HH:MM text` to today's note or an inbox file, from the command palette, the tray icon or `notedeck --capture "text"`, whether the app is running or not. Text typed in an open note is kept too. |
 | **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |
 | **LaTeX (.tex)** | Editor with live PDF preview, compiled by the bundled Tectonic or an installed pdflatex/xelatex/lualatex. SyncTeX, and tables filled from a spreadsheet range. |
@@ -193,6 +196,7 @@ Press `F1` in the app for this list.
 | Ctrl+N | New note in the current folder |
 | Ctrl+O / Ctrl+Shift+O | Open a file / add a folder |
 | F2 | Rename the open file |
+| Alt+D | Today's note |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
 | Ctrl+1 to Ctrl+9 | Go to a tab (9: the last one) |
 | Ctrl+W / Ctrl+Shift+T | Close the tab / reopen the last closed one |
@@ -224,6 +228,9 @@ Press `F1` in the app for this list.
 * **SSH libraries**: the notes stay on the server. Your tags, companion notes and highlights for
   them are kept on this computer, in `~/.local/share/dev.notedeck.app/remote/` (Linux) or
   `%APPDATA%\dev.notedeck.app\remote\` (Windows), and come back when you open the same address again.
+* **Quick captures not yet added** (for example while an SSH library is offline): one small file
+  each in `~/.config/dev.notedeck.app/capture/` (`%APPDATA%\dev.notedeck.app\capture\`), removed
+  once the line is in its note.
 * **Deleted files** go to the system trash (for SSH libraries, to `.notedeck/trash` on the server).
   Their tags, notes and highlights are kept, and come back if you restore the file.
 
@@ -287,6 +294,10 @@ high-fidelity PowerPoint preview.
 src-tauri/src/
   main.rs       app setup, custom `notefile://` protocol, command list
   commands.rs   everything the UI can ask for (files, tags, search, …)
+  daily.rs      daily notes, templates, appending captured lines
+  capture.rs    `notedeck --capture`
+  spool.rs      how captured text is handed to the running app
+  desktop.rs    quick capture window, tray icon, daily note commands
   library.rs    folder tree, file types, file operations
   db.rs         SQLite: full-text index (FTS5), tags, favorites, recent
   meta_sync.rs  meta.json and sidecar files: backup and restore

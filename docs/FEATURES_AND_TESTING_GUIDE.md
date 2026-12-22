@@ -335,6 +335,29 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 7. Daily Note, Templates and Quick Capture
+
+### What it does
+- **Today's note** (`Alt+D`, the clock button in the left rail, or `Ctrl+K`) opens `Daily/YYYY-MM-DD.md`, creating it first if needed. It never overwrites a note.
+- **Templates** are files in the `Templates` folder (`.md`, `.txt`, `.html`, `.tex`). `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in; anything else stays as it is.
+- **Quick capture** adds `- HH:MM text` to today's note or to an inbox file. Open it with `Ctrl+K` > *Quick capture*, the tray icon, or `notedeck --capture`. `notedeck --capture "text"` adds the line without a window.
+- Settings > **Daily notes** sets the library, folder, file name format, templates and where captures go.
+
+### How to test it
+1. Press `Alt+D`. With more than one library you are asked which one to use.
+   - [ ] `Daily/<today>.md` opens in the editor. Press `Alt+D` again: the same note, unchanged.
+2. Create `Templates/Meeting.md` containing `# {{title}}`, `{{date}} {{time}}` and `- {{cursor}}`.
+   - [ ] `Ctrl+N` lists *Template: Meeting*; the new note has the values filled in and the cursor after `- `.
+   - [ ] In an open note, `Ctrl+K` > *Insert template* inserts it at the cursor.
+3. With today's note open in the editor, turn *Save automatically* off and type without saving. Then run `notedeck --capture "from outside"`.
+   - [ ] Both your text and the new line are in the editor, and both are in the file after `Ctrl+S`.
+4. Close NoteDeck and run `notedeck --capture "while closed"`.
+   - [ ] It prints `Added to Daily/<today>.md` and exits; the line is there.
+5. Rename the library folder and capture again.
+   - [ ] It says the text is kept (exit code 2). Rename the folder back and start NoteDeck: the line is added.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).
