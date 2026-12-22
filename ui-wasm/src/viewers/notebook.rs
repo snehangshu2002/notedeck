@@ -1722,6 +1722,17 @@ fn SetupCard(nb: Rc<NbState>) -> impl IntoView {
 
 // ------------------------------------------------------------------ Root viewer
 
+/// (label, explanation) of the kernel state shown in the toolbar.
+fn kernel_label(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "starting" => ("Starting\u{2026}", "The kernel is starting"),
+        "idle" => ("Ready", "The kernel is running and waiting for code"),
+        "busy" => ("Running\u{2026}", "The kernel is running code"),
+        "dead" => ("Stopped", "The kernel stopped. Restart it to run code again."),
+        _ => ("Not started", "The kernel starts when you run a cell"),
+    }
+}
+
 #[component]
 pub fn NotebookViewer(ctx: ViewerCtx) -> impl IntoView {
     let loaded: RwSignal<Option<Result<(NotebookFile, String), String>>> = RwSignal::new(None);
@@ -1985,8 +1996,9 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> 
                             }
                         }}
                     </select>
-                    <span class=move || format!("nb-status-pill is-{}", kernel_status.get())>
-                        {move || kernel_status.get()}
+                    <span class=move || format!("nb-status-pill is-{}", kernel_status.get())
+                        title=move || kernel_label(&kernel_status.get()).1>
+                        {move || kernel_label(&kernel_status.get()).0}
                     </span>
                 </div>
             </div>

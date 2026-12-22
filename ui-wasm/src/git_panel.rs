@@ -12,20 +12,47 @@ use crate::state::Current;
 use crate::tauri::{invoke, invoke_unit, listen};
 use crate::util::{esc, icon_view, toast_err};
 
+/// Files listed per group before "Show all".
+const FILES_SHOWN: usize = 100;
+/// Longest diff put into the dialog; the rest would only make it slow.
+const DIFF_LINES: usize = 3000;
+
+/// Both sides changed the file and git could not merge it.
+fn is_conflict(f: &GitFile) -> bool {
+    f.index == "U" || f.worktree == "U" || matches!((f.index.as_str(), f.worktree.as_str()), ("A", "A") | ("D", "D"))
+}
+
+/// Letter and its meaning; a new file is "N", so that it is not taken for a conflict.
+fn describe(f: &GitFile, staged: bool) -> (&'static str, &'static str) {
+    if is_conflict(f) {
+        return ("!", "Conflict: edit the file, then stage it");
+    }
+    match if staged { f.index.as_str() } else { f.worktree.as_str() } {
+        "M" => ("M", "Modified"),
+        "A" => ("A", "Added"),
+        "?" => ("N", "New file"),
+        "D" => ("D", "Deleted"),
+        "R" => ("R", "Renamed"),
+        "C" => ("C", "Copied"),
+        "T" => ("T", "Type changed"),
+        _ => ("", ""),
+    }
+}
+
 fn letter_class(l: &str) -> &'static str {
     match l {
         "M" => "git-m",
-        "A" | "?" => "git-a",
+        "A" | "N" => "git-a",
         "D" => "git-d",
         "R" | "C" => "git-r",
-        "U" => "git-u",
+        "!" => "git-u",
         _ => "",
     }
 }
 
 fn diff_html(diff: &str) -> String {
     let mut out = String::from("<pre class=\"git-diff\">");
-    for line in diff.lines() {
+    for line in diff.lines().take(DIFF_LINES) {
         let cls = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
             "meta"
         } else if line.starts_with('+') {
@@ -40,7 +67,9 @@ fn diff_html(diff: &str) -> String {
         out.push_str(&format!("<span class=\"{cls}\">{}</span>\n", esc(line)));
     }
     if diff.trim().is_empty() {
-        out.push_str("No changes to show.");
+        out.push_str("No text changes to show.");
+    } else if diff.lines().nth(DIFF_LINES).is_some() {
+        out.push_str("<span class=\"meta\">The rest of this long diff is not shown.</span>");
     }
     out.push_str("</pre>");
     out
@@ -49,7 +78,10 @@ fn diff_html(diff: &str) -> String {
 #[component]
 pub fn GitPanel() -> impl IntoView {
     let store = crate::state::use_store();
-    let collapsed = RwSignal::new(false);
+    // Why the status could not be read.
+    let error = RwSignal::new(None::<String>);
+    // Groups listed in full: (staged, changes).
+    let show_all = RwSignal::new((false, false));
     let picked = RwSignal::new(None::<u32>);
     let status = RwSignal::new(None::<GitStatus>);
     let busy = RwSignal::new(false);
@@ -82,10 +114,13 @@ pub fn GitPanel() -> impl IntoView {
                 return;
             }
             match res {
-                Ok(s) => status.set(Some(s)),
+                Ok(s) => {
+                    error.set(None);
+                    status.set(Some(s));
+                }
                 Err(e) => {
                     status.set(None);
-                    store.status.set(format!("Git: {e}"));
+                    error.set(Some(e));
                 }
             }
         });
@@ -93,6 +128,9 @@ pub fn GitPanel() -> impl IntoView {
 
     Effect::new(move |_| {
         root.track();
+        status.set(None);
+        error.set(None);
+        show_all.set((false, false));
         refresh();
     });
 
@@ -117,7 +155,7 @@ pub fn GitPanel() -> impl IntoView {
             match invoke::<_, serde_json::Value>(cmd, &args).await {
                 Ok(v) => {
                     if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
-                        toast(format!("{label}: {s}"), "info");
+                        toast(if label.is_empty() { s.to_string() } else { format!("{label}: {s}") }, "info");
                     }
                 }
                 Err(e) => toast_err(e),
@@ -131,12 +169,17 @@ pub fn GitPanel() -> impl IntoView {
     let commit = move || {
         let Some(r) = root.get_untracked() else { return };
         let m = message.get_untracked();
-        if busy.get_untracked() || m.trim().is_empty() {
+        let (nothing, outside) = status.with_untracked(|s| s.as_ref().map_or((true, Vec::new()), |s| (s.files.is_empty(), s.outside_staged.clone())));
+        if busy.get_untracked() || m.trim().is_empty() || (nothing && outside.is_empty()) {
             return;
         }
-        let outside = status.with_untracked(|s| s.as_ref().map(|s| s.outside_staged.clone()).unwrap_or_default());
         busy.set(true);
         spawn_local(async move {
+            // The commit takes what is on disk, so the open file is saved first.
+            if store.dirty.get_untracked() && !store.save(true).await {
+                busy.set(false);
+                return;
+            }
             let include = !outside.is_empty();
             // `confirm_box` escapes the message itself.
             let question = format!(
@@ -166,9 +209,14 @@ pub fn GitPanel() -> impl IntoView {
         spawn_local(async move {
             match invoke::<_, String>("git_diff", &json!({"root": r, "path": f.path, "staged": staged})).await {
                 Ok(d) => {
-                    let mut spec = ModalSpec::new(&format!("{} {}", f.path, if staged { "(staged)" } else { "" }));
+                    let mut spec = ModalSpec::new(&format!("{}{}", f.path, if staged { " (staged)" } else { "" }));
+                    spec.wide = true;
                     spec.message = diff_html(&d);
-                    spec.buttons = vec![Btn::plain("Open file", "open"), Btn::primary("Close", "close")];
+                    let deleted = if staged { f.index == "D" } else { f.worktree == "D" };
+                    spec.buttons = vec![Btn::primary("Close", "close")];
+                    if !deleted {
+                        spec.buttons.insert(0, Btn::plain("Open file", "open"));
+                    }
                     if let Some(res) = modal(spec).await {
                         if res.button == "open" {
                             store.open_entry(r, &f.path, None).await;
@@ -181,36 +229,35 @@ pub fn GitPanel() -> impl IntoView {
     };
 
     let file_row = move |f: GitFile, staged: bool| {
-        let letter = if staged { f.index.clone() } else { f.worktree.clone() };
-        let letter = if letter == "?" { "U".to_string() } else { letter };
-        let untracked = f.worktree == "?";
+        let (letter, meaning) = describe(&f, staged);
+        let can_discard = !staged && f.worktree != "?" && !is_conflict(&f);
         let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
         let dir = f.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
         let (f1, f2, f3) = (f.clone(), f.clone(), f.clone());
         view! {
-            <li class="git-file" title=f.path.clone()>
-                <span class="git-name" on:click=move |_| show_diff(f1.clone(), staged)>
+            <li class="git-file">
+                <button class="git-name" title=format!("{} \u{2014} {meaning}", f.path) on:click=move |_| show_diff(f1.clone(), staged)>
                     {name}" "<small class="muted">{dir}</small>
-                </span>
+                </button>
                 <span class="git-actions">
-                    {(!staged && !untracked).then(|| view! {
-                        <button class="icon-btn small" title="Discard changes" on:click=move |_| {
+                    {can_discard.then(|| view! {
+                        <button class="icon-btn small" title="Discard changes" aria-label="Discard changes" disabled=move || busy.get() on:click=move |_| {
                             let f = f2.clone();
                             let Some(r) = root.get_untracked() else { return };
                             spawn_local(async move {
-                                if confirm_box("Discard changes?", &format!("The unsaved-to-git changes to {} will be lost.", f.path), "Discard", true).await {
-                                    run("Discard", "git_discard", json!({"root": r, "paths": [f.path]}));
+                                if confirm_box("Discard changes?", &format!("\u{201c}{}\u{201d} goes back to its last staged or committed version. This cannot be undone.", f.path), "Discard changes", true).await {
+                                    run("", "git_discard", json!({"root": r, "paths": [f.path]}));
                                 }
                             });
-                        }>"\u{21ba}"</button>
+                        }>{icon_view("undo", "")}</button>
                     })}
-                    <button class="icon-btn small" title=if staged { "Unstage" } else { "Stage" } on:click=move |_| {
+                    <button class="icon-btn small" title=if staged { "Unstage" } else { "Stage" } aria-label=if staged { "Unstage" } else { "Stage" } disabled=move || busy.get() on:click=move |_| {
                         let Some(r) = root.get_untracked() else { return };
                         let cmd = if staged { "git_unstage" } else { "git_stage" };
                         run("", cmd, json!({"root": r, "paths": [f3.path.clone()]}));
-                    }>{if staged { "\u{2212}" } else { "+" }}</button>
+                    }>{icon_view(if staged { "minus" } else { "plus" }, "")}</button>
                 </span>
-                <span class=format!("git-letter {}", letter_class(&letter))>{letter.clone()}</span>
+                <span class=format!("git-letter {}", letter_class(letter)) title=meaning>{letter}</span>
             </li>
         }
     };
@@ -219,42 +266,88 @@ pub fn GitPanel() -> impl IntoView {
         let Some(r) = root.get() else {
             return view! { <p class="muted git-empty">"Open a library to use git."</p> }.into_any();
         };
+        if let Some(e) = error.get() {
+            return view! {
+                <div class="git-empty">
+                    <p>"The git status could not be read."</p>
+                    <p class="git-err">{e}</p>
+                    <button class="btn small" on:click=move |_| { error.set(None); refresh() }>"Try again"</button>
+                </div>
+            }
+            .into_any();
+        }
         let Some(st) = status.get() else {
             return view! { <p class="muted git-empty">"Loading\u{2026}"</p> }.into_any();
         };
         if !st.is_repo {
             return view! {
                 <div class="git-empty">
-                    <p class="muted">"This library is not a git repository."</p>
-                    <button class="btn small" on:click=move |_| run("Git", "git_init", json!({"root": r}))>"Initialize repository"</button>
+                    <p class="muted">"This library is not a git repository yet. Create one to keep a history of your changes."</p>
+                    <button class="btn small" on:click=move |_| run("", "git_init", json!({"root": r}))>"Create repository"</button>
                 </div>
             }
             .into_any();
         }
-        let staged: Vec<GitFile> = st.files.iter().filter(|f| f.index != " " && f.index != "?").cloned().collect();
+        let staged: Vec<GitFile> = st.files.iter().filter(|f| f.index != " " && f.index != "?" && !is_conflict(f)).cloned().collect();
         let unstaged: Vec<GitFile> = st.files.iter().filter(|f| f.worktree != " ").cloned().collect();
-        let branch = st.branch.clone().unwrap_or_else(|| "(no branch)".into());
+        let branch = st.branch.clone().unwrap_or_else(|| "No branch".into());
         let sync = match (&st.upstream, st.has_remote) {
-            (Some(u), _) => format!("{u} \u{2191}{} \u{2193}{}", st.ahead, st.behind),
-            (None, true) => "not pushed yet".into(),
-            (None, false) => "no remote".into(),
+            (Some(_), _) if st.ahead == 0 && st.behind == 0 => "Up to date".to_string(),
+            (Some(_), _) => [(st.ahead, "to push"), (st.behind, "to pull")]
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            (None, true) => "Not pushed yet".into(),
+            (None, false) => "No remote".into(),
         };
+        let about = match &st.upstream {
+            Some(u) => format!("Compared with {u} at the last pull or push"),
+            None => String::new(),
+        };
+        let has_remote = st.has_remote;
+        let can_pull = st.upstream.is_some();
+        let no_remote = "This repository has no remote. Add one with \u{201c}git remote add origin \u{2026}\u{201d} in a terminal.";
+        let pull_title = if can_pull { "Get commits from the remote" } else if has_remote { "Push this branch first" } else { no_remote };
+        let push_title = if has_remote { "Send commits to the remote" } else { no_remote };
         let auto = st.auto_sync;
         let last = st.last_sync.clone().map(|m| (m, st.last_sync_ok));
         let n_outside = st.outside_staged.len();
         let n_staged = staged.len();
         let n_unstaged = unstaged.len();
+        let clean = n_staged + n_unstaged == 0;
+        let nothing = clean && n_outside == 0;
+        let commit_title = if nothing {
+            "There is nothing to commit"
+        } else if n_staged > 0 {
+            "Commit the staged files (Ctrl+Enter)"
+        } else {
+            "Commit every change (Ctrl+Enter)"
+        };
+        let list = move |files: Vec<GitFile>, staged: bool| {
+            let n = files.len();
+            let all = move || show_all.with(|s| if staged { s.0 } else { s.1 });
+            view! {
+                <ul class="git-files">
+                    {move || files.iter().take(if all() { n } else { FILES_SHOWN }).map(|f| file_row(f.clone(), staged)).collect_view()}
+                </ul>
+                {move || (n > FILES_SHOWN && !all()).then(|| view! {
+                    <button class="git-more" on:click=move |_| show_all.update(|s| if staged { s.0 = true } else { s.1 = true })>{format!("Show all {n} files")}</button>
+                })}
+            }
+        };
         view! {
             <div class="git-head">
-                <span class="git-branch" title=sync.clone()>{icon_view("git", "")}" "{branch}</span>
-                <small class="muted">{sync}</small>
+                <span class="git-branch" title="Current branch">{icon_view("gitBranch", "")}" "{branch}</span>
+                <small class="muted" title=about>{sync}</small>
+                <button class="icon-btn small" title="Refresh" aria-label="Refresh" on:click=move |_| refresh()>{icon_view("refresh", "")}</button>
             </div>
             <div class="git-buttons">
-                <button class="btn small" disabled=move || busy.get() on:click=move |_| run("Pull", "git_pull", json!({"root": r}))>"Pull"</button>
-                <button class="btn small" disabled=move || busy.get() on:click=move |_| run("Push", "git_push", json!({"root": r}))>"Push"</button>
-                <button class="icon-btn small" title="Refresh" on:click=move |_| refresh()>{icon_view("refresh", "")}</button>
+                <button class="btn small" title=pull_title disabled=move || busy.get() || !can_pull on:click=move |_| run("Pull", "git_pull", json!({"root": r}))>"Pull"</button>
+                <button class="btn small" title=push_title disabled=move || busy.get() || !has_remote on:click=move |_| run("Push", "git_push", json!({"root": r}))>"Push"</button>
             </div>
-            <label class="git-auto" title="Fetch, pull and push on a timer. Changes are never committed for you.">
+            <label class="git-auto" hidden=!has_remote title="Fetch, pull and push on a timer. Changes are never committed for you.">
                 <input type="checkbox" prop:checked=auto on:change=move |ev| {
                     let on = event_target_checked(&ev);
                     spawn_local(async move {
@@ -264,21 +357,22 @@ pub fn GitPanel() -> impl IntoView {
                         refresh();
                     });
                 }/>
-                " Auto pull & push"
+                " Pull and push automatically"
             </label>
             {last.map(|(m, ok)| view! { <p class=if ok { "git-last muted" } else { "git-last git-err" }>{m}</p> })}
             <textarea class="git-msg" rows="2" placeholder="Commit message (Ctrl+Enter)"
                 prop:value=move || message.get()
                 on:input=move |ev| message.set(event_target_value(&ev))
+                aria-label="Commit message"
                 on:keydown=move |ev| {
                     if ev.key() == "Enter" && (ev.ctrl_key() || ev.meta_key()) {
                         ev.prevent_default();
                         commit();
                     }
                 }></textarea>
-            <button class="btn small primary git-commit" disabled=move || busy.get() || message.with(|m| m.trim().is_empty())
-                title="Commits the staged files, or every change when nothing is staged"
-                on:click=move |_| commit()>{if n_staged > 0 { format!("Commit {n_staged} staged") } else { "Commit all".to_string() }}</button>
+            <button class="btn small primary git-commit" disabled=move || busy.get() || nothing || message.with(|m| m.trim().is_empty())
+                title=commit_title
+                on:click=move |_| commit()>{if n_staged > 0 { format!("Commit {n_staged} staged file{}", if n_staged == 1 { "" } else { "s" }) } else { "Commit all changes".to_string() }}</button>
             {(n_outside > 0).then(|| view! {
                 <p class="git-last muted">
                     {format!("Also staged outside this library: {n_outside} file{}", if n_outside == 1 { "" } else { "s" })}
@@ -286,33 +380,31 @@ pub fn GitPanel() -> impl IntoView {
             })}
             {(n_staged > 0).then(|| view! {
                 <h4 class="git-sub">"Staged "<small>{n_staged}</small>
-                    <button class="icon-btn small" title="Unstage all" on:click=move |_| run("", "git_unstage", json!({"root": r, "paths": []}))>"\u{2212}"</button>
+                    <button class="icon-btn small" title="Unstage all" aria-label="Unstage all" disabled=move || busy.get() on:click=move |_| run("", "git_unstage", json!({"root": r, "paths": []}))>{icon_view("minus", "")}</button>
                 </h4>
-                <ul class="git-files">{staged.into_iter().map(|f| file_row(f, true)).collect_view()}</ul>
+                {list(staged, true)}
             })}
-            <h4 class="git-sub">"Changes "<small>{n_unstaged}</small>
-                {(n_unstaged > 0).then(|| view! {
-                    <button class="icon-btn small" title="Stage all" on:click=move |_| run("", "git_stage", json!({"root": r, "paths": []}))>"+"</button>
-                })}
-            </h4>
-            <ul class="git-files">{unstaged.into_iter().map(|f| file_row(f, false)).collect_view()}</ul>
+            {clean.then(|| view! { <p class="git-clean muted">{icon_view("tick", "")}"No changes since the last commit"</p> })}
+            {(n_unstaged > 0).then(|| view! {
+                <h4 class="git-sub">"Changes "<small>{n_unstaged}</small>
+                    <button class="icon-btn small" title="Stage all" aria-label="Stage all" disabled=move || busy.get() on:click=move |_| run("", "git_stage", json!({"root": r, "paths": []}))>{icon_view("plus", "")}</button>
+                </h4>
+                {list(unstaged, false)}
+            })}
         }
         .into_any()
     };
 
     let roots = Memo::new(move |_| store.config.with(|c| c.roots.clone()));
     view! {
-        <section class="side-section git-panel" id="sec-git" class:collapsed=move || collapsed.get() hidden=move || roots.with(|r| r.is_empty())>
-            <h3 data-collapse on:click=move |ev| {
-                let e: web_sys::Event = ev.into();
-                if crate::util::closest(&e, "select").is_none() {
-                    collapsed.update(|c| *c = !*c);
-                }
-            }>"Source control"
-                <select class="git-root" title="Library"
-                    on:change=move |ev| picked.set(event_target_value(&ev).parse().ok())
-                    prop:value=move || root.get().map(|r| r.to_string()).unwrap_or_default()>
-                    {move || roots.get().into_iter().map(|r| view! { <option value=r.id.to_string()>{r.name.clone()}</option> }).collect_view()}
+        <section class="side-section git-panel" id="sec-git">
+            <h3>"Source control"
+                <select class="git-root" title="Library" aria-label="Library" hidden=move || roots.with(|r| r.len() < 2)
+                    on:change=move |ev| picked.set(event_target_value(&ev).parse().ok())>
+                    {move || roots.get().into_iter().map(|r| {
+                        let id = r.id;
+                        view! { <option value=id.to_string() prop:selected=move || root.get() == Some(id)>{r.name.clone()}</option> }
+                    }).collect_view()}
                 </select>
             </h3>
             <div class="git-body">{body}</div>

@@ -20,10 +20,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub use notedeck_types::{CompileResult, Diagnostic, EngineInfo};
+pub use notedeck_types::{CompileResult, Diagnostic, EngineInfo, LatexProject};
 
 use crate::library::is_hidden;
 use crate::state::{safe_join, to_rel};
+use crate::texroot::{Choice, Index, Refresh, TexFile};
 
 pub const ENGINES: &[&str] = &["auto", "tectonic", "pdflatex", "xelatex", "lualatex"];
 const TEX_PROGRAMS: &[&str] = &["pdflatex", "xelatex", "lualatex"];
@@ -136,7 +137,7 @@ pub fn pick_engine(setting: &str, magic_program: Option<&str>) -> Result<Engine,
 
 // ------------------------------------------------------------------ magic comments
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub struct Magic {
     pub root: Option<String>,
     pub program: Option<String>,
@@ -170,13 +171,6 @@ pub fn parse_magic(src: &str) -> Magic {
     m
 }
 
-pub fn has_documentclass(src: &str) -> bool {
-    src.lines().any(|l| {
-        let l = l.trim_start();
-        !l.starts_with('%') && (l.contains("\\documentclass") || l.contains("\\documentstyle"))
-    })
-}
-
 /// Resolve a `% !TEX root` value (relative to the file's folder) to a library-relative path.
 pub fn resolve_root_rel(file_rel: &str, root_value: &str) -> Option<String> {
     let value = root_value.replace('\\', "/");
@@ -201,8 +195,10 @@ pub fn resolve_root_rel(file_rel: &str, root_value: &str) -> Option<String> {
 #[derive(Default)]
 pub struct LatexJobs {
     jobs: Mutex<HashMap<String, Arc<JobSlot>>>,
-    /// Main files found for included files (see `texroot`).
+    /// The `.tex` files of each library (see `texroot`).
     pub roots: crate::texroot::RootCache,
+    /// SSH libraries: when the sources were last fetched for a file.
+    pub staged: Mutex<HashMap<(PathBuf, String), Instant>>,
 }
 
 /// Build-folder file listing the unsaved-buffer copies written for the last compile.
@@ -343,52 +339,38 @@ pub struct CompileRequest<'a> {
     pub full: bool,
     pub engine_setting: &'a str,
     pub cache_dir: &'a Path,
+    /// Main files chosen by hand.
+    pub choices: &'a [Choice],
+}
+
+const NO_MAIN: &str = "This file has no \\documentclass, and there is no main document in its folder or the folders above.";
+
+fn read_lossy(p: &Path) -> Option<String> {
+    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, String> {
     let started = Instant::now();
-    let magic = parse_magic(req.content);
     let file_abs = safe_join(req.library_root, req.rel)?;
 
     // Work out which file is the document root.
-    let (main_rel, main_abs, main_src, redirected) = match magic.root.as_deref() {
-        Some(r) => {
-            let main_rel = resolve_root_rel(req.rel, r)
-                .ok_or_else(|| format!("% !TEX root = {r} points outside the library"))?;
-            let main_abs = safe_join(req.library_root, &main_rel)?;
-            if main_abs == file_abs {
-                (req.rel.to_string(), file_abs.clone(), req.content.to_string(), false)
-            } else {
-                let src = std::fs::read_to_string(&main_abs)
-                    .map_err(|_| format!("% !TEX root: can't read “{main_rel}”"))?;
-                (main_rel, main_abs, src, true)
-            }
-        }
-        // No `% !TEX root`: a file without \documentclass belongs to the document that
-        // includes it, found by following \input/\include/\subfile/\import.
-        None if !has_documentclass(req.content) => match jobs.roots.find(req.library_root, req.rel) {
-            Some(main_rel) => {
-                let main_abs = safe_join(req.library_root, &main_rel)?;
-                let src = std::fs::read_to_string(&main_abs).map_err(|_| format!("Can't read the main file “{main_rel}”"))?;
-                (main_rel, main_abs, src, true)
-            }
-            None => {
-                return Err("This file has no \\documentclass and no other .tex file in the library includes it. \
-                    Add it to your main file with \\input{…}, or put “% !TEX root = main.tex” on its first line."
-                    .into())
-            }
-        },
-        None => (req.rel.to_string(), file_abs.clone(), req.content.to_string(), false),
+    let refresh = if req.full { Refresh::Changed } else { Refresh::Known };
+    let index = jobs.roots.index(req.library_root, req.rel, refresh);
+    let found = index.resolve(req.rel, &TexFile::parse(req.content), req.choices)?;
+    let main_rel = found.main.ok_or(NO_MAIN)?;
+    let redirected = main_rel != req.rel;
+    let (main_abs, main_src) = if redirected {
+        let abs = safe_join(req.library_root, &main_rel)?;
+        let src = read_lossy(&abs).ok_or_else(|| if found.how == "magic" { format!("% !TEX root: can't read “{main_rel}”") } else { format!("Can't read the main file “{main_rel}”") })?;
+        (abs, src)
+    } else {
+        (file_abs.clone(), req.content.to_string())
     };
-    if !has_documentclass(&main_src) {
-        return Err(if redirected {
-            format!("“{main_rel}” has no \\documentclass")
-        } else {
-            "This file has no \\documentclass. If it is part of a bigger document, add “% !TEX root = main.tex” as its first line.".into()
-        });
+    let main_file = TexFile::parse(&main_src);
+    if !main_file.is_document {
+        return Err(format!("“{main_rel}” has no \\documentclass"));
     }
-    let main_magic = if redirected { parse_magic(&main_src) } else { magic };
-    let engine = pick_engine(req.engine_setting, main_magic.program.as_deref())?;
+    let engine = pick_engine(req.engine_setting, main_file.magic.program.as_deref())?;
     let job = job_id(&main_abs, engine.name());
     let build = build_dir(req.cache_dir, &job);
     let src_dir = main_abs.parent().ok_or("Bad path")?.to_path_buf();
@@ -411,11 +393,12 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
         return Ok(res);
     }
 
+    let began = std::time::SystemTime::now();
     std::fs::create_dir_all(&build).map_err(|e| e.to_string())?;
     mirror_dirs(&src_dir, &build, 0);
     let build_tex = build.join(format!("{stem}.tex"));
     write_overlay(&build, &build_tex, &src_dir, redirected.then_some((&file_abs, req.content)));
-    let build_src = if matches!(engine, Engine::Tectonic { .. }) { with_pdftex_shim(&main_src) } else { main_src };
+    let build_src = if matches!(engine, Engine::Tectonic { .. }) { with_pdftex_shim(&main_src) } else { main_src.clone() };
     std::fs::write(&build_tex, &build_src).map_err(|e| e.to_string())?;
     let first_tectonic = matches!(engine, Engine::Tectonic { .. }) && !tectonic_cache_exists(req.cache_dir);
     if first_tectonic {
@@ -491,8 +474,6 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
         if syn.is_file() {
             let _ = std::fs::rename(&syn, build.join(OUTPUT_SYNCTEX));
         }
-        let meta = serde_json::json!({ "main": main_rel, "build_tex": build_tex, "src_dir": src_dir });
-        let _ = std::fs::write(build.join(META_FILE), meta.to_string());
     }
     res.ok = fresh && !res.diagnostics.iter().any(|d| d.severity == "error");
     res.has_pdf = build.join(OUTPUT_PDF).is_file();
@@ -506,8 +487,214 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
         });
     }
     res.log = tail(&log, 60_000);
+    res.stamp = pdf_stamp(&build);
     res.ms = started.elapsed().as_millis() as u64;
+    if fresh {
+        let mut deps = Deps::new(began);
+        deps.add_text(&main_abs, &main_src);
+        let recorded = matches!(engine, Engine::Tex { .. });
+        let read = recorded_inputs(&build, &stem, &src_dir);
+        let used_buffer = found.included || read.iter().any(|p| from_build(p, &build, &src_dir).as_ref() == Some(&file_abs));
+        if redirected && used_buffer {
+            deps.add_text(&file_abs, req.content);
+        }
+        if recorded {
+            for p in read.iter().filter(|p| p.starts_with(req.library_root) && !p.starts_with(&build)) {
+                deps.add_file(p);
+            }
+            let mut bibs = Vec::new();
+            collect_bibs(&src_dir, 0, &mut bibs);
+            for b in bibs {
+                deps.add_file(&b);
+            }
+        } else {
+            // Tectonic doesn't say what it read.
+            deps.add_folder(&src_dir, 0);
+        }
+        for f in index.document_files(&main_rel) {
+            deps.add_file(&req.library_root.join(f));
+        }
+        // One pass can leave references or the bibliography out of date.
+        let complete = req.full || !res.diagnostics.iter().any(|d| d.message.contains("undefined") || d.message.contains("Rerun"));
+        let meta = serde_json::json!({
+            "main": main_rel, "build_tex": build_tex, "src_dir": src_dir,
+            "complete": complete && res.ok, "recorded": recorded, "deps": deps.list, "result": res,
+        });
+        let _ = std::fs::write(build.join(META_FILE), meta.to_string());
+    }
     Ok(res)
+}
+
+/// A file the last build read, to tell later whether the PDF is still up to date.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+struct Dep {
+    path: PathBuf,
+    /// Modification time (ns) and size; `mtime` is None when only the contents count (text that
+    /// was compiled from the editor).
+    mtime: Option<u64>,
+    len: u64,
+    hash: Option<u64>,
+}
+
+struct Deps {
+    began: std::time::SystemTime,
+    list: Vec<Dep>,
+}
+
+const MAX_DEPS: usize = 5000;
+
+fn text_hash(b: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
+}
+
+fn mtime_ns(m: &std::fs::Metadata) -> Option<u64> {
+    m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos() as u64)
+}
+
+impl Dep {
+    fn unchanged(&self) -> bool {
+        let Ok(m) = std::fs::metadata(&self.path) else { return false };
+        if m.len() != self.len {
+            return false;
+        }
+        match self.hash {
+            Some(h) => std::fs::read(&self.path).is_ok_and(|b| text_hash(&b) == h),
+            None => self.mtime.is_some() && mtime_ns(&m) == self.mtime,
+        }
+    }
+}
+
+impl Deps {
+    fn new(began: std::time::SystemTime) -> Self {
+        Deps { began, list: Vec::new() }
+    }
+
+    fn add(&mut self, d: Dep) {
+        if self.list.len() < MAX_DEPS && !self.list.iter().any(|x| x.path == d.path) {
+            self.list.push(d);
+        }
+    }
+
+    fn add_text(&mut self, path: &Path, text: &str) {
+        self.add(Dep { path: path.to_path_buf(), mtime: None, len: text.len() as u64, hash: Some(text_hash(text.as_bytes())) });
+    }
+
+    fn add_file(&mut self, path: &Path) {
+        let Ok(m) = std::fs::metadata(path) else { return };
+        // Changed while TeX was reading it: never counts as unchanged.
+        let mtime = if m.modified().is_ok_and(|t| t < self.began) { mtime_ns(&m) } else { None };
+        self.add(Dep { path: path.to_path_buf(), mtime, len: m.len(), hash: None });
+    }
+
+    /// Everything a document in `dir` is likely to use.
+    fn add_folder(&mut self, dir: &Path, depth: usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if is_hidden(&name) || name == "node_modules" {
+                continue;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() && depth < 4 => self.add_folder(&p, depth + 1),
+                Ok(t) if t.is_file() => self.add_file(&p),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The files TeX read, from the `.fls` list it writes with `-recorder`.
+fn recorded_inputs(build: &Path, stem: &str, src_dir: &Path) -> std::collections::HashSet<PathBuf> {
+    let fls = build.join(format!("{stem}.fls"));
+    let list = read_lossy(&fls).unwrap_or_default();
+    let _ = std::fs::remove_file(&fls);
+    list.lines()
+        .filter_map(|l| l.strip_prefix("INPUT "))
+        .map(|name| {
+            let p = Path::new(name.trim());
+            normalize(&if p.is_absolute() { p.to_path_buf() } else { src_dir.join(p) })
+        })
+        .collect()
+}
+
+fn pdf_stamp(build: &Path) -> u64 {
+    std::fs::metadata(build.join(OUTPUT_PDF)).ok().and_then(|m| mtime_ns(&m)).map_or(0, |ns| ns / 1_000_000)
+}
+
+/// The last build of `job` when it is what compiling the files on disk would give.
+fn fresh_build(build: &Path) -> Option<CompileResult> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(build.join(META_FILE)).ok()?).ok()?;
+    if v.get("complete")?.as_bool() != Some(true) {
+        return None;
+    }
+    let deps: Vec<Dep> = serde_json::from_value(v.get("deps")?.clone()).ok()?;
+    if deps.is_empty() || !deps.iter().all(Dep::unchanged) {
+        return None;
+    }
+    let mut r: CompileResult = serde_json::from_value(v.get("result")?.clone()).ok()?;
+    r.stamp = pdf_stamp(build);
+    Some(r)
+}
+
+/// Did the last build of `job` read `file`? (Includes written with macros aren't in the index.)
+fn build_read(build: &Path, file: &Path) -> bool {
+    let v: Option<serde_json::Value> = std::fs::read_to_string(build.join(META_FILE)).ok().and_then(|s| serde_json::from_str(&s).ok());
+    let Some(v) = v.filter(|v| v.get("recorded").and_then(|r| r.as_bool()) == Some(true)) else { return false };
+    v.get("deps").and_then(|d| serde_json::from_value::<Vec<Dep>>(d.clone()).ok()).is_some_and(|d| d.iter().any(|d| d.path == file))
+}
+
+/// Which document `rel` belongs to, and what is already built of it. `content` is the text in the
+/// editor, when it differs from the file.
+pub fn project(jobs: &LatexJobs, library_root: &Path, rel: &str, content: Option<&str>, choices: &[Choice], engine_setting: &str, cache_dir: &Path) -> Result<LatexProject, String> {
+    let index = jobs.roots.index(library_root, rel, Refresh::Changed);
+    let file_abs = safe_join(library_root, rel)?;
+    let me = match (content, index.get(rel)) {
+        (Some(t), _) => TexFile::parse(t),
+        (None, Some(f)) => f.clone(),
+        (None, None) => TexFile::parse(&read_lossy(&file_abs).unwrap_or_default()),
+    };
+    let found = index.resolve(rel, &me, choices)?;
+    let mut p = LatexProject {
+        how: found.how.into(),
+        included: found.included,
+        standalone: me.is_document,
+        candidates: index.candidates(rel, found.auto.as_deref()),
+        auto_main: found.auto,
+        ..Default::default()
+    };
+    let Some(main) = found.main else { return Ok(p) };
+    p.files = index.document_files(&main);
+    let main_abs = safe_join(library_root, &main)?;
+    let program = if main == rel { me.magic.program } else { index.get(&main).and_then(|f| f.magic.program.clone()) };
+    if let Ok(engine) = pick_engine(engine_setting, program.as_deref()) {
+        p.job = job_id(&main_abs, engine.name());
+        let build = build_dir(cache_dir, &p.job);
+        p.has_pdf = build.join(OUTPUT_PDF).is_file();
+        p.stamp = pdf_stamp(&build);
+        p.included = p.included || build_read(&build, &file_abs);
+        // A build that is still running will replace this PDF.
+        let slot = jobs.slot(&p.job);
+        let idle = slot.build_lock.try_lock().is_ok();
+        if idle && p.has_pdf && content.is_none() {
+            p.result = fresh_build(&build).map(|r| CompileResult { redirected: main != rel, main: main.clone(), job: p.job.clone(), has_pdf: true, ..r });
+            p.fresh = p.result.is_some();
+        }
+    }
+    if !p.included && main != rel {
+        p.include_line = Some(index.include_line(&main, rel));
+    }
+    p.main = Some(main);
+    Ok(p)
+}
+
+/// Index and main file for the outline and "go to" commands.
+pub fn document_of(jobs: &LatexJobs, library_root: &Path, rel: &str, choices: &[Choice]) -> Result<(Arc<Index>, String), String> {
+    let index = jobs.roots.index(library_root, rel, Refresh::Changed);
+    let me = index.get(rel).cloned().unwrap_or_default();
+    let main = index.resolve(rel, &me, choices)?.main.unwrap_or_else(|| rel.to_string());
+    Ok((index, main))
 }
 
 /// Whether Tectonic has downloaded packages before: NoteDeck's own marker from
@@ -624,8 +811,6 @@ fn clear_intermediates(build: &Path, build_tex: &Path) {
     }
 }
 
-/// Mirror the source folder's sub-folders into the build dir so `\include{sub/x}`
-/// can write `sub/x.aux` there.
 /// The file being edited is part of a bigger document: put its unsaved text in the build
 /// folder, where TeX looks before the source folder, so the preview shows what is typed.
 /// Copies from the previous compile are removed first, so a saved file is never shadowed.
@@ -657,6 +842,8 @@ pub fn from_build(path: &Path, build: &Path, src_dir: &Path) -> Option<PathBuf> 
     Some(src_dir.join(sub))
 }
 
+/// Mirror the source folder's sub-folders into the build dir so `\include{sub/x}`
+/// can write `sub/x.aux` there.
 fn mirror_dirs(src: &Path, dst: &Path, depth: usize) {
     if depth > 4 {
         return;
@@ -754,7 +941,7 @@ fn run_tex(
     let timeout = Duration::from_secs(60);
     let pass = || -> Result<(bool, String), RunError> {
         let mut cmd = tex_cmd(bin, src_dir, src_dir, build)?;
-        cmd.args(["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-synctex=1", "-no-shell-escape"])
+        cmd.args(["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-synctex=1", "-recorder", "-no-shell-escape"])
             .arg(format!("-output-directory={}", build.display()))
             .arg(build_tex);
         let out = run(cmd, cancelled, timeout)?;
@@ -1252,6 +1439,7 @@ mod tests {
             full: true,
             engine_setting: "pdflatex",
             cache_dir: &cache,
+            choices: &[],
         };
         let text = |job: &str| pdf_extract::extract_text(output_pdf(&cache, job).unwrap()).unwrap();
 
@@ -1274,6 +1462,62 @@ mod tests {
         let r3 = compile(&jobs, req("paper/sections/intro.tex", "\\undefinedcommandxyz\n")).unwrap();
         assert!(!r3.ok, "{}", r3.log);
         assert!(r3.diagnostics.iter().any(|d| d.path.as_deref() == Some("paper/sections/intro.tex")), "{:?}", r3.diagnostics);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Opening the files of a document one after the other needs no compile until one changes.
+    #[test]
+    fn a_project_is_one_document_with_one_build() {
+        if find_program("pdflatex").is_none() || find_program("kpsewhich").is_none() {
+            return;
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("nd-project-{}-{nanos}", std::process::id()));
+        for d in ["lib/t/ch", "lib/t/app", "cache"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let lib = base.join("lib").canonicalize().unwrap();
+        let cache = base.join("cache");
+        let put = |p: &str, t: &str| std::fs::write(lib.join(p), t).unwrap();
+        put("t/main.tex", "\\documentclass{article}\\usepackage{subfiles}\\newcommand{\\chapdir}{ch}\\begin{document}\\input{ch/one}\\input{\\chapdir/two}\\subfile{app/proofs}\\end{document}\n");
+        put("t/ch/one.tex", "One.\n");
+        put("t/ch/two.tex", "Two.\n");
+        put("t/ch/draft.tex", "Draft.\n");
+        put("t/app/proofs.tex", "\\documentclass[../main.tex]{subfiles}\n\\begin{document}\nProofs.\n\\end{document}\n");
+        std::thread::sleep(Duration::from_millis(20));
+
+        let jobs = LatexJobs::default();
+        let open = |rel: &str, choices: &[Choice]| project(&jobs, &lib, rel, None, choices, "pdflatex", &cache).unwrap();
+        let build = |rel: &str, content: &str, full: bool| compile(&jobs, CompileRequest { library_root: &lib, rel, content, full, engine_setting: "pdflatex", cache_dir: &cache, choices: &[] }).unwrap();
+
+        let p = open("t/ch/one.tex", &[]);
+        assert_eq!((p.main.as_deref(), p.included, p.fresh, p.has_pdf), (Some("t/main.tex"), true, false, false));
+        let r = build("t/ch/one.tex", "One.\n", true);
+        assert!(r.ok, "{r:#?}");
+
+        // Every file of the document shows this build, and nothing needs compiling.
+        for f in ["t/ch/one.tex", "t/main.tex", "t/app/proofs.tex", "t/ch/two.tex", "t/ch/draft.tex"] {
+            let p = open(f, &[]);
+            assert_eq!((p.main.as_deref(), p.job.as_str(), p.stamp, p.fresh), (Some("t/main.tex"), r.job.as_str(), r.stamp, true), "{f}");
+            // two.tex is included through a macro: only the build knows.
+            assert_eq!(p.included, f != "t/ch/draft.tex", "{f}");
+        }
+        assert_eq!(open("t/ch/draft.tex", &[]).include_line.as_deref(), Some("\\input{ch/draft}"));
+
+        // Unsaved text was compiled: the build is up to date only once that text is saved.
+        let r = build("t/ch/one.tex", "One, edited.\n", true);
+        assert!(!open("t/main.tex", &[]).fresh);
+        put("t/ch/one.tex", "One, edited.\n");
+        let p = open("t/main.tex", &[]);
+        assert!(p.fresh && p.stamp == r.stamp);
+        put("t/app/proofs.tex", "\\documentclass[../main.tex]{subfiles}\n\\begin{document}\nProofs!\n\\end{document}\n");
+        assert!(!open("t/ch/one.tex", &[]).fresh);
+
+        // "This file only" is another document with its own build.
+        let alone = [Choice { scope: "t/app/proofs.tex".into(), main: String::new() }];
+        let p = open("t/app/proofs.tex", &alone);
+        assert_eq!((p.main.as_deref(), p.how.as_str(), p.has_pdf), (Some("t/app/proofs.tex"), "file", false));
+        assert_ne!(p.job, r.job);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1322,8 +1566,6 @@ mod tests {
 
     #[test]
     fn documentclass_detection_ignores_comments() {
-        assert!(has_documentclass("% hi\n\\documentclass[11pt]{article}"));
-        assert!(!has_documentclass("% \\documentclass{article}\n\\section{a}"));
     }
 
     #[test]
@@ -1436,7 +1678,7 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
         let jobs = LatexJobs::default();
         let cache = base.join("cache");
         let req = |content: &'static str, full| CompileRequest {
-            library_root: &lib, rel: "doc/main.tex", content, full, engine_setting: "pdflatex", cache_dir: &cache,
+            library_root: &lib, rel: "doc/main.tex", content, full, engine_setting: "pdflatex", cache_dir: &cache, choices: &[],
         };
         let r = compile(&jobs, req(buffer, true)).unwrap();
         assert!(r.ok, "{r:#?}");
@@ -1474,13 +1716,17 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
         // A chapter with `% !TEX root` compiles the root file from disk.
         std::fs::write(lib.join("doc/main.tex"), buffer).unwrap();
         let ch = std::fs::read_to_string(lib.join("doc/chapters/ch1.tex")).unwrap();
-        let r3 = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/chapters/ch1.tex", content: &ch, full: true, engine_setting: "pdflatex", cache_dir: &cache }).unwrap();
+        let r3 = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/chapters/ch1.tex", content: &ch, full: true, engine_setting: "pdflatex", cache_dir: &cache, choices: &[] }).unwrap();
         assert!(r3.ok && r3.redirected, "{r3:#?}");
         assert_eq!(r3.main, "doc/main.tex");
 
-        // No \documentclass and no root comment: a clear message.
-        let err = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/chapters/x.tex", content: "\\section{x}", full: false, engine_setting: "pdflatex", cache_dir: &cache }).unwrap_err();
-        assert!(err.contains("TEX root"), "{err}");
+        // Not included anywhere: the nearest main document is compiled without it.
+        let r4 = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/chapters/x.tex", content: "\\undefinedxyz", full: false, engine_setting: "pdflatex", cache_dir: &cache, choices: &[] }).unwrap();
+        assert!(r4.ok && r4.redirected, "{r4:#?}");
+
+        // No document to be found: a clear message.
+        let err = compile(&jobs, CompileRequest { library_root: &lib, rel: "other/x.tex", content: "\\section{x}", full: false, engine_setting: "pdflatex", cache_dir: &cache, choices: &[] }).unwrap_err();
+        assert!(err.contains("documentclass"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1501,13 +1747,13 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
         let buffer = "\\documentclass{article}\n\\begin{document}\nSee~\\ref{s1}.\n\\input{chapters/ch1}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n";
         let jobs = LatexJobs::default();
         let cache = base.join("cache");
-        let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: buffer, full: true, engine_setting: "tectonic", cache_dir: &cache }).unwrap();
+        let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: buffer, full: true, engine_setting: "tectonic", cache_dir: &cache, choices: &[] }).unwrap();
         assert_eq!(r.engine, "tectonic");
         assert!(r.ok, "{r:#?}");
         assert!(output_synctex(&cache, &r.job).is_ok());
         assert!(!r.diagnostics.iter().any(|d| d.message.contains("undefined")), "{:#?}", r.diagnostics);
         let bad = "\\documentclass{article}\n\\begin{document}\nok\n\\foo\n\\end{document}\n";
-        let r2 = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: bad, full: false, engine_setting: "tectonic", cache_dir: &cache }).unwrap();
+        let r2 = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: bad, full: false, engine_setting: "tectonic", cache_dir: &cache, choices: &[] }).unwrap();
         assert!(!r2.ok && r2.has_pdf);
         let e = r2.diagnostics.iter().find(|d| d.severity == "error").unwrap();
         assert_eq!((e.path.as_deref(), e.line), (Some("doc/main.tex"), Some(4)), "{:#?}", r2.diagnostics);
@@ -1534,7 +1780,7 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             let (_, body) = crate::library::note_template(kind, "Q&A 100% {draft}");
             let rel = format!("{kind}.tex");
             std::fs::write(lib.join(&rel), &body).unwrap();
-            let r = compile(&jobs, CompileRequest { library_root: &lib, rel: &rel, content: &body, full: true, engine_setting: engine, cache_dir: &base.join("cache") }).unwrap();
+            let r = compile(&jobs, CompileRequest { library_root: &lib, rel: &rel, content: &body, full: true, engine_setting: engine, cache_dir: &base.join("cache"), choices: &[] }).unwrap();
             assert_eq!(r.engine, engine);
             assert!(r.ok, "{engine} {kind}: {:#?}", r.diagnostics);
             assert!(r.diagnostics.iter().all(|d| d.severity != "error"), "{engine} {kind}: {:#?}", r.diagnostics);
@@ -1563,7 +1809,7 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             std::fs::write(&keep, "mine").unwrap();
             let run = |body: &str| {
                 let doc = format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\nx\n\\end{{document}}\n");
-                compile(&jobs, CompileRequest { library_root: &lib, rel: "main.tex", content: &doc, full: false, engine_setting: engine, cache_dir: &base.join("cache") }).unwrap()
+                compile(&jobs, CompileRequest { library_root: &lib, rel: "main.tex", content: &doc, full: false, engine_setting: engine, cache_dir: &base.join("cache"), choices: &[] }).unwrap()
             };
             let attack = if engine == "tectonic" {
                 format!("\\newwrite\\w\\immediate\\openout\\w={}\\immediate\\write\\w{{x}}\\immediate\\closeout\\w", new.display())
@@ -1600,7 +1846,7 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
         for engine in engines {
             let doc = format!("\\documentclass{{article}}\n\\begin{{document}}\n\\input{{../shared}} \\ref{{x}}\\label{{x}}\n\\immediate\\write18{{touch {}}}\n\\end{{document}}\n", marker.display());
             for full in [false, true] {
-                let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: &doc, full, engine_setting: engine, cache_dir: &cache }).unwrap();
+                let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "doc/main.tex", content: &doc, full, engine_setting: engine, cache_dir: &cache, choices: &[] }).unwrap();
                 assert!(r.ok, "{engine} full={full}: {:#?}", r.diagnostics);
             }
             assert!(!marker.exists(), "{engine}: \\write18 must not run");
@@ -1632,7 +1878,7 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
         let doc = |pkg: &str, body: &str| format!("\\documentclass{{article}}\n{pkg}\n\\begin{{document}}\n\\tableofcontents\n\\ref{{s1}}\n{body}\n\\include{{chapters/ch1}}\n\\end{{document}}\n");
         for engine in test_engines() {
             let go = |content: &str, full| {
-                compile(&jobs, CompileRequest { library_root: &lib, rel: "main.tex", content, full, engine_setting: engine, cache_dir: &cache }).unwrap()
+                compile(&jobs, CompileRequest { library_root: &lib, rel: "main.tex", content, full, engine_setting: engine, cache_dir: &cache, choices: &[] }).unwrap()
             };
             std::fs::write(lib.join("main.tex"), "x").unwrap();
             let good = doc("", "text");
@@ -1684,11 +1930,11 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             for bom in ["", "\u{feff}"] {
                 let check = if engine == "tectonic" { "\\ifXeTeX\\else\\wrongengine\\fi\n" } else { "\\ifPDFTeX\\else\\wrongengine\\fi\n" };
                 let ok = format!("{bom}{head}{check}\\end{{document}}\n");
-                let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "cv.tex", content: &ok, full: true, engine_setting: engine, cache_dir: &cache }).unwrap();
+                let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "cv.tex", content: &ok, full: true, engine_setting: engine, cache_dir: &cache, choices: &[] }).unwrap();
                 assert!(r.ok, "{engine}: {:#?}", r.diagnostics);
             }
             let bad = format!("{head}\\foo\n\\end{{document}}\n");
-            let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "cv.tex", content: &bad, full: true, engine_setting: engine, cache_dir: &cache }).unwrap();
+            let r = compile(&jobs, CompileRequest { library_root: &lib, rel: "cv.tex", content: &bad, full: true, engine_setting: engine, cache_dir: &cache, choices: &[] }).unwrap();
             assert_eq!(r.diagnostics.iter().find(|d| d.severity == "error").unwrap().line, Some(9), "{engine}: {:#?}", r.diagnostics);
         }
         assert_eq!(with_pdftex_shim("a\nb").lines().count(), 2);

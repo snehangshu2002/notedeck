@@ -669,7 +669,7 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
         Some(query) => {
             if !parsed.in_note {
                 let mut stmt = conn.prepare(
-                    "SELECT f.path, snippet(fts, 1, char(1), char(2), '…', 14), bm25(fts, 8.0, 1.0)
+                    "SELECT f.path, snippet(fts, 1, char(1), char(2), '…', 24), bm25(fts, 8.0, 1.0)
                      FROM fts JOIN files f ON f.id = fts.rowid
                      WHERE fts MATCH ?1 ORDER BY 3 LIMIT ?2",
                 )?;
@@ -684,11 +684,12 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
                     if !path_matches_facets(&path, &parsed, &tags_by_path, &props_by_path) {
                         continue;
                     }
+                    let snippet = snippet_html(&snip, is_markdown(&path));
                     hits.push(Hit {
                         root,
                         name: file_name_of(&path).to_string(),
                         path,
-                        snippet: escape_html(&snip).replace('\u{1}', "<mark>").replace('\u{2}', "</mark>"),
+                        snippet,
                         score,
                         source: "file",
                         match_kind: "file",
@@ -700,7 +701,7 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
             }
             {
                 let mut stmt = conn.prepare(
-                    "SELECT path, snippet(notes_fts, 2, char(1), char(2), '…', 14), bm25(notes_fts, 0.0, 4.0, 1.5)
+                    "SELECT path, snippet(notes_fts, 2, char(1), char(2), '…', 24), bm25(notes_fts, 0.0, 4.0, 1.5)
                      FROM notes_fts
                      WHERE notes_fts MATCH ?1 ORDER BY 3 LIMIT ?2",
                 )?;
@@ -719,7 +720,7 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
                         root,
                         name: file_name_of(&path).to_string(),
                         path,
-                        snippet: escape_html(&snip).replace('\u{1}', "<mark>").replace('\u{2}', "</mark>"),
+                        snippet: snippet_html(&snip, true),
                         score,
                         source: "note",
                         match_kind: "note",
@@ -787,7 +788,7 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
                         root,
                         name: file_name_of(&path).to_string(),
                         path,
-                        snippet: highlight_terms(&body, &[]),
+                        snippet: highlight_terms(&plain_markdown(&body), &[]),
                         score: 0.0,
                         source: "note",
                         match_kind: "note",
@@ -861,6 +862,119 @@ pub fn search(conn: &Connection, root: u32, q: &str, limit: usize) -> rusqlite::
     hits.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
     hits.truncate(limit);
     Ok(hits)
+}
+
+/// HTML for an FTS snippet whose matches are wrapped in U+0001 / U+0002.
+fn snippet_html(snip: &str, markdown: bool) -> String {
+    let text = if markdown { plain_markdown(snip) } else { snip.split_whitespace().collect::<Vec<_>>().join(" ") };
+    escape_html(&text).replace('\u{1}', "<mark>").replace('\u{2}', "</mark>")
+}
+
+/// A piece of Markdown as one readable line: no front matter, no heading, list, emphasis or
+/// link syntax. Front matter is kept as `key: value` pairs only when the match is inside it.
+/// The match markers U+0001 / U+0002 stay where they are.
+fn plain_markdown(src: &str) -> String {
+    let is_rule = |l: &str| l.trim().trim_start_matches('…') == "---";
+    let is_yaml = |l: &str| {
+        let t = l.trim();
+        t.is_empty()
+            || t.starts_with("- ")
+            || t.split_once(':').is_some_and(|(k, _)| !k.trim().is_empty() && !k.trim().contains(' ') && !k.contains("//"))
+    };
+    let lines: Vec<&str> = src.lines().collect();
+    let opens = lines.first().is_some_and(|l| is_rule(l));
+    // The snippet may start inside the front matter: then its first line can be a cut one.
+    let body_at = lines
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, l)| is_rule(l))
+        .map(|(i, _)| i)
+        .filter(|&i| opens || lines[0].starts_with('…') && lines[1..i].iter().all(|l| is_yaml(l)));
+    let (front, body) = match body_at {
+        Some(i) => (&lines[usize::from(opens)..i], &lines[i + 1..]),
+        None if opens => (&lines[1..], &lines[..0]),
+        None => (&lines[..0], &lines[..]),
+    };
+    let mut out: Vec<String> = Vec::new();
+    if front.iter().any(|l| l.contains('\u{1}')) || (body.is_empty() && !front.is_empty()) {
+        let pairs: Vec<&str> = front.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        out.push(pairs.join(" \u{b7} "));
+    }
+    let mut in_code = false;
+    for line in body {
+        let mut l = line.trim();
+        if l.starts_with("```") || l.starts_with("~~~") {
+            in_code = !in_code;
+            continue;
+        }
+        // A rule, a setext underline or a table's separator row.
+        if l.is_empty() || (l.len() > 2 && l.chars().all(|c| matches!(c, '-' | '=' | '*' | '_' | '|' | ':' | ' '))) {
+            continue;
+        }
+        let mut heading = false;
+        if !in_code {
+            l = l.trim_start_matches(['>', ' ']);
+            let h = l.trim_start_matches('#');
+            if h.len() < l.len() && h.starts_with(' ') {
+                heading = true;
+                l = h.trim();
+            }
+            for m in ["- ", "* ", "+ "] {
+                l = l.strip_prefix(m).unwrap_or(l);
+            }
+            for m in ["[ ] ", "[x] ", "[X] "] {
+                l = l.strip_prefix(m).unwrap_or(l);
+            }
+        }
+        let text = plain_inline(l);
+        if !text.is_empty() {
+            out.push(if heading { format!("{text} \u{b7}") } else { text });
+        }
+    }
+    out.join(" ").trim_end_matches(" \u{b7}").to_string()
+}
+
+/// Inline Markdown without its syntax: `[[target|label]]`, `[label](url)`, emphasis, code, tables.
+fn plain_inline(l: &str) -> String {
+    let c: Vec<char> = l.chars().collect();
+    let find = |from: usize, pat: &[char]| (from..c.len()).find(|&i| c[i..].starts_with(pat));
+    let mut out = String::with_capacity(l.len());
+    let mut i = 0;
+    while i < c.len() {
+        let rest = &c[i..];
+        if rest.starts_with(&['[', '[']) || rest.starts_with(&['!', '[', '[']) {
+            let start = i + if c[i] == '!' { 3 } else { 2 };
+            if let Some(end) = find(start, &[']', ']']) {
+                let inner: String = c[start..end].iter().collect();
+                out.push_str(inner.rsplit('|').next().unwrap_or(&inner));
+                i = end + 2;
+                continue;
+            }
+        }
+        if c[i] == '[' || rest.starts_with(&['!', '[']) {
+            let start = i + if c[i] == '!' { 2 } else { 1 };
+            if let Some(mid) = find(start, &[']', '(']) {
+                if let Some(end) = find(mid + 2, &[')']) {
+                    out.extend(&c[start..mid]);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        let doubled = c.get(i + 1) == Some(&c[i]);
+        match c[i] {
+            '`' => {}
+            '*' if doubled => i += 1,
+            '~' | '_' if doubled => i += 1,
+            // One `*` next to a word is emphasis; between spaces it is a multiplication.
+            '*' if c.get(i + 1).is_some_and(|n| !n.is_whitespace()) || (i > 0 && !c[i - 1].is_whitespace()) => {}
+            '|' => out.push(' '),
+            ch => out.push(ch),
+        }
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn escape_html(s: &str) -> String {
@@ -1918,5 +2032,18 @@ mod tests {
             snip,
             "Spectr<mark>a</mark>l <mark>theorem</mark> &lt;<mark>mark</mark>&gt; &amp; proof"
         );
+    }
+
+    #[test]
+    fn markdown_snippets_are_readable() {
+        let full = "---\nstatus: todo\npriority: 2\ntags: [work]\n---\n# \u{1}Grant\u{2} proposal\n\nSee [[Welcome|the start]] and **bold** `code`.\n- [ ] First\n- [x] Second";
+        assert_eq!(plain_markdown(full), "\u{1}Grant\u{2} proposal \u{b7} See the start and bold code. First Second");
+        // Cut off inside the front matter.
+        assert_eq!(plain_markdown("…do\npriority: 2\n---\n# Plan\nText \u{1}here\u{2}…"), "Plan \u{b7} Text \u{1}here\u{2}…");
+        // A match in the front matter keeps it, as pairs.
+        assert_eq!(plain_markdown("---\nstatus: \u{1}todo\u{2}\nowner: me\n---\nBody"), "status: \u{1}todo\u{2} \u{b7} owner: me Body");
+        // Ordinary text keeps its rules, stars, dollars and underscores.
+        assert_eq!(plain_markdown("Alpha beta\n---\nsnake_case 2 * 3 and $x_1$ [see](a.md)"), "Alpha beta snake_case 2 * 3 and $x_1$ see");
+        assert_eq!(snippet_html("a <b>\n\u{1}c\u{2}", false), "a &lt;b&gt; <mark>c</mark>");
     }
 }

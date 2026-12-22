@@ -13,11 +13,11 @@ use crate::library::{self, check_name, move_path, unique_path};
 use crate::state::{to_rel, AppState, Loc};
 use notedeck_types::{
     Backlink, BookInfo, CompileResult, Config, CustomTheme, DiffLine, DocxPreview, EmbedContent, EngineInfo, Entry,
-    ExportResult, FolderViewResult, GraphData, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
+    ExportResult, FolderViewResult, GraphData, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, fsutil, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, theme, views, watcher};
+use crate::{convert, db, docx, embeds, fsutil, indexer, keep, kernel, latex, links, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, sheets, synctex, texroot, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -1107,10 +1107,11 @@ pub async fn latex_compile(
     let loc = state.loc(root)?;
     let cache_dir = state.cache_dir.clone();
     let engine = lock(&state.config).latex_engine.clone();
+    let choices = latex_choices(&state, root);
     let jobs = jobs.inner().clone();
     blocking(move || {
         if let Loc::Remote(lib) = &loc {
-            stage_latex_project(lib, &path, &content)?;
+            stage_latex_project(lib, &jobs, &path, Some(&content), &choices, full)?;
         }
         let library_root = loc.work_root().canonicalize().map_err(e)?;
         latex::compile(
@@ -1122,43 +1123,142 @@ pub async fn latex_compile(
                 full,
                 engine_setting: &engine,
                 cache_dir: &cache_dir,
+                choices: &choices,
             },
         )
     })
     .await
 }
 
-/// Fetch what a LaTeX compile of an SSH library file needs: the folder of the file (and of
-/// its `% !TEX root` file), so `\input`, images and `.bib` files are found.
-fn stage_latex_project(lib: &crate::remote::RemoteLib, rel: &str, content: &str) -> R<()> {
+/// Main files chosen by hand in library `root`.
+fn latex_choices(state: &AppState, root: u32) -> Vec<texroot::Choice> {
+    let c = lock(&state.config);
+    c.latex_mains.iter().filter(|m| m.root == root).map(|m| texroot::Choice { scope: m.scope.clone(), main: m.main.clone() }).collect()
+}
+
+/// Which document a `.tex` file belongs to and what is already built of it. `content` is the
+/// editor's text when it isn't saved.
+#[tauri::command]
+pub async fn latex_project(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>) -> R<LatexProject> {
+    let loc = state.loc(root)?;
+    let cache = state.cache_dir.clone();
+    let engine = lock(&state.config).latex_engine.clone();
+    let choices = latex_choices(&state, root);
+    let jobs = jobs.inner().clone();
+    blocking(move || {
+        if let Loc::Remote(lib) = &loc {
+            stage_latex_project(lib, &jobs, &path, content.as_deref(), &choices, true)?;
+        }
+        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        latex::project(&jobs, &library_root, &path, content.as_deref(), &choices, &engine, &cache)
+    })
+    .await
+}
+
+/// Choose the main file of the project of `path`: None for automatic, `path` for "this file only".
+#[tauri::command]
+pub async fn latex_set_main(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, main: Option<String>) -> R<()> {
+    let loc = state.loc(root)?;
+    let choices = latex_choices(&state, root);
+    let jobs = jobs.inner().clone();
+    let new = blocking(move || {
+        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        Ok(jobs.roots.index(&library_root, &path, texroot::Refresh::Changed).choose(&path, main.as_deref(), &choices))
+    })
+    .await?;
+    {
+        let mut c = lock(&state.config);
+        c.latex_mains.retain(|m| m.root != root);
+        c.latex_mains.extend(new.into_iter().map(|n| notedeck_types::LatexMain { root, scope: n.scope, main: n.main }));
+    }
+    state.save_config()
+}
+
+/// Sections and files of the document `path` belongs to.
+#[tauri::command]
+pub async fn latex_outline(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>) -> R<LatexOutline> {
+    let library_root = state.loc(root)?.work_root();
+    let choices = latex_choices(&state, root);
+    let jobs = jobs.inner().clone();
+    blocking(move || {
+        let library_root = library_root.canonicalize().map_err(e)?;
+        let (index, main) = latex::document_of(&jobs, &library_root, &path, &choices)?;
+        Ok(index.outline(&library_root, &main, content.as_deref().map(|c| (path.as_str(), c))))
+    })
+    .await
+}
+
+/// Where the `\label` ("ref"), citation ("cite") or included file ("file") `name` is.
+#[tauri::command]
+pub async fn latex_target(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>, kind: String, name: String) -> R<Option<SourceLoc>> {
+    let library_root = state.loc(root)?.work_root();
+    let choices = latex_choices(&state, root);
+    let jobs = jobs.inner().clone();
+    blocking(move || {
+        let library_root = library_root.canonicalize().map_err(e)?;
+        let (index, main) = latex::document_of(&jobs, &library_root, &path, &choices)?;
+        Ok(index.find_target(&library_root, &main, &path, &kind, &name, content.as_deref().map(|c| (path.as_str(), c))))
+    })
+    .await
+}
+
+/// Add `path` to the main file `main` with an `\input`, `\include` or `\subfile` line.
+/// Returns the new line's place.
+#[tauri::command]
+pub async fn latex_add_include(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, main: String, path: String) -> R<SourceLoc> {
+    let loc = state.loc(root)?;
+    let jobs = jobs.inner().clone();
+    blocking(move || {
+        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        let index = jobs.roots.index(&library_root, &main, texroot::Refresh::Changed);
+        if index.reached(&main).contains(&path) {
+            return Err(format!("{main} already includes this file"));
+        }
+        let bytes = loc.read(&main)?;
+        let version = fsutil::version(&bytes);
+        let text = String::from_utf8(bytes).map_err(|_| format!("{main} is not UTF-8 text"))?;
+        let (new, line) = texroot::insert_include(&text, &index.include_line(&main, &path));
+        loc.save(&main, new.as_bytes(), Some(&version))?;
+        Ok(SourceLoc { path: main, line })
+    })
+    .await
+}
+
+/// Fetch what a LaTeX document in an SSH library needs: every LaTeX source, to find the main
+/// file, and the folders of the file and of its main file, so `\input`, images and `.bib` files
+/// are found. While typing (`full` false) a recent fetch is good enough. `content` is the text
+/// in the editor; None reads the file.
+fn stage_latex_project(lib: &crate::remote::RemoteLib, jobs: &latex::LatexJobs, rel: &str, content: Option<&str>, choices: &[texroot::Choice], full: bool) -> R<()> {
     const MAX_FILE: u64 = 64 * 1024 * 1024;
     const MAX_TOTAL: u64 = 512 * 1024 * 1024;
-    lib.stage_dir(&parent_rel(rel), MAX_FILE, MAX_TOTAL)?;
-    if !latex::has_documentclass(content) {
-        // Fetch every LaTeX source so the main file that includes this one can be found.
+    const REUSE: std::time::Duration = std::time::Duration::from_secs(30);
+    let key = (lib.files_dir(), rel.to_string());
+    let recent = |j: &latex::LatexJobs| lock(&j.staged).get(&key).is_some_and(|t| t.elapsed() < REUSE);
+    if full || !recent(jobs) {
+        lib.stage_dir(&parent_rel(rel), MAX_FILE, MAX_TOTAL)?;
         let tree = lib.tree()?;
         let mut flat = Vec::new();
         crate::remote::flatten(&tree, &mut flat);
         for n in flat.iter().filter(|n| !n.is_dir && n.size <= MAX_FILE) {
             let ext = n.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-            if matches!(ext.as_str(), "tex" | "bib" | "sty" | "cls" | "bst") {
+            if matches!(ext.as_str(), "tex" | "bib" | "sty" | "cls" | "bst")
+                && crate::library::stamp(&lib.staged_path(&n.path)?) != Some((n.modified, n.size as i64))
+            {
                 lib.stage(&n.path)?;
             }
         }
-        if let Some(main) = crate::texroot::find_root_in_dir(&lib.files_dir(), rel) {
+        fs::create_dir_all(lib.files_dir()).map_err(e)?;
+        let files = lib.files_dir().canonicalize().map_err(e)?;
+        let index = jobs.roots.index(&files, rel, texroot::Refresh::Changed);
+        let me = content.map(texroot::TexFile::parse).or_else(|| index.get(rel).cloned()).unwrap_or_default();
+        // An unusable `% !TEX root` is reported by the compile.
+        if let Some(main) = index.resolve(rel, &me, choices).ok().and_then(|r| r.main) {
             let dir = parent_rel(&main);
             if dir != parent_rel(rel) {
                 lib.stage_dir(&dir, MAX_FILE, MAX_TOTAL)?;
             }
         }
-    }
-    if let Some(r) = latex::parse_magic(content).root.as_deref() {
-        if let Some(main) = latex::resolve_root_rel(rel, r) {
-            let dir = parent_rel(&main);
-            if dir != parent_rel(rel) {
-                lib.stage_dir(&dir, MAX_FILE, MAX_TOTAL)?;
-            }
-        }
+        lock(&jobs.staged).insert(key, std::time::Instant::now());
     }
     // The editor buffer is compiled, but the file itself must exist for the compile.
     let local = lib.staged_path(rel)?;
@@ -1166,7 +1266,7 @@ fn stage_latex_project(lib: &crate::remote::RemoteLib, rel: &str, content: &str)
         if let Some(p) = local.parent() {
             fs::create_dir_all(p).map_err(e)?;
         }
-        fs::write(&local, content).map_err(e)?;
+        fs::write(&local, content.unwrap_or_default()).map_err(e)?;
     }
     Ok(())
 }
@@ -1311,7 +1411,7 @@ pub async fn latex_forward(state: State<'_, AppState>, root: u32, job: String, p
         // The main file is compiled from a build copy, and an included file being edited from
         // its unsaved copy in the build folder: SyncTeX knows them by those names.
         let overlay = build_tex.parent().zip(file.strip_prefix(&src_dir).ok()).map(|(b, sub)| b.join(sub));
-        let alias = if main_rel == path { Some(build_tex.clone()) } else { overlay.filter(|o| o.is_file()) };
+        let alias = if main_rel == path { Some(build_tex.clone()) } else { overlay };
         Ok(sync.forward(&file, alias.as_deref(), &src_dir, line))
     })
     .await
@@ -1524,6 +1624,7 @@ fn entry(state: &AppState, root: u32, path: String) -> Option<Entry> {
             name: path.rsplit('/').next().unwrap_or(&path).to_string(),
             kind: library::kind_of(std::path::Path::new(&path)).to_string(),
             path,
+            opened: 0,
         })
         .filter(|_| lib.id == root);
     }
@@ -1537,6 +1638,7 @@ fn entry(state: &AppState, root: u32, path: String) -> Option<Entry> {
         name: path.rsplit('/').next().unwrap_or(&path).to_string(),
         path,
         kind,
+        opened: 0,
     })
 }
 
@@ -1559,7 +1661,7 @@ pub fn overview(state: State<AppState>) -> Overview {
         favorites.extend(favs.into_iter().filter_map(|p| entry(&state, root.id, p)));
         recent.extend(
             recs.into_iter()
-                .filter_map(|(p, t)| entry(&state, root.id, p).map(|e| (t, e))),
+                .filter_map(|(p, t)| entry(&state, root.id, p).map(|e| (t, Entry { opened: t, ..e }))),
         );
         for (t, c) in tcs {
             *tags.entry(t).or_default() += c;

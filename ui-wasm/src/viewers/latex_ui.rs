@@ -139,29 +139,66 @@ pub async fn confirm_box(title: &str, message: &str, ok_label: &str) -> bool {
 
 // ------------------------------------------------------------------ status chip
 
-/// `tex-chip` state: class suffix ("busy" | "ok" | "fail" | "") and text.
+/// Build status: "busy" | "ok" | "fail" | "" and a short text; details go in the tooltip.
 #[derive(Clone, Copy)]
 pub struct Chip {
-    pub state: RwSignal<&'static str>,
-    pub text: RwSignal<String>,
-    pub title: RwSignal<String>,
+    state: RwSignal<&'static str>,
+    text: RwSignal<String>,
+    title: RwSignal<String>,
 }
+
+pub type ChipState = (&'static str, String, String);
 
 impl Chip {
     pub fn new() -> Self {
         Chip { state: RwSignal::new(""), text: RwSignal::new(String::new()), title: RwSignal::new(String::new()) }
     }
 
-    /// latex.js `chip(el, state, text)` (the tooltip follows the text).
-    pub fn set(&self, state: &'static str, text: &str) {
+    fn set(&self, state: &'static str, text: &str, title: &str) {
         self.state.try_set(state);
         self.text.try_set(text.to_string());
-        self.title.try_set(text.to_string());
+        self.title.try_set(title.to_string());
     }
 
-    pub fn view(&self) -> impl IntoView {
+    /// A finished state (a build under way isn't carried over).
+    pub fn state(&self) -> ChipState {
+        let get = || Some((self.state.try_get_untracked()?, self.text.try_get_untracked()?, self.title.try_get_untracked()?));
+        get().filter(|s| s.0 != "busy").unwrap_or_default()
+    }
+
+    pub fn restore(&self, s: ChipState) {
+        self.set(s.0, &s.1, &s.2);
+    }
+
+    pub fn busy(&self, text: &str) {
+        self.set("busy", text, text);
+    }
+
+    pub fn ok(&self, text: &str, title: &str) {
+        self.set("ok", text, title);
+    }
+
+    pub fn fail(&self, text: &str, title: &str) {
+        self.set("fail", text, title);
+    }
+
+    pub fn clear(&self) {
+        self.set("", "", "");
+    }
+
+    pub fn view(&self, on_click: impl Fn() + 'static) -> impl IntoView {
         let (state, text, title) = (self.state, self.text, self.title);
-        view! { <span class=move || format!("tex-chip {}", state.get()) title=move || title.get()>{move || text.get()}</span> }
+        view! {
+            <button
+                class=move || format!("tex-chip {}", state.get())
+                title=move || title.get()
+                hidden=move || text.with(|t| t.is_empty())
+                on:click=move |_| on_click()
+            >
+                <span class="tex-chip-dot"></span>
+                <span class="tex-chip-text" role="status">{move || text.get()}</span>
+            </button>
+        }
     }
 }
 
@@ -179,7 +216,9 @@ pub fn diag_error(message: String) -> Diag {
 pub struct Problems {
     items: RwSignal<Vec<Diag>>,
     log: RwSignal<String>,
-    collapsed: RwSignal<bool>,
+    /// Main file of the build: problems name their files from its folder.
+    main: RwSignal<String>,
+    open: RwSignal<bool>,
     /// Opened by an error, not by the reader: closes again once the errors are gone.
     auto_opened: RwSignal<bool>,
     show_log: RwSignal<bool>,
@@ -187,102 +226,140 @@ pub struct Problems {
 
 impl Problems {
     pub fn new() -> Self {
-        Problems { items: RwSignal::new(Vec::new()), log: RwSignal::new(String::new()), collapsed: RwSignal::new(true), auto_opened: RwSignal::new(false), show_log: RwSignal::new(false) }
+        Problems {
+            items: RwSignal::new(Vec::new()),
+            log: RwSignal::new(String::new()),
+            main: RwSignal::new(String::new()),
+            open: RwSignal::new(false),
+            auto_opened: RwSignal::new(false),
+            show_log: RwSignal::new(false),
+        }
     }
 
-    pub fn show(&self, diags: Vec<Diag>, log: &str) {
+    pub fn show(&self, diags: Vec<Diag>, log: &str, main: &str) {
         let errs = diags.iter().filter(|d| d.severity == "error").count();
-        self.items.try_set(diags);
+        if self.items.try_with_untracked(|v| *v != diags) == Some(true) {
+            self.items.try_set(diags);
+        }
         self.log.try_set(log.to_string());
-        // Warnings alone only update the count; the reader opens the list to see them.
+        self.main.try_set(main.to_string());
+        // Warnings alone never open the list; the reader does.
         if errs > 0 {
-            if self.collapsed.try_get_untracked() == Some(true) {
-                self.collapsed.try_set(false);
+            if self.open.try_get_untracked() == Some(false) {
+                self.open.try_set(true);
                 self.auto_opened.try_set(true);
             }
         } else if self.auto_opened.try_get_untracked() == Some(true) {
-            self.collapsed.try_set(true);
+            self.open.try_set(false);
             self.auto_opened.try_set(false);
         }
+    }
+
+    pub fn first_error(&self) -> Option<Diag> {
+        self.items.with_untracked(|v| v.iter().find(|d| d.severity == "error" && d.line.is_some()).cloned())
+    }
+
+    pub fn all(&self) -> Vec<Diag> {
+        self.items.get_untracked()
+    }
+
+    pub fn toggle(&self) {
+        self.auto_opened.set(false);
+        self.open.update(|o| *o = !*o);
+    }
+
+    pub fn open(&self) {
+        self.open.set(true);
+    }
+
+    pub fn show_log(&self) {
+        self.open.set(true);
+        self.show_log.set(true);
     }
 }
 
 #[component]
 pub fn ProblemsPanel(state: Problems, on_pick: Rc<dyn Fn(Diag)>) -> impl IntoView {
-    let Problems { items, log, collapsed, auto_opened, show_log } = state;
+    let Problems { items, log, main, open, auto_opened, show_log } = state;
     let on_pick_sv: StoredValue<Rc<dyn Fn(Diag)>, LocalStorage> = StoredValue::new_local(on_pick);
-    let errs = move || items.with(|v| v.iter().filter(|d| d.severity == "error").count());
     let log_ref = NodeRef::<leptos::html::Pre>::new();
-    let toggle_log = move |_| {
-        let now = !show_log.get_untracked();
-        show_log.set(now);
-        if now {
-            // After the pre is revealed, scroll to the end of the log.
-            if let Some(pre) = log_ref.get_untracked() {
+    Effect::new(move |_| {
+        // The end of the log is the interesting part.
+        if show_log.get() && open.get() {
+            if let Some(pre) = log_ref.get() {
                 let cb = Closure::once_into_js(move || pre.set_scroll_top(pre.scroll_height()));
                 if let Some(w) = web_sys::window() {
                     let _ = w.request_animation_frame(cb.unchecked_ref());
                 }
             }
         }
-    };
+    });
     let count_view = move || {
         let n = items.with(|v| v.len());
-        let e = errs();
+        let e = items.with(|v| v.iter().filter(|d| d.severity == "error").count());
         let w = n - e;
         if n == 0 {
             return view! { <span class="muted">"No problems"</span> }.into_any();
         }
-        let err_view = (e > 0).then(|| {
-            view! { <span class="tex-err-n"><span inner_html=icon("x", "")></span>{format!("{e} error{}", if e == 1 { "" } else { "s" })}</span> }
-        });
+        let err_view = (e > 0).then(|| view! { <span class="tex-err-n">{format!("{e} error{}", if e == 1 { "" } else { "s" })}</span> });
         let warn_view = (w > 0).then(|| view! { <span class="tex-warn-n">{format!("{w} warning{}", if w == 1 { "" } else { "s" })}</span> });
         view! { {err_view}{warn_view} }.into_any()
     };
     let rows = move || {
+        let main = main.get();
         items
             .get()
             .into_iter()
             .map(|d| {
-                let where_ = if !d.file.is_empty() {
-                    match d.line {
-                        Some(l) => format!("{}:{l}", d.file),
-                        None => d.file.clone(),
-                    }
-                } else {
-                    d.line.map(|l| format!("line {l}")).unwrap_or_default()
+                let file = d.path.as_deref().map(|p| super::latex_doc::in_project(&main, p)).unwrap_or_else(|| d.file.clone());
+                let where_ = match d.line {
+                    Some(l) if !file.is_empty() => format!("{file}:{l}"),
+                    Some(l) => format!("line {l}"),
+                    None => file,
                 };
                 let clickable = d.line.is_some() && (d.path.is_some() || d.file.is_empty());
-                let class = format!("{} {}", d.severity, if clickable { "go" } else { "" });
-                let sev = if d.severity == "error" { "✕" } else { "!" };
+                let class = format!("tex-problem {}", d.severity);
                 let msg = d.message.clone();
                 let pick = on_pick_sv.get_value();
+                let sev = if d.severity == "error" { "Error" } else { "Warning" };
                 view! {
-                    <li class=class on:click=move |_| pick(d.clone())>
-                        <span class="sev">{sev}</span>
-                        <span class="msg">{msg}</span>
-                        <span class="where">{where_}</span>
+                    <li>
+                        <button class=class disabled=!clickable title=if clickable { "Go to this line" } else { "" } on:click=move |_| pick(d.clone())>
+                            <span class="sev" role="img" aria-label=sev></span>
+                            <span class="msg">{msg}</span>
+                            <span class="where">{where_}</span>
+                        </button>
                     </li>
                 }
             })
             .collect_view()
     };
     view! {
-        <div
-            class="tex-problems"
-            class:collapsed=move || collapsed.get()
-            class=("has-errors", move || errs() > 0)
-            hidden=move || items.with(|v| v.is_empty()) && log.with(|l| l.is_empty())
-        >
+        <div class="tex-problems" class:collapsed=move || !open.get() hidden=move || items.with(|v| v.is_empty()) && !open.get()>
             <div class="tex-problems-head">
-                <button class="tex-problems-toggle" title="Show or hide problems" aria-expanded=move || if collapsed.get() { "false" } else { "true" } on:click=move |_| {
-                    auto_opened.set(false);
-                    collapsed.update(|c| *c = !*c);
-                }>
+                <button
+                    class="tex-problems-toggle"
+                    title="Show or hide the problems"
+                    aria-expanded=move || if open.get() { "true" } else { "false" }
+                    on:click=move |_| state.toggle()
+                >
+                    <span class="tex-caret" inner_html=icon("chevron", "")></span>
                     <span class="tex-count">{count_view}</span>
                 </button>
                 <span class="grow"></span>
-                <button class="btn small" on:click=toggle_log>{move || if show_log.get() { "Hide log" } else { "Show log" }}</button>
+                <button class="tex-link" hidden=move || !open.get() on:click=move |_| show_log.update(|s| *s = !*s)>
+                    {move || if show_log.get() { "Hide log" } else { "Show log" }}
+                </button>
+                <button
+                    class="icon-btn small"
+                    title="Close"
+                    hidden=move || !open.get()
+                    inner_html=icon("x", "")
+                    on:click=move |_| {
+                        auto_opened.set(false);
+                        open.set(false);
+                    }
+                ></button>
             </div>
             <ul class="tex-problems-list">{rows}</ul>
             <pre class="tex-log" node_ref=log_ref hidden=move || !show_log.get()>{move || log.get()}</pre>

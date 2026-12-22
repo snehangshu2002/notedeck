@@ -7,19 +7,12 @@ use wasm_bindgen::{JsCast, JsValue};
 use notedeck_types::Node;
 
 use crate::dialogs::{modal, Btn, CtxItem, Field, ModalSpec};
-use crate::state::{use_store, Current, Store, Target};
+use crate::state::{key, use_store, Store, Target};
 use crate::util::{
     attr, base_name, closest, context_menu, icon_view, kind_icon_view, query, request_frame, scroll_nearest, spawn, timeout,
     toast, toast_err,
 };
-
-fn sync_overflow(overflow: RwSignal<bool>) {
-    if let Some(el) = query("#tab-bar") {
-        let has_more = el.scroll_width() > el.client_width() + 1
-            && el.scroll_left() + el.client_width() < el.scroll_width() - 1;
-        overflow.set(has_more);
-    }
-}
+use leptos::leptos_dom::helpers::window_event_listener;
 
 fn copy_to_clipboard(text: String) {
     let copied = web_sys::window()
@@ -38,52 +31,29 @@ fn copy_to_clipboard(text: String) {
     }
 }
 
-async fn close_others(store: Store, keep_idx: usize) {
-    let tabs = store.tabs.get_untracked();
-    let Some(keep) = tabs.get(keep_idx).cloned() else { return };
-    if tabs.len() <= 1 {
-        return;
-    }
-    let keep_active = store.is_current(keep.root, &keep.path);
-    if !keep_active && !store.confirm_leave().await {
-        return;
-    }
-    store.tabs.set(vec![keep.clone()]);
-    store.persist_tabs();
-    if !keep_active {
-        store.reveal_in_tree(keep.root, &keep.path);
-        store.open_entry(keep.root, &keep.path, None).await;
-    }
-}
-
-async fn close_to_right(store: Store, idx: usize) {
-    let mut tabs = store.tabs.get_untracked();
-    if idx + 1 >= tabs.len() {
-        return;
-    }
-    let closing_active = tabs[idx + 1..].iter().any(|t| store.is_current(t.root, &t.path));
+/// Close every tab `keep` says no to. The tab being shown is saved first; when it closes, the
+/// tab at `next` takes over.
+async fn close_where(store: Store, keep: impl Fn(usize) -> bool, next: usize) {
+    let active = untrack(|| store.active_tab());
+    let closing_active = active.is_some_and(|i| !keep(i));
     if closing_active && !store.confirm_leave().await {
         return;
     }
-    tabs.truncate(idx + 1);
-    let fallback = tabs.get(idx).cloned();
-    store.tabs.set(tabs);
-    store.persist_tabs();
-    if closing_active {
-        if let Some(t) = fallback {
-            store.reveal_in_tree(t.root, &t.path);
-            store.open_entry(t.root, &t.path, None).await;
+    let (mut kept, mut closed) = (Vec::new(), Vec::new());
+    for (i, t) in store.tabs.get_untracked().into_iter().enumerate() {
+        if keep(i) {
+            kept.push(t);
+        } else {
+            closed.push((i, t));
         }
     }
-}
-
-async fn close_all(store: Store) {
-    if !store.confirm_leave().await {
-        return;
+    store.tabs.set(kept);
+    // Reopening starts with the last one: put them back from left to right.
+    closed.reverse();
+    store.tabs_closed(closed);
+    if closing_active {
+        store.show_tab_or_home(next).await;
     }
-    store.tabs.set(Vec::new());
-    store.persist_tabs();
-    store.show_home();
 }
 
 fn reorder(store: Store, from: usize, to: usize) {
@@ -182,6 +152,33 @@ async fn move_to_folder(store: Store, t: Target) {
     }
 }
 
+/// What tells tabs with the same name apart: the nearest folder in which they differ, or the
+/// library. `tabs` holds (library, path); None where the name is unique.
+fn tab_hints(tabs: &[(String, String)]) -> Vec<Option<String>> {
+    let dirs = |p: &str| -> Vec<String> { p.split('/').rev().skip(1).map(String::from).collect() };
+    tabs.iter()
+        .enumerate()
+        .map(|(i, (lib, path))| {
+            let twins: Vec<&(String, String)> = tabs
+                .iter()
+                .enumerate()
+                .filter(|(j, (_, p))| *j != i && !p.is_empty() && base_name(p) == base_name(path))
+                .map(|(_, t)| t)
+                .collect();
+            if twins.is_empty() || path.is_empty() {
+                return None;
+            }
+            let mine = dirs(path);
+            // The first folder upwards that no twin has at the same level, else the closest one.
+            let level = (0..mine.len()).find(|l| twins.iter().all(|(_, p)| dirs(p).get(*l) != mine.get(*l)));
+            Some(match level.or((!mine.is_empty()).then_some(0)) {
+                Some(l) if twins.iter().any(|(_, p)| p != path) => mine[l].clone(),
+                _ => lib.clone(),
+            })
+        })
+        .collect()
+}
+
 fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     let tabs = store.tabs.get_untracked();
     let last = tabs.len().saturating_sub(1);
@@ -195,19 +192,28 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     .hint("Ctrl+W")];
 
     if last > 0 {
-        items.push(CtxItem::new("Close Others", "", move || {
-            spawn(async move { close_others(store, idx).await });
+        items.push(CtxItem::new("Close others", "", move || {
+            spawn(async move { close_where(store, move |i| i == idx, 0).await });
         }));
     }
     if idx < last {
-        items.push(CtxItem::new("Close to Right", "", move || {
-            spawn(async move { close_to_right(store, idx).await });
+        items.push(CtxItem::new("Close to the right", "", move || {
+            spawn(async move { close_where(store, move |i| i <= idx, idx).await });
         }));
     }
     if last > 0 {
-        items.push(CtxItem::new("Close All", "", move || {
-            spawn(async move { close_all(store).await });
+        items.push(CtxItem::new("Close all", "", move || {
+            spawn(async move { close_where(store, |_| false, 0).await });
         }));
+    }
+    if untrack(|| store.is_preview_tab(t.root, &t.path)) {
+        let (root, p) = (t.root, t.path.clone());
+        items.insert(0, CtxItem::new("Keep open", "", move || store.pin_tab(root, &p)).hint("Double-click"));
+        items.insert(1, CtxItem::sep());
+    }
+
+    if store.closed_tabs.with_untracked(|c| !c.is_empty()) {
+        items.push(reopen_item(store));
     }
 
     items.push(CtxItem::sep());
@@ -221,7 +227,7 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     }
     if !t.is_dir {
         let t = t.clone();
-        items.push(CtxItem::new("Find in File", "search", move || {
+        items.push(CtxItem::new("Find in file", "search", move || {
             let t = t.clone();
             spawn(async move { find_in_tab(store, t).await });
         }).hint("Ctrl+F"));
@@ -237,29 +243,29 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     if last > 0 {
         let mut sub = Vec::new();
         if idx > 0 {
-            sub.push(CtxItem::new("Move Left", "arrowLeft", move || reorder(store, idx, idx - 1)));
+            sub.push(CtxItem::new("Move left", "arrowLeft", move || reorder(store, idx, idx - 1)));
         }
         if idx < last {
-            sub.push(CtxItem::new("Move Right", "arrowRight", move || reorder(store, idx, idx + 1)));
+            sub.push(CtxItem::new("Move right", "arrowRight", move || reorder(store, idx, idx + 1)));
         }
         if idx > 0 {
-            sub.push(CtxItem::new("Move to Start", "", move || reorder(store, idx, 0)));
+            sub.push(CtxItem::new("Move to start", "", move || reorder(store, idx, 0)));
         }
         if idx < last {
-            sub.push(CtxItem::new("Move to End", "", move || reorder(store, idx, last)));
+            sub.push(CtxItem::new("Move to end", "", move || reorder(store, idx, last)));
         }
         items.push(CtxItem::submenu("Reorder", "list", sub));
     }
     if !t.path.is_empty() {
         let t = t.clone();
-        items.push(CtxItem::new("Move to Folder\u{2026}", "folder", move || {
+        items.push(CtxItem::new("Move to folder\u{2026}", "folder", move || {
             let t = t.clone();
             spawn(async move { move_to_folder(store, t).await });
         }));
     }
     if has_new_window {
         let t = t.clone();
-        items.push(CtxItem::new("Move to New Window", "external", move || {
+        items.push(CtxItem::new("Move to new window", "external", move || {
             let t = t.clone();
             spawn(async move { move_to_window(store, t).await });
         }));
@@ -268,10 +274,10 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     if items.last().is_some_and(|i| !i.sep) {
         items.push(CtxItem::sep());
     }
-    items.push(CtxItem::new("Copy Relative Path", "file", move || {
+    items.push(CtxItem::new("Copy relative path", "file", move || {
         copy_to_clipboard(rel_path.clone());
     }));
-    items.push(CtxItem::new("Reveal in Folder", "folderOpen", move || {
+    items.push(CtxItem::new("Show in file manager", "folderOpen", move || {
         if store.sidebar_collapsed.get_untracked() {
             store.toggle_sidebar();
         }
@@ -292,102 +298,308 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     context_menu(ev.client_x() as f64, ev.client_y() as f64, items);
 }
 
+fn reopen_item(store: Store) -> CtxItem {
+    CtxItem::new("Reopen closed tab", "", move || {
+        spawn(async move { store.reopen_closed_tab().await });
+    })
+    .hint("Ctrl+Shift+T")
+}
+
+fn tab_label(store: Store, t: &Target) -> String {
+    if t.path.is_empty() { store.root_name(t.root) } else { base_name(&t.path).to_string() }
+}
+
+/// All tabs in a menu, for when they do not fit.
+fn open_tab_list(store: Store, ev: web_sys::MouseEvent, hints: Vec<Option<String>>) {
+    let active = untrack(|| store.active_tab());
+    let items = store
+        .tabs
+        .get_untracked()
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut label = tab_label(store, &t);
+            if let Some(h) = hints.get(i).cloned().flatten() {
+                label = format!("{label} \u{2014} {h}");
+            }
+            let icon = if active == Some(i) { "arrowRight" } else { "" };
+            CtxItem::new(&label, icon, move || store.go_to_tab(i))
+        })
+        .collect();
+    let Some(r) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|e| e.get_bounding_client_rect()) else { return };
+    context_menu(r.left(), r.bottom() + 4.0, items);
+}
+
+/// A tab being dragged to another place in the bar.
+#[derive(Clone)]
+struct TabDrag {
+    key: String,
+    start_x: f64,
+    moving: bool,
+}
+
+fn tab_at(store: Store, e: &web_sys::Event) -> Option<(usize, Target)> {
+    let k = attr(&closest(e, ".tab")?, "data-key");
+    store.tabs.with_untracked(|v| v.iter().enumerate().find(|(_, t)| key(t.root, &t.path) == k).map(|(i, t)| (i, t.clone())))
+}
+
+/// While dragging, move the tab as soon as the pointer is past the middle of a neighbour.
+fn drag_over(store: Store, k: &str, x: f64) {
+    let Some(from) = store.tabs.with_untracked(|v| v.iter().position(|t| key(t.root, &t.path) == k)) else { return };
+    let Ok(list) = crate::util::document().query_selector_all("#tab-bar .tab") else { return };
+    let mid = |i: usize| {
+        let r = list.item(i as u32)?.dyn_into::<web_sys::Element>().ok()?.get_bounding_client_rect();
+        Some(r.left() + r.width() / 2.0)
+    };
+    let mut to = from;
+    while to + 1 < list.length() as usize && mid(to + 1).is_some_and(|m| x > m) {
+        to += 1;
+    }
+    while to > 0 && mid(to - 1).is_some_and(|m| x < m) {
+        to -= 1;
+    }
+    if to != from {
+        reorder(store, from, to);
+    }
+    if let Some(bar) = query("#tab-bar") {
+        let r = bar.get_bounding_client_rect();
+        let step = if x > r.right() - 24.0 { 12 } else if x < r.left() + 24.0 { -12 } else { 0 };
+        if step != 0 {
+            bar.set_scroll_left(bar.scroll_left() + step);
+        }
+    }
+}
+
 #[component]
 pub fn TabBar() -> impl IntoView {
     let store = use_store();
-    let overflow = RwSignal::new(false);
+    // Tabs hidden on the left / on the right.
+    let hidden = RwSignal::new((false, false));
+    let sync = move || {
+        if let Some(el) = query("#tab-bar") {
+            let (left, max) = (el.scroll_left(), el.scroll_width() - el.client_width());
+            let now = (left > 1, left < max - 1);
+            if now != hidden.get_untracked() {
+                hidden.set(now);
+            }
+        }
+    };
+    let drag: StoredValue<Option<TabDrag>> = StoredValue::new(None);
+    let dragged = RwSignal::new(String::new());
 
-    // Keep the active tab visible and update overflow mask state.
+    let active = Memo::new(move |_| store.active_tab());
+    let hints = Memo::new(move |_| {
+        store.config.track();
+        store.tabs.with(|v| tab_hints(&v.iter().map(|t| (store.root_name(t.root), t.path.clone())).collect::<Vec<_>>()))
+    });
+
+    // Keep the active tab in sight.
     Effect::new(move |_| {
-        store.current.track();
+        active.track();
         store.tabs.track();
         request_frame(move || {
-            if let Some(el) = query("#tab-bar .tab.active") {
+            if let Some(el) = query("#tab-bar .tab.active").filter(|_| dragged.get_untracked().is_empty()) {
                 scroll_nearest(&el);
             }
-            sync_overflow(overflow);
+            sync();
         });
     });
+    let on_resize = window_event_listener(leptos::ev::resize, move |_| sync());
+    on_cleanup(move || on_resize.remove());
 
     let click = move |ev: web_sys::MouseEvent| {
         let e: web_sys::Event = ev.clone().into();
-        if let Some(b) = closest(&e, "[data-close]") {
-            ev.stop_propagation();
-            if let Ok(i) = attr(&b, "data-close").parse::<usize>() {
-                spawn(async move { store.close_tab(i).await });
-            }
-            return;
+        let Some((i, _)) = tab_at(store, &e) else { return };
+        if closest(&e, ".tab-close").is_some() {
+            spawn(async move { store.close_tab(i).await });
+        } else {
+            store.go_to_tab(i);
         }
-        let Some(tab) = closest(&e, ".tab") else { return };
-        let Some(t) = attr(&tab, "data-i").parse::<usize>().ok().and_then(|i| store.tabs.get_untracked().get(i).cloned()) else { return };
-        store.reveal_in_tree(t.root, &t.path);
-        spawn(async move { store.open_entry(t.root, &t.path, None).await });
+    };
+    let dblclick = move |ev: web_sys::MouseEvent| {
+        if let Some((_, t)) = tab_at(store, &ev.into()) {
+            store.pin_tab(t.root, &t.path);
+        }
     };
     let aux = move |ev: web_sys::MouseEvent| {
-        if ev.button() != 1 {
-            return;
-        }
-        let e: web_sys::Event = ev.clone().dyn_into().unwrap();
-        let Some(tab) = closest(&e, ".tab") else { return };
+        let Some((i, _)) = tab_at(store, &ev.clone().into()).filter(|_| ev.button() == 1) else { return };
         ev.prevent_default();
-        if let Ok(i) = attr(&tab, "data-i").parse::<usize>() {
-            spawn(async move { store.close_tab(i).await });
-        }
+        spawn(async move { store.close_tab(i).await });
     };
     let on_wheel = move |ev: web_sys::WheelEvent| {
         let dy = ev.delta_y();
-        let dx = ev.delta_x();
-        if dy == 0.0 || dx.abs() > dy.abs() {
+        if dy == 0.0 || ev.delta_x().abs() > dy.abs() {
             return;
         }
-        let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+        let Some(el) = query("#tab-bar") else { return };
         if el.scroll_width() > el.client_width() {
             ev.prevent_default();
             el.set_scroll_left(el.scroll_left() + dy as i32);
-            sync_overflow(overflow);
         }
     };
     let on_ctx = move |ev: web_sys::MouseEvent| {
-        let e: web_sys::Event = ev.clone().into();
-        let Some(tab) = closest(&e, ".tab") else { return };
-        let Ok(i) = attr(&tab, "data-i").parse::<usize>() else { return };
-        let Some(t) = store.tabs.get_untracked().get(i).cloned() else { return };
         ev.prevent_default();
-        open_tab_menu(store, ev, i, t);
+        match tab_at(store, &ev.clone().into()) {
+            Some((i, t)) => open_tab_menu(store, ev, i, t),
+            None if store.closed_tabs.with_untracked(|c| !c.is_empty()) => {
+                context_menu(ev.client_x() as f64, ev.client_y() as f64, vec![reopen_item(store)]);
+            }
+            None => {}
+        }
+    };
+    let on_key = move |ev: web_sys::KeyboardEvent| {
+        let e: web_sys::Event = ev.clone().into();
+        let Some(tab) = closest(&e, ".tab").filter(|_| closest(&e, ".tab-close").is_none()) else { return };
+        let Some((i, _)) = tab_at(store, &e) else { return };
+        let focus = |el: Option<web_sys::Element>| {
+            if let Some(h) = el.and_then(|x| x.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = h.focus();
+            }
+        };
+        match ev.key().as_str() {
+            "Enter" | " " => store.go_to_tab(i),
+            "Delete" => spawn(async move { store.close_tab(i).await }),
+            "ArrowRight" if !ev.alt_key() => focus(tab.next_element_sibling()),
+            "ArrowLeft" if !ev.alt_key() => focus(tab.previous_element_sibling()),
+            _ => return,
+        }
+        ev.prevent_default();
+    };
+
+    let down = move |ev: web_sys::PointerEvent| {
+        let e: web_sys::Event = ev.clone().into();
+        if ev.button() != 0 || closest(&e, ".tab-close").is_some() {
+            return;
+        }
+        if let Some((_, t)) = tab_at(store, &e) {
+            drag.set_value(Some(TabDrag { key: key(t.root, &t.path), start_x: ev.client_x() as f64, moving: false }));
+        }
+    };
+    let moved = move |ev: web_sys::PointerEvent| {
+        let Some(mut d) = drag.get_value() else { return };
+        if ev.buttons() & 1 == 0 {
+            drag.set_value(None);
+            dragged.set(String::new());
+            return;
+        }
+        let x = ev.client_x() as f64;
+        if !d.moving {
+            if (x - d.start_x).abs() < 6.0 {
+                return;
+            }
+            d.moving = true;
+            dragged.set(d.key.clone());
+            // From here on the bar gets every pointer event, and no tab gets the click.
+            if let Some(bar) = query("#tab-bar") {
+                let _ = bar.set_pointer_capture(ev.pointer_id());
+            }
+            drag.set_value(Some(d.clone()));
+        }
+        drag_over(store, &d.key, x);
+    };
+    let up = move |_: web_sys::PointerEvent| {
+        drag.set_value(None);
+        dragged.set(String::new());
     };
 
     view! {
-        <div
-            id="tab-bar"
-            class:has-overflow=move || overflow.get()
-            role="tablist"
-            on:click=click
-            on:auxclick=aux
-            on:wheel=on_wheel
-            on:scroll=move |_| sync_overflow(overflow)
-            on:contextmenu=on_ctx
-        >
-            {move || {
-                let cur = store.current.get();
-                let dirty = store.dirty.get();
-                store.config.track();
-                store.tabs.get().into_iter().enumerate().map(|(i, t)| {
-                    let active = matches!(&cur, Some(Current::Entry { root, path, .. }) if *root == t.root && *path == t.path);
-                    let is_dirty = active && dirty;
-                    let rname = store.root_name(t.root);
-                    let label = if t.path.is_empty() { rname.clone() } else { base_name(&t.path).to_string() };
-                    let title = format!("{}{}", rname, if t.path.is_empty() { String::new() } else { format!(" / {}", t.path) });
-                    let kind = if t.kind.is_empty() { "file".to_string() } else { t.kind.clone() };
-                    view! {
-                        <div class="tab" class:active=active class:dirty=is_dirty role="tab" aria-selected=active.to_string() data-i=i title=title>
-                            {kind_icon_view(kind, || false)}
-                            <span class="tab-title">{label}</span>
-                            <span class="tab-dirty" aria-label="Unsaved changes"></span>
-                            <button class="tab-close" data-close=i title="Close tab (Ctrl+W)">{icon_view("x", "")}</button>
-                        </div>
+        <div id="tab-strip" hidden=move || store.tabs.with(|t| t.is_empty())>
+            <div
+                id="tab-bar"
+                class:more-left=move || hidden.get().0
+                class:more-right=move || hidden.get().1
+                role="tablist"
+                on:click=click
+                on:dblclick=dblclick
+                on:auxclick=aux
+                on:wheel=on_wheel
+                on:scroll=move |_| sync()
+                on:contextmenu=on_ctx
+                on:keydown=on_key
+                on:pointerdown=down
+                on:pointermove=moved
+                on:pointerup=up
+                on:pointercancel=up
+            >
+                <For each=move || store.tabs.get() key=|t| (t.root, t.path.clone(), t.kind.clone()) let:t>
+                    {
+                        let k = key(t.root, &t.path);
+                        let (k1, k2, k3) = (k.clone(), k.clone(), k.clone());
+                        let pos = Memo::new(move |_| store.tabs.with(|v| v.iter().position(|x| key(x.root, &x.path) == k1)));
+                        let is_active = Memo::new(move |_| pos.get().is_some() && active.get() == pos.get());
+                        let is_dirty = move || is_active.get() && store.dirty.get();
+                        let preview = Memo::new(move |_| store.preview_tabs.with(|p| p.contains(&k2)));
+                        let (root, path) = (t.root, t.path.clone());
+                        let gone = Memo::new(move |_| store.is_gone(root, &path));
+                        let hint = move || pos.get().and_then(|i| hints.with(|h| h.get(i).cloned().flatten()));
+                        let path = t.path.clone();
+                        let title = move || {
+                            store.config.track();
+                            let rname = store.root_name(root);
+                            let mut s = if path.is_empty() { rname } else { format!("{rname} / {path}") };
+                            if gone.get() {
+                                s.push_str("\nDeleted or moved");
+                            } else if preview.get() {
+                                s.push_str("\nPreview: the next file you open replaces it. Double-click to keep it open.");
+                            }
+                            s
+                        };
+                        let t2 = t.clone();
+                        let label = move || {
+                            store.config.track();
+                            tab_label(store, &t2)
+                        };
+                        view! {
+                            <div class="tab" class:active=is_active class:dirty=is_dirty class:preview=preview class:gone=gone
+                                class:dragging=move || dragged.with(|d| *d == k3)
+                                role="tab" aria-selected=move || is_active.get().to_string()
+                                tabindex=move || if is_active.get() { "0" } else { "-1" }
+                                data-key=k.clone() title=title>
+                                {kind_icon_view(if t.kind.is_empty() { "file".to_string() } else { t.kind.clone() }, || false)}
+                                <span class="tab-title">{label}</span>
+                                {move || hint().map(|h| view! { <span class="tab-hint">{h}</span> })}
+                                <span class="tab-end">
+                                    <span class="tab-dirty" aria-label="Unsaved changes"></span>
+                                    <button class="tab-close" tabindex="-1" title="Close tab (Ctrl+W)" aria-label="Close tab">{icon_view("x", "")}</button>
+                                </span>
+                            </div>
+                        }
                     }
-                }).collect_view()
-            }}
+                </For>
+            </div>
+            <button class="icon-btn" id="tab-list" title="All tabs" aria-label="All tabs" aria-haspopup="menu"
+                hidden=move || hidden.get() == (false, false)
+                on:click=move |ev| open_tab_list(store, ev, hints.get_untracked())>{icon_view("chevronDown", "")}</button>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_hints;
+
+    fn hints(tabs: &[(&str, &str)]) -> Vec<Option<String>> {
+        tab_hints(&tabs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn hints_only_where_names_collide() {
+        let h = hints(&[("L", "a/main.tex"), ("L", "b/main.tex"), ("L", "notes.md"), ("L", "")]);
+        assert_eq!(h, [Some("a".into()), Some("b".into()), None, None]);
+    }
+
+    #[test]
+    fn hints_go_up_to_the_folder_that_differs() {
+        let h = hints(&[("L", "one/src/main.tex"), ("L", "two/src/main.tex")]);
+        assert_eq!(h, [Some("one".into()), Some("two".into())]);
+    }
+
+    #[test]
+    fn hints_fall_back_to_the_library() {
+        // Same path in two libraries, and a file at the top of a library.
+        let h = hints(&[("Work", "a.md"), ("Home", "a.md")]);
+        assert_eq!(h, [Some("Work".into()), Some("Home".into())]);
+        let h = hints(&[("Work", "a.md"), ("Work", "x/a.md")]);
+        assert_eq!(h, [Some("Work".into()), Some("x".into())]);
     }
 }

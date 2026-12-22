@@ -38,6 +38,8 @@ extern "C" {
     fn new(area: &web_sys::Element, cb: &JsValue) -> PdfCore;
     #[wasm_bindgen(method, js_name = reload)]
     fn reload_promise(this: &PdfCore, bytes: &js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(method, js_name = rememberPlace)]
+    fn remember_place(this: &PdfCore, key: &str);
     #[wasm_bindgen(method, js_name = reloadUrl)]
     fn reload_url_promise(this: &PdfCore, url: &str) -> js_sys::Promise;
     #[wasm_bindgen(method, js_name = numPages)]
@@ -66,8 +68,27 @@ extern "C" {
     fn set_highlights(this: &PdfCore, annots: &JsValue);
     #[wasm_bindgen(method, js_name = selectionRect)]
     fn selection_rect(this: &PdfCore) -> JsValue;
+    #[wasm_bindgen(method, js_name = setView)]
+    fn set_view(this: &PdfCore, json: &str);
+    #[wasm_bindgen(method)]
+    fn clear(this: &PdfCore);
+    #[wasm_bindgen(method)]
+    fn park(this: &PdfCore);
+    #[wasm_bindgen(method)]
+    fn adopt(this: &PdfCore, area: &web_sys::Element, cb: &JsValue);
     #[wasm_bindgen(method)]
     fn destroy(this: &PdfCore);
+}
+
+/// A PDF viewer taken off the page with its document still drawn (see `PdfHandle::set_park`).
+pub struct ParkedPdf(Option<PdfCore>);
+
+impl Drop for ParkedPdf {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            c.destroy();
+        }
+    }
 }
 
 /// Zoom presets of the toolbar select (value, label).
@@ -90,6 +111,12 @@ struct Inner {
     keep: RefCell<Vec<Box<dyn Any>>>,
     on_find: RefCell<Option<Cb<FindCount>>>,
     destroyed: Cell<bool>,
+    /// The viewer to put on the page instead of a new one.
+    adopted: RefCell<Option<ParkedPdf>>,
+    /// Takes over the viewer when this handle is destroyed.
+    park_to: RefCell<Option<Box<dyn FnOnce(ParkedPdf)>>>,
+    on_view: RefCell<Option<Cb<String>>>,
+    next_view: RefCell<Option<String>>,
     /// Page asked for before the document finished loading.
     pending_page: Cell<Option<u32>>,
     has_doc: RwSignal<bool>,
@@ -113,6 +140,10 @@ impl PdfHandle {
             keep: RefCell::new(Vec::new()),
             on_find: RefCell::new(None),
             destroyed: Cell::new(false),
+            adopted: RefCell::new(None),
+            park_to: RefCell::new(None),
+            on_view: RefCell::new(None),
+            next_view: RefCell::new(None),
             pending_page: Cell::new(None),
             has_doc: RwSignal::new(false),
             placeholder: RwSignal::new(String::new()),
@@ -128,6 +159,41 @@ impl PdfHandle {
     /// Where find counts go (the shell's find bar).
     pub fn set_on_find(&self, cb: Cb<FindCount>) {
         *self.0.on_find.borrow_mut() = Some(cb);
+    }
+
+    /// Hand the viewer, document and all, to `f` when the pane goes away (if it shows a document).
+    pub fn set_park(&self, f: impl FnOnce(ParkedPdf) + 'static) {
+        *self.0.park_to.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Show a parked viewer in this pane. Call before the surface is mounted.
+    pub fn adopt(&self, p: ParkedPdf) {
+        self.0.has_doc.set(true);
+        *self.0.adopted.borrow_mut() = Some(p);
+    }
+
+    /// Called with the reader's place (page, zoom, …) as JSON whenever it changes.
+    pub fn set_on_view(&self, cb: Cb<String>) {
+        *self.0.on_view.borrow_mut() = Some(cb);
+    }
+
+    /// Open the next document at a place reported by `set_on_view`.
+    pub fn set_view(&self, json: &str) {
+        match self.0.core.borrow().as_ref() {
+            Some(c) => c.set_view(json),
+            None => *self.0.next_view.borrow_mut() = Some(json.to_string()),
+        }
+    }
+
+    /// Close the document: the placeholder shows again.
+    pub fn clear(&self) {
+        self.0.adopted.borrow_mut().take();
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.clear();
+        }
+        self.0.has_doc.try_set(false);
+        self.0.pages.try_set(0);
+        self.0.page.try_set("1".into());
     }
 
     /// Create the pdf.js side inside `area` (called once the surface is mounted).
@@ -170,7 +236,23 @@ impl PdfHandle {
         set("onScale", on_scale.as_ref());
         set("onFind", on_find.as_ref());
         i.keep.borrow_mut().extend([Box::new(on_doc) as Box<dyn Any>, Box::new(on_page), Box::new(on_scale), Box::new(on_find)]);
-        *i.core.borrow_mut() = Some(PdfCore::new(&area, &cb));
+        let on_view = i.on_view.borrow().clone();
+        if let Some(f) = on_view {
+            let c = Closure::<dyn Fn(String)>::new(move |v: String| f(v));
+            set("onView", c.as_ref());
+            i.keep.borrow_mut().push(Box::new(c));
+        }
+        let core = match i.adopted.borrow_mut().take().and_then(|mut p| p.0.take()) {
+            Some(core) => {
+                core.adopt(&area, &cb);
+                core
+            }
+            None => PdfCore::new(&area, &cb),
+        };
+        if let Some(v) = i.next_view.borrow_mut().take() {
+            core.set_view(&v);
+        }
+        *i.core.borrow_mut() = Some(core);
     }
 
     async fn wait_core(&self) -> Result<(), String> {
@@ -190,6 +272,15 @@ impl PdfHandle {
     /// Ok(None) when a newer reload superseded this one.
     pub async fn reload(&self, bytes: &js_sys::Uint8Array) -> Result<Option<u32>, String> {
         self.open(|core| core.reload_promise(bytes)).await
+    }
+
+    /// Open the document where `key` was left last time (page, position, zoom). Call before loading.
+    pub async fn remember_place(&self, key: &str) {
+        if self.wait_core().await.is_ok() {
+            if let Some(core) = self.0.core.borrow().as_ref() {
+                core.remember_place(key);
+            }
+        }
     }
 
     /// Like `reload`, but pdf.js reads the parts it needs from `url`, and the current document is
@@ -310,8 +401,17 @@ impl PdfHandle {
 
     pub fn destroy(&self) {
         self.0.destroyed.set(true);
+        let park_to = self.0.park_to.borrow_mut().take();
         if let Some(c) = self.0.core.borrow_mut().take() {
-            c.destroy();
+            match park_to.filter(|_| c.num_pages() > 0) {
+                Some(f) => {
+                    c.park();
+                    f(ParkedPdf(Some(c)));
+                }
+                None => c.destroy(),
+            }
+        } else if let (Some(p), Some(f)) = (self.0.adopted.borrow_mut().take(), park_to) {
+            f(p); // closed before it was on the page
         }
         self.0.keep.borrow_mut().clear();
     }
@@ -672,6 +772,7 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
     {
         let (handle, ctx, refresh_hl) = (handle.clone(), ctx.clone(), refresh_hl.clone());
         spawn_local(async move {
+            handle.remember_place(&format!("{}:{}", ctx.root, ctx.path)).await;
             let mut res = handle.reload_url(&crate::util::file_url(ctx.root, &ctx.path, "")).await;
             if res.is_err() && !handle.0.destroyed.get() {
                 // The webview refused the range requests, or the PDF is damaged: try the whole file.

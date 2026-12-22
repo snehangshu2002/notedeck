@@ -1,0 +1,302 @@
+//! What Markdown notes can do besides showing text: follow links, show `![[embeds]]`, tick
+//! tasks and keep pasted pictures. Shared by the rendered view and the editor.
+
+use leptos::prelude::*;
+use notedeck_types::EmbedContent;
+use wasm_bindgen_futures::spawn_local;
+
+use super::text_util::{read_text, render_md};
+use crate::dialogs::{confirm_box, toast};
+use crate::state::Store;
+use crate::tauri::{invoke, invoke_unit, resolve_embed, resolve_link, write_bytes};
+use crate::util::{base_name, esc, ext_of, file_url, parent_path, sleep, toast_err};
+
+/// `page=3` in `#page=3`.
+fn page_of(fragment: Option<&str>) -> Option<u32> {
+    fragment?.split('&').find_map(|p| p.trim().strip_prefix("page=")?.parse().ok()).filter(|n| *n > 0)
+}
+
+fn is_url(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    ["http://", "https://", "mailto:", "tel:"].iter().any(|s| t.starts_with(s))
+}
+
+/// Follow a link of the note `from`: a web address, `[[wikilink]]` target or relative path.
+pub fn open_link(store: Store, root: u32, from: String, target: String) {
+    spawn_local(async move {
+        if is_url(&target) {
+            if let Err(e) = invoke_unit("plugin:opener|open_url", &serde_json::json!({ "url": target })).await {
+                toast_err(e);
+            }
+            return;
+        }
+        match find_target(store, root, &from, &target).await {
+            Some((path, page)) => {
+                // Reading stays reading and writing stays writing from note to note.
+                let note = store.find_node(root, &path).is_some_and(|n| n.kind == "markdown");
+                store.open_entry(root, &path, note.then(|| store.edit.get_untracked())).await;
+                let Some(page) = page else { return };
+                for _ in 0..100 {
+                    if let Some(go) = store.viewer.get_value().and_then(|a| a.goto_line) {
+                        go(page);
+                        break;
+                    }
+                    sleep(50).await;
+                }
+            }
+            None => offer_to_create(store, root, &from, &target).await,
+        }
+    });
+}
+
+async fn find_target(store: Store, root: u32, from: &str, target: &str) -> Option<(String, Option<u32>)> {
+    if let Ok(Some(r)) = resolve_link(root, from, target).await {
+        return Some((r.path, page_of(r.fragment.as_deref())));
+    }
+    // Libraries without an index (SSH) and files the index leaves out: look in the tree.
+    let (path, fragment) = match target.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (target, None),
+    };
+    let path = path.trim();
+    let near = join(parent_path(from), path)?;
+    [near.clone(), path.to_string(), format!("{near}.md"), format!("{path}.md")]
+        .into_iter()
+        .find(|p| !p.is_empty() && store.find_node(root, p).is_some())
+        .map(|p| (p, page_of(fragment)))
+}
+
+/// `dir/rel` with `.` and `..` resolved; None when it leaves the library.
+fn join(dir: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for p in rel.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+async fn offer_to_create(store: Store, root: u32, from: &str, target: &str) {
+    let path = target.split('#').next().unwrap_or("").trim().trim_matches('/');
+    let ext = ext_of(path);
+    if path.is_empty() || path.split('/').any(|p| p == "..") || !matches!(ext.as_str(), "" | "md" | "markdown") {
+        toast(format!("\u{201c}{target}\u{201d} is not in this library"), "error");
+        return;
+    }
+    let name = base_name(path).to_string();
+    // A folder named in the link is used when it exists; else the note goes next to this one.
+    let dir = parent_path(path);
+    let parent = if !dir.is_empty() && store.find_node(root, dir).is_some_and(|n| n.is_dir) {
+        dir.to_string()
+    } else {
+        parent_path(from).to_string()
+    };
+    let place = if parent.is_empty() { "the library folder".to_string() } else { format!("\u{201c}{parent}\u{201d}") };
+    let msg = format!("There is no note called \u{201c}{name}\u{201d} yet. Create it in {place}?");
+    if !confirm_box("Create note", &msg, "Create", false).await {
+        return;
+    }
+    let args = serde_json::json!({ "root": root, "parent": parent, "name": name, "kind": "md" });
+    match invoke::<_, String>("create_note", &args).await {
+        Ok(path) => {
+            store.load_tree(root).await;
+            store.open_entry(root, &path, Some(true)).await;
+        }
+        Err(e) => toast_err(e),
+    }
+}
+
+/// Those of `targets` that lead nowhere.
+pub async fn missing_links(store: Store, root: u32, from: &str, targets: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in targets {
+        if find_target(store, root, from, &t).await.is_none() {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn missing(text: &str) -> String {
+    format!(r#"<span class="nd-embed-missing">{}</span>"#, esc(text))
+}
+
+/// Markup for `![[target]]`. `in_app`: for the editor, which is part of the app's own page and
+/// so must never get HTML out of a note (it shows the note's text instead).
+pub async fn embed_html(root: u32, raw: &str, in_app: bool) -> String {
+    let (target, fragment) = match raw.split_once('#') {
+        Some((t, f)) => (t.trim(), Some(f.trim()).filter(|f| !f.is_empty())),
+        None => (raw.trim(), None),
+    };
+    let ec = match resolve_embed(root, target, fragment).await {
+        Ok(ec) => ec,
+        Err(e) => return missing(&format!("Cannot show {raw}: {e}")),
+    };
+    if ec.kind == "image" {
+        return format!(
+            r#"<img class="nd-embed-img" src="{}" alt="{}">"#,
+            esc(&file_url(root, &ec.target, "")),
+            esc(base_name(&ec.target))
+        );
+    }
+    let body = match ec.kind.as_str() {
+        "sheet" => format!("<div>{}</div>", ec.html.clone().unwrap_or_default()),
+        "latex" => latex(ec.latex.as_deref().unwrap_or_default(), in_app),
+        "pdf" => pdf(&ec),
+        "html" => {
+            let path = ec.iframe_path.as_deref().unwrap_or(&ec.target);
+            format!(
+                r#"<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="{}"></iframe>"#,
+                esc(&file_url(root, path, ""))
+            )
+        }
+        "markdown" => match read_text(root, &ec.target).await {
+            Ok(text) => note(&text, ec.fragment.as_deref(), in_app).await,
+            Err(e) => return missing(&format!("Cannot show {raw}: {e}")),
+        },
+        _ => {
+            let why = ec.error.unwrap_or_else(|| "not found".into());
+            return missing(&format!("{raw}: {why}"));
+        }
+    };
+    let title = match &ec.fragment {
+        Some(f) if ec.kind != "pdf" && !f.is_empty() => format!("{} \u{203a} {f}", base_name(&ec.target)),
+        _ => base_name(&ec.target).to_string(),
+    };
+    format!(
+        r#"<span class="nd-embed-card"><header title="Open {}">{}</header>{body}</span>"#,
+        esc(&ec.target),
+        esc(&title)
+    )
+}
+
+fn latex(src: &str, in_app: bool) -> String {
+    let t = src.trim();
+    let math = ["equation", "align", "gather"].iter().any(|e| t.starts_with(&format!("\\begin{{{e}")));
+    if math && !in_app {
+        // KaTeX has no \label.
+        let mut tex = t.to_string();
+        while let Some(a) = tex.find("\\label{") {
+            let Some(b) = tex[a..].find('}') else { break };
+            tex.replace_range(a..=a + b, "");
+        }
+        return format!(r#"<div><span data-math-style="display">{}</span></div>"#, esc(&tex));
+    }
+    format!("<pre>{}</pre>", esc(t))
+}
+
+fn pdf(ec: &EmbedContent) -> String {
+    let mut out = format!("<div>Page {}", ec.page.unwrap_or(1));
+    if let Some(q) = ec.annot_quote.as_deref().filter(|q| !q.is_empty()) {
+        out.push_str(&format!("<blockquote>{}</blockquote>", esc(q)));
+    }
+    if let Some(c) = ec.annot_comment.as_deref().filter(|c| !c.is_empty()) {
+        out.push_str(&esc(c));
+    }
+    out + "</div>"
+}
+
+/// A whole note, or the section under one heading.
+async fn note(text: &str, heading: Option<&str>, in_app: bool) -> String {
+    let mut part = text.to_string();
+    if let Some(h) = heading {
+        if let Ok(r) = render_md(text).await {
+            let at = r.outline.iter().position(|o| o.text.trim().eq_ignore_ascii_case(h) || o.slug == h);
+            if let Some(i) = at {
+                let from = r.outline[i].line.max(1) - 1;
+                let to = r.outline[i + 1..].iter().find(|o| o.level <= r.outline[i].level).map(|o| o.line.max(1) - 1);
+                let n = to.unwrap_or(usize::MAX).saturating_sub(from);
+                part = text.lines().skip(from).take(n).collect::<Vec<_>>().join("\n");
+            }
+        }
+    }
+    if in_app {
+        return format!("<pre>{}</pre>", esc(part.trim()));
+    }
+    match render_md(&part).await {
+        // Tasks of another file can't be ticked here.
+        Ok(r) => format!("<div>{}</div>", r.html.replace(r#"class="nd-task""#, "")),
+        Err(e) => missing(&e),
+    }
+}
+
+/// `text` with the task on `line` (1-based) ticked or unticked; None when there is no task on
+/// that line or it already is in the other state.
+pub fn flip_task(text: &str, line: usize, checked: bool) -> Option<String> {
+    let start: usize = text.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
+    let row = text[start..].split_inclusive('\n').next()?;
+    let rest = row.trim_start_matches([' ', '\t', '>']);
+    let after = match rest.strip_prefix(['-', '*', '+']) {
+        Some(r) => r,
+        None => rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')'])?,
+    };
+    let inner = after.trim_start_matches([' ', '\t']).strip_prefix('[')?;
+    let was = inner.chars().next()?;
+    if !inner[was.len_utf8()..].starts_with(']') || (was == ' ') != checked {
+        return None;
+    }
+    let at = start + row.len() - inner.len();
+    Some(format!("{}{}{}", &text[..at], if checked { 'x' } else { ' ' }, &text[at + was.len_utf8()..]))
+}
+
+/// Save a pasted picture in `assets/` next to the note; returns its path relative to the note.
+pub async fn save_pasted_image(root: u32, note: &str, ext: &str, bytes: &js_sys::Uint8Array) -> String {
+    let d = js_sys::Date::new_0();
+    let stem: String = base_name(note)
+        .rsplit_once('.')
+        .map_or(base_name(note), |(s, _)| s)
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let name = format!(
+        "{}-{:04}{:02}{:02}-{:02}{:02}{:02}.{ext}",
+        stem.trim_matches('-'),
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+        d.get_seconds()
+    );
+    let parent = parent_path(note);
+    let dir = if parent.is_empty() { "assets".to_string() } else { format!("{parent}/assets") };
+    // Fails when the folder is already there, which is fine.
+    let _ = invoke::<_, String>("create_folder", &serde_json::json!({ "root": root, "parent": parent, "name": "assets" })).await;
+    match write_bytes(root, &format!("{dir}/{name}"), bytes).await {
+        Ok(()) => {
+            toast(format!("Picture saved in {dir}"), "info");
+            format!("assets/{name}")
+        }
+        Err(e) => {
+            toast_err(format!("Cannot save the picture: {e}"));
+            String::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flips_only_the_task_on_the_line() {
+        let t = "# T\r\n- [ ] a\r\n> 1. [x] b\n- [X] c";
+        assert_eq!(flip_task(t, 2, true).unwrap(), t.replace("[ ]", "[x]"));
+        assert_eq!(flip_task(t, 3, false).unwrap(), t.replace("[x]", "[ ]"));
+        assert_eq!(flip_task(t, 4, false).unwrap(), t.replace("[X]", "[ ]"));
+        for (line, on) in [(0, true), (1, true), (2, false), (3, true), (5, true)] {
+            assert_eq!(flip_task(t, line, on), None, "{line} {on}");
+        }
+    }
+
+    #[test]
+    fn joins_inside_the_library_only() {
+        assert_eq!(join("a/b", "../c.md").as_deref(), Some("a/c.md"));
+        assert_eq!(join("", "../c.md"), None);
+    }
+}

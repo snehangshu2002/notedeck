@@ -1,16 +1,34 @@
-//! Search palette & Command Palette (`Ctrl+K` / `Ctrl+P`): unified Rust `search` command,
-//! facet filter chips, `>` command mode, and recent files when the query is empty.
+//! Search palette (`Ctrl+K` / `Ctrl+P`): files, contents, companion notes and tags from the
+//! backend's `search`, commands (`>` lists only them), and recent files while the query is empty.
 
 use leptos::prelude::*;
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use crate::state::{use_store, Current, MainView, SearchRow, Store};
-use notedeck_types::{MatchLocation, SearchResult};
+use crate::dialogs::{focused, refocus};
+use crate::folder::{home_time, FlEntry};
+use crate::folder_views::FolderMode;
+use crate::state::{use_store, Current, SearchRow, Store};
+use notedeck_types::{MatchLocation, Node, SearchResult};
 use crate::tauri::invoke;
-use crate::util::{by_id, icon_view, kind_icon_static, parent_path, query, sleep, spawn, storage_set, timeout, toast, toast_err};
+use crate::util::{by_id, icon_view, kind_icon_static, parent_path, query, sleep, spawn, timeout, toast, toast_err};
 
-const SEARCH_CHIPS: &[&str] = &["ext:pdf", "ext:md", "ext:tex", "ext:xlsx", "in:note", "tag:"];
+/// Filter buttons: label, the words they add to the query, and what they do.
+const SEARCH_CHIPS: &[(&str, &str, &str)] = &[
+    ("Markdown", "ext:md", "Only Markdown notes"),
+    ("PDF", "ext:pdf", "Only PDF files"),
+    ("LaTeX", "ext:tex", "Only LaTeX files"),
+    ("Spreadsheets", "ext:xlsx ext:csv", "Only Excel and CSV files"),
+    ("My notes", "in:note", "Only companion notes and PDF highlights"),
+    ("Tag\u{2026}", "tag:", "Only files with a tag"),
+];
+/// Recent files offered while the query is empty.
+const RECENT_ROWS: usize = 8;
+const FUZZY_ROWS: usize = 6;
+
+thread_local! {
+    static OPENER: std::cell::RefCell<Option<web_sys::HtmlElement>> = const { std::cell::RefCell::new(None) };
+}
 
 struct CmdDef {
     id: &'static str,
@@ -20,52 +38,106 @@ struct CmdDef {
 }
 
 const COMMANDS: &[CmdDef] = &[
-    CmdDef { id: "new-note", label: "New Note", icon: "plus", shortcut: "Ctrl+N" },
-    CmdDef { id: "open-ssh", label: "Open Folder over SSH", icon: "server", shortcut: "" },
-    CmdDef { id: "toggle-theme", label: "Toggle Theme", icon: "eye", shortcut: "" },
-    CmdDef { id: "toggle-paper-dim", label: "Toggle Night Paper", icon: "file", shortcut: "" },
-    CmdDef { id: "open-graph", label: "Open Knowledge Graph", icon: "link", shortcut: "" },
-    CmdDef { id: "open-folder-table", label: "Open Folder as Table", icon: "sheet", shortcut: "" },
-    CmdDef { id: "open-folder-kanban", label: "Open Folder as Kanban", icon: "split", shortcut: "" },
-    CmdDef { id: "toggle-sidebar", label: "Toggle Sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
-    CmdDef { id: "reindex", label: "Reindex Library", icon: "refresh", shortcut: "" },
+    CmdDef { id: "new-note", label: "New note", icon: "plus", shortcut: "Ctrl+N" },
+    CmdDef { id: "new-folder", label: "New folder", icon: "folder", shortcut: "" },
+    CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file", shortcut: "Ctrl+O" },
+    CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen", shortcut: "Ctrl+Shift+O" },
+    CmdDef { id: "open-ssh", label: "Open folder over SSH\u{2026}", icon: "server", shortcut: "" },
+    CmdDef { id: "home", label: "Go to the home screen", icon: "library", shortcut: "" },
+    CmdDef { id: "shortcuts", label: "Keyboard shortcuts", icon: "list", shortcut: "F1" },
+    CmdDef { id: "settings", label: "Open settings", icon: "settings", shortcut: "" },
+    CmdDef { id: "toggle-theme", label: "Switch between light and dark theme", icon: "eye", shortcut: "" },
+    CmdDef { id: "toggle-paper-dim", label: "Dim document pages in the dark theme", icon: "file", shortcut: "" },
+    CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
+    CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
+    CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
+    CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet", shortcut: "" },
+    CmdDef { id: "open-folder-kanban", label: "Show this folder as a board", icon: "split", shortcut: "" },
+    CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll", shortcut: "" },
+    CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex", shortcut: "" },
+    CmdDef { id: "reindex", label: "Rebuild the search index", icon: "refresh", shortcut: "" },
 ];
 
-fn has_chip_token(q: &str, token: &str) -> bool {
-    let tok = token.to_ascii_lowercase();
-    q.split_whitespace().any(|t| {
-        let tl = t.to_ascii_lowercase();
-        if tok == "tag:" {
-            tl.starts_with("tag:")
-        } else {
-            tl == tok
-        }
-    })
+/// `tag:` stands for any `tag:…` word; other filters must match a word exactly.
+fn is_token(word: &str, token: &str) -> bool {
+    let w = word.to_ascii_lowercase();
+    if token == "tag:" { w.starts_with("tag:") } else { w == token }
 }
 
-fn toggle_chip_token(q: &str, token: &str) -> String {
-    let tok = token.to_ascii_lowercase();
-    let mut parts: Vec<&str> = q.split_whitespace().collect();
-    let pos = parts.iter().position(|t| {
-        let tl = t.to_ascii_lowercase();
-        if tok == "tag:" {
-            tl.starts_with("tag:")
-        } else {
-            tl == tok
-        }
-    });
-    if let Some(p) = pos {
-        parts.remove(p);
-    } else {
-        parts.push(token);
+fn has_chip(q: &str, tokens: &str) -> bool {
+    tokens.split(' ').all(|t| q.split_whitespace().any(|w| is_token(w, t)))
+}
+
+/// Add the filter words to the query, or remove them if they are there.
+fn toggle_chip(q: &str, tokens: &str) -> String {
+    let on = has_chip(q, tokens);
+    let mut words: Vec<&str> = q.trim_start_matches('>').split_whitespace().filter(|w| !tokens.split(' ').any(|t| is_token(w, t))).collect();
+    if !on {
+        words.extend(tokens.split(' '));
     }
-    let out = parts.join(" ");
-    if out.is_empty() {
-        out
-    } else if token == "tag:" && pos.is_none() {
-        out
-    } else {
-        format!("{out} ")
+    let out = words.join(" ");
+    // "tag:" waits for its name right behind the colon.
+    if out.is_empty() || (!on && tokens == "tag:") { out } else { format!("{out} ") }
+}
+
+/// The start of the tag being typed at the end of the query (`tag:wo`).
+fn tag_being_typed(q: &str) -> Option<String> {
+    let last = q.rsplit(char::is_whitespace).next()?.to_lowercase();
+    last.strip_prefix("tag:").map(|t| t.trim_start_matches('#').to_string())
+}
+
+/// Whether `q` can be spelled with the beginnings of words of `name`, in order: "grpr" finds
+/// "Grant proposal.md". Returns how many words were used (fewer is a better match).
+fn word_prefix_match(name: &str, q: &str) -> Option<usize> {
+    let mut words: Vec<Vec<char>> = Vec::new();
+    let mut prev = ' ';
+    for c in name.chars() {
+        let starts = c.is_alphanumeric()
+            && (!prev.is_alphanumeric() || (c.is_uppercase() && prev.is_lowercase()) || c.is_ascii_digit() != prev.is_ascii_digit());
+        if starts {
+            words.push(Vec::new());
+        }
+        if c.is_alphanumeric() {
+            if let Some(w) = words.last_mut() {
+                w.extend(c.to_lowercase());
+            }
+        }
+        prev = c;
+    }
+    fn go(words: &[Vec<char>], q: &[char], used: usize) -> Option<usize> {
+        if q.is_empty() {
+            return Some(used);
+        }
+        let mut best: Option<usize> = None;
+        for (i, w) in words.iter().enumerate() {
+            let common = w.iter().zip(q).take_while(|(a, b)| a == b).count();
+            for n in (1..=common).rev() {
+                if let Some(u) = go(&words[i + 1..], &q[n..], used + 1) {
+                    best = Some(best.map_or(u, |b| b.min(u)));
+                    break;
+                }
+            }
+        }
+        best
+    }
+    let q: Vec<char> = q.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    if q.len() < 2 || q.len() > 24 { None } else { go(&words, &q, 0) }
+}
+
+fn row(section: &'static str, source: &str) -> SearchRow {
+    SearchRow {
+        root: 0,
+        path: String::new(),
+        name: String::new(),
+        kind: String::new(),
+        is_dir: false,
+        snippet: None,
+        source: source.into(),
+        section,
+        match_kind: String::new(),
+        page: None,
+        sheet: None,
+        line: None,
     }
 }
 
@@ -86,7 +158,32 @@ fn run_command(store: Store, id: &str) {
                 spawn(async move { store.add_root().await });
             }
         }
+        "new-folder" => {
+            if let Some((root, dir)) = current_folder(store) {
+                spawn(async move { store.new_folder(root, &dir).await });
+            }
+        }
+        "open-file" => spawn(async move { store.open_file().await }),
+        "open-folder" => spawn(async move { store.add_root().await }),
         "open-ssh" => store.show_ssh_panel(),
+        "home" => spawn(async move {
+            if store.confirm_leave().await {
+                store.show_home();
+            }
+        }),
+        "settings" => store.open_settings_at("appearance"),
+        "source-control" => {
+            if store.sidebar_collapsed.get_untracked() || store.side_pane.with_untracked(|p| p != "git") {
+                store.show_pane("git");
+            }
+        }
+        "shortcuts" => store.open_shortcuts(),
+        "collapse-all" => store.collapse_all(),
+        "build-files" => {
+            let on = !store.show_build.get_untracked();
+            store.set_show_build(on);
+            toast(if on { "LaTeX build files are shown" } else { "LaTeX build files are hidden" }, "info");
+        }
         "toggle-theme" => {
             let next = if store.theme.get_untracked() == "dark" { "light" } else { "dark" };
             store.config.update(|c| c.theme = next.to_string());
@@ -97,21 +194,18 @@ fn run_command(store: Store, id: &str) {
         }
         "toggle-paper-dim" => {
             let on = store.toggle_paper_dim();
-            toast(if on { "Night Paper enabled" } else { "Night Paper disabled" }, "info");
+            toast(if on { "Document pages are dimmed in the dark theme" } else { "Document pages keep their own colours" }, "info");
         }
-        "open-graph" => {
-            store.viewer_class.set("viewer kind-graph".into());
-            store.main.set(MainView::Graph);
-        }
+        "open-graph" => spawn(async move { store.open_graph().await }),
         "open-folder-table" => {
-            storage_set("ndFolderMode", "table");
+            store.set_folder_mode(FolderMode::Table);
             if let Some((root, dir)) = current_folder(store) {
                 store.reveal_in_tree(root, &dir);
                 spawn(async move { store.open_entry(root, &dir, None).await });
             }
         }
         "open-folder-kanban" => {
-            storage_set("ndFolderMode", "kanban");
+            store.set_folder_mode(FolderMode::Kanban);
             if let Some((root, dir)) = current_folder(store) {
                 store.reveal_in_tree(root, &dir);
                 spawn(async move { store.open_entry(root, &dir, None).await });
@@ -125,7 +219,7 @@ fn run_command(store: Store, id: &str) {
                     if let Err(e) = crate::tauri::invoke_unit("reindex", &json!({"root": r})).await {
                         toast_err(e);
                     } else {
-                        toast("Re-indexing in the background\u{2026}", "info");
+                        toast("Rebuilding the search index in the background\u{2026}", "info");
                     }
                 });
             }
@@ -135,23 +229,20 @@ fn run_command(store: Store, id: &str) {
 }
 
 fn cmd_rows(filter: &str) -> Vec<SearchRow> {
-    let f = filter.trim().to_ascii_lowercase();
+    let words: Vec<String> = filter.to_lowercase().split_whitespace().map(String::from).collect();
     COMMANDS
         .iter()
-        .filter(|c| f.is_empty() || c.label.to_ascii_lowercase().contains(&f) || c.id.contains(&f))
+        .filter(|c| {
+            let label = c.label.to_lowercase();
+            // Each word starts a word of the label.
+            words.iter().all(|w| label.starts_with(w.as_str()) || label.contains(&format!(" {w}")))
+        })
         .map(|c| SearchRow {
-            root: 0,
-            path: c.id.to_string(),
-            name: c.label.to_string(),
-            kind: c.icon.to_string(),
-            is_dir: false,
+            path: c.id.into(),
+            name: c.label.into(),
+            kind: c.icon.into(),
             snippet: (!c.shortcut.is_empty()).then(|| c.shortcut.to_string()),
-            source: "cmd".to_string(),
-            section: "Commands",
-            match_kind: String::new(),
-            page: None,
-            sheet: None,
-            line: None,
+            ..row("Commands", "cmd")
         })
         .collect()
 }
@@ -160,14 +251,13 @@ fn input_el() -> Option<web_sys::HtmlInputElement> {
     by_id("search-input").and_then(|e| e.dyn_into().ok())
 }
 
-fn ext_badge(name: &str) -> Option<String> {
-    let (_, ext) = name.rsplit_once('.')?;
-    let e = ext.to_ascii_uppercase();
-    (!e.is_empty() && e.len() <= 5).then_some(e)
-}
-
 impl Store {
     pub fn open_search(self) {
+        if !self.search_open.get_untracked() {
+            OPENER.with(|o| *o.borrow_mut() = focused());
+            // A new search starts from the recent files.
+            self.search_query.set(String::new());
+        }
         self.search_open.set(true);
         timeout(0, move || {
             if let Some(i) = input_el() {
@@ -181,11 +271,19 @@ impl Store {
     pub fn close_search(self) {
         if self.search_open.get_untracked() {
             self.search_open.set(false);
+            refocus(OPENER.with(|o| o.borrow_mut().take()));
         }
     }
 
-    /// Debounced (120 ms) search of the current input value.
+    /// Debounced (120 ms) search of the current input value; recent files and commands need no
+    /// waiting.
     pub fn run_search(self) {
+        if self.search_query.with_untracked(|q| q.trim().is_empty() || q.starts_with('>')) {
+            self.search_timer.with_value(|t| t.clear());
+            spawn(async move { self.search_now().await });
+            return;
+        }
+        self.search_busy.set(true);
         self.search_timer.with_value(|t| {
             t.set(120, move || spawn(async move { self.search_now().await }))
         });
@@ -196,66 +294,140 @@ impl Store {
         let rows: Vec<SearchRow> = if let Some(cmd_q) = q.strip_prefix('>') {
             cmd_rows(cmd_q)
         } else if q.is_empty() {
-            let mut out = cmd_rows("");
-            out.extend(self.overview
-                .with_untracked(|o| o.recent.clone())
-                .into_iter()
-                .map(|e| SearchRow {
-                    root: e.root,
-                    path: e.path,
-                    name: e.name,
-                    is_dir: e.kind == "folder",
-                    kind: e.kind,
-                    snippet: None,
-                    source: String::new(),
-                    section: "Recent",
-                    match_kind: String::new(),
-                    page: None,
-                    sheet: None,
-                    line: None,
-                }));
-            out
+            self.recent_rows()
         } else {
-            let mut out = Vec::new();
-            let hits = invoke::<_, Vec<SearchResult>>("search", &json!({"query": q})).await.unwrap_or_default();
+            let hits = match invoke::<_, Vec<SearchResult>>("search", &json!({"query": q})).await {
+                Ok(h) => h,
+                Err(e) => {
+                    toast_err(e);
+                    Vec::new()
+                }
+            };
             if self.search_query.get_untracked().trim() != q {
                 return;
             }
-            out.extend(hits.into_iter().map(|h| SearchRow {
-                section: if h.match_kind == "annotation" {
-                    "PDF Highlights"
-                } else {
-                    match h.source.as_str() {
-                        "name" => "Files & folders",
-                        "note" => "Companion notes",
-                        _ => "In notes",
-                    }
-                },
-                root: h.root,
-                path: h.path,
-                name: h.name,
-                kind: h.kind,
-                is_dir: h.is_dir,
-                snippet: h.snippet,
-                source: h.source,
-                match_kind: h.match_kind,
-                page: h.page,
-                sheet: h.sheet,
-                line: h.line,
-            }));
-            // Also append matching commands when query has no facet token.
-            if !q.contains(':') {
-                out.extend(cmd_rows(&q));
-            }
-            out
+            self.result_rows(&q, hits)
         };
+        self.search_busy.set(false);
         self.search_sel.set(0);
         self.search_results.set(rows);
+        if let Some(l) = by_id("search-results") {
+            l.set_scroll_top(0);
+        }
     }
 
-    pub fn pick_search(self, i: usize) {
+    /// Recent files (but the open one, so that Enter goes to the previous file), then commands.
+    fn recent_rows(self) -> Vec<SearchRow> {
+        let recent = self.overview.with_untracked(|o| o.recent.clone());
+        let mut out: Vec<SearchRow> = recent
+            .into_iter()
+            .filter(|e| !self.is_current(e.root, &e.path))
+            .take(RECENT_ROWS)
+            .map(|e| SearchRow {
+                root: e.root,
+                is_dir: e.kind == "folder",
+                snippet: Some(home_time(e.opened)),
+                path: e.path,
+                name: e.name,
+                kind: e.kind,
+                ..row("Recent files", "recent")
+            })
+            .collect();
+        out.extend(cmd_rows(""));
+        out
+    }
+
+    fn result_rows(self, q: &str, hits: Vec<SearchResult>) -> Vec<SearchRow> {
+        let mut out = Vec::new();
+        // Finish the tag that is being typed.
+        if let Some(start) = tag_being_typed(q) {
+            let tags = self.overview.with_untracked(|o| o.tags.clone());
+            if !tags.iter().any(|(t, _)| t.to_lowercase() == start) {
+                out.extend(tags.into_iter().filter(|(t, _)| t.to_lowercase().starts_with(&start) && !t.contains(' ')).map(|(t, n)| SearchRow {
+                    name: format!("#{t}"),
+                    path: t,
+                    kind: "tag".into(),
+                    snippet: Some(format!("{n} file{}", if n == 1 { "" } else { "s" })),
+                    ..row("Tags", "tag")
+                }));
+            }
+        }
+        let hits: Vec<SearchResult> = hits.into_iter().filter(|h| !self.is_hidden_build_file(h.root, &h.path)).collect();
+        let (names, inside): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.source == "name");
+        let to_row = |h: SearchResult| SearchRow {
+            section: match (h.match_kind.as_str(), h.source.as_str()) {
+                ("annotation", _) => "PDF highlights",
+                (_, "name") => "Files and folders",
+                (_, "note") => "Companion notes",
+                _ => "In files",
+            },
+            // The text is worth a line when it shows the match, not when it is just the start
+            // of a file found by its name, or the path that is already there.
+            snippet: h.snippet.filter(|s| h.source != "name" && *s != crate::util::esc(&h.path) || s.contains("<mark>")),
+            root: h.root,
+            path: h.path,
+            name: h.name,
+            kind: h.kind,
+            is_dir: h.is_dir,
+            source: h.source,
+            match_kind: h.match_kind,
+            page: h.page,
+            sheet: h.sheet,
+            line: h.line,
+        };
+        out.extend(names.into_iter().map(to_row));
+        let found = out.len();
+        let filtered = q.split_whitespace().any(|w| w.contains(':'));
+        if !filtered && found < FUZZY_ROWS {
+            let fuzzy = self.fuzzy_names(q, &out);
+            out.extend(fuzzy);
+        }
+        // Sections stay together: contents, companion notes, highlights.
+        let mut inside: Vec<SearchRow> = inside.into_iter().map(to_row).filter(|r| !out.iter().any(|o| o.source == "name" && o.root == r.root && o.path == r.path && r.source == "file")).collect();
+        inside.sort_by_key(|r| match r.section { "In files" => 0, "Companion notes" => 1, _ => 2 });
+        let commands = if filtered { Vec::new() } else { cmd_rows(q) };
+        out.extend(inside);
+        out.extend(commands);
+        out
+    }
+
+    /// Files whose words start with the letters of the query, which the backend's plain name
+    /// search does not find.
+    fn fuzzy_names(self, q: &str, have: &[SearchRow]) -> Vec<SearchRow> {
+        fn walk(nodes: &[Node], root: u32, q: &str, out: &mut Vec<(usize, usize, FlEntry)>) {
+            for n in nodes {
+                if let Some(used) = word_prefix_match(&n.name, q) {
+                    out.push((used, n.name.chars().count(), FlEntry::from_node(root, n, true)));
+                }
+                walk(n.children.as_deref().unwrap_or_default(), root, q, out);
+            }
+        }
+        let mut found = Vec::new();
+        self.trees.with_untracked(|t| t.iter().for_each(|(root, nodes)| walk(nodes, *root, q, &mut found)));
+        found.sort_by(|a, b| (a.0, a.1, &a.2.path).cmp(&(b.0, b.1, &b.2.path)));
+        found
+            .into_iter()
+            .map(|f| f.2)
+            .filter(|f| !have.iter().any(|r| r.root == f.root && r.path == f.path) && !self.is_hidden_build_file(f.root, &f.path))
+            .take(FUZZY_ROWS)
+            .map(|f| SearchRow { root: f.root, path: f.path, name: f.name, kind: f.kind, is_dir: f.is_dir, ..row("Files and folders", "name") })
+            .collect()
+    }
+
+    /// Open result `i`; with `to_edit`, in the editor.
+    pub fn pick_search(self, i: usize, to_edit: bool) {
         let Some(r) = self.search_results.with_untracked(|v| v.get(i).cloned()) else { return };
         let query = self.search_query.get_untracked();
+        if r.source == "tag" {
+            let q = query.trim_end();
+            let keep = q.rfind(char::is_whitespace).map_or("", |i| &q[..i + 1]);
+            self.search_query.set(format!("{keep}tag:{} ", r.path));
+            self.run_search();
+            if let Some(i) = input_el() {
+                let _ = i.focus();
+            }
+            return;
+        }
         self.close_search();
         if r.source == "cmd" {
             run_command(self, &r.path);
@@ -271,11 +443,11 @@ impl Store {
             let wants_match = target_jump.is_none() && r.source == "file" && !r.is_dir;
             let pdf = r.kind == "pdf";
             let args = serde_json::json!({"root": r.root, "path": r.path, "query": query});
-            let mut edit = None;
+            let mut edit = to_edit.then_some(true);
             if wants_match && !pdf {
                 if let Ok(at) = invoke::<_, MatchLocation>("locate_match", &args).await {
                     target_jump = at.line;
-                    edit = at.line.map(|_| true);
+                    edit = at.line.map(|_| true).or(edit);
                 }
             }
             self.open_entry(r.root, &r.path, edit).await;
@@ -308,35 +480,68 @@ pub fn SearchOverlay() -> impl IntoView {
     let store = use_store();
     let on_key = move |ev: web_sys::KeyboardEvent| {
         let n = store.search_results.with_untracked(|r| r.len());
+        let in_input = ev.target().is_some_and(|t| t.dyn_ref::<web_sys::HtmlInputElement>().is_some());
         match ev.key().as_str() {
-            "ArrowDown" | "ArrowUp" => {
+            "Tab" => crate::dialogs::trap_tab(&ev, ".search-panel"),
+            "ArrowDown" | "ArrowUp" | "PageDown" | "PageUp" if n > 0 => {
                 ev.prevent_default();
-                let d: i64 = if ev.key() == "ArrowDown" { 1 } else { -1 };
-                let cur = store.search_sel.get_untracked() as i64;
-                store.search_sel.set(((cur + d + n as i64) % (n.max(1) as i64)) as usize);
+                let cur = store.search_sel.get_untracked();
+                store.search_sel.set(match ev.key().as_str() {
+                    "ArrowDown" => (cur + 1) % n,
+                    "ArrowUp" => (cur + n - 1) % n,
+                    "PageDown" => (cur + 8).min(n - 1),
+                    _ => cur.saturating_sub(8),
+                });
                 timeout(0, || {
                     if let Some(el) = query(".sr.sel") {
                         crate::util::scroll_nearest(&el);
                     }
                 });
             }
-            "Enter" => {
+            "Enter" if in_input => {
                 ev.prevent_default();
-                store.pick_search(store.search_sel.get_untracked());
+                store.pick_search(store.search_sel.get_untracked(), ev.ctrl_key() || ev.meta_key());
             }
-            "Escape" => store.close_search(),
+            "Escape" => {
+                ev.prevent_default();
+                ev.stop_propagation();
+                store.close_search();
+            }
             _ => {}
         }
     };
     let list = move || {
         let rows = store.search_results.get();
         if rows.is_empty() {
-            let msg = if store.search_query.with(|q| q.trim().is_empty()) {
-                "Type to search files, notes, or prefix with > for commands."
-            } else {
-                "No results."
-            };
-            return view! { <div class="sr-empty">{msg}</div> }.into_any();
+            let q = store.search_query.with(|q| q.trim().to_string());
+            if store.search_busy.get() {
+                return view! { <div class="sr-empty">"Searching\u{2026}"</div> }.into_any();
+            }
+            if q.starts_with('>') {
+                return view! { <div class="sr-empty"><p>"No command with that name."</p></div> }.into_any();
+            }
+            let filtered = q.split_whitespace().any(|w| w.contains(':'));
+            let words = q.split_whitespace().filter(|w| !w.contains(':')).collect::<Vec<_>>().join(" ");
+            let name: String = words.chars().filter(|c| !"/\\:*?\"<>|".contains(*c)).collect();
+            let hint = if filtered { "Try it without the filters above, or with fewer words." } else { "Check the spelling, or try fewer words or just the start of one." };
+            let folder = current_folder(store).filter(|_| !name.is_empty());
+            return view! {
+                <div class="sr-empty">
+                    <p>{if words.is_empty() { "No matching files".to_string() } else { format!("No results for \u{201c}{words}\u{201d}") }}</p>
+                    <p class="small">{hint}</p>
+                    {folder.map(|(root, dir)| {
+                        let label = format!("Create a note called \u{201c}{name}\u{201d}");
+                        view! {
+                            <button class="btn small" on:click=move |_| {
+                                store.close_search();
+                                let (dir, name) = (dir.clone(), name.clone());
+                                spawn(async move { store.new_note_named(root, &dir, &name).await });
+                            }>{icon_view("plus", "")}{label}</button>
+                        }
+                    })}
+                </div>
+            }
+            .into_any();
         }
         let mut last = "";
         let mut out = Vec::new();
@@ -345,11 +550,17 @@ pub fn SearchOverlay() -> impl IntoView {
                 out.push(view! { <div class="sr-section">{r.section}</div> }.into_any());
                 last = r.section;
             }
-            if r.source == "cmd" {
-                let shortcut = r.snippet.clone().filter(|s| !s.is_empty()).map(|s| view! { <kbd class="sr-shortcut">{s}</kbd> });
+            if r.source == "cmd" || r.source == "tag" {
+                let tag = r.source == "tag";
+                let shortcut = r.snippet.clone().filter(|s| !s.is_empty()).map(|s| if tag {
+                    view! { <span class="sr-path">{s}</span> }.into_any()
+                } else {
+                    view! { <kbd class="sr-shortcut">{s}</kbd> }.into_any()
+                });
                 out.push(
                     view! {
-                        <div class="sr sr-cmd" class:sel=move || store.search_sel.get() == i data-i=i>
+                        <div class="sr sr-cmd" role="option" id=format!("sr-{i}") aria-selected=move || (store.search_sel.get() == i).to_string()
+                            class:sel=move || store.search_sel.get() == i data-i=i>
                             {icon_view(&r.kind, "")}
                             <div class="sr-body">
                                 <div class="sr-name">{r.name.clone()}{shortcut}</div>
@@ -360,8 +571,7 @@ pub fn SearchOverlay() -> impl IntoView {
                 );
                 continue;
             }
-            let path = if r.path.contains('/') { format!("{} / {}", store.root_name(r.root), parent_path(&r.path)) } else { store.root_name(r.root) };
-            let ext_pill = (!r.is_dir).then(|| ext_badge(&r.name)).flatten().map(|e| view! { <span class="search-ext-badge">{e}</span> });
+            let path = store.place_name(r.root, parent_path(&r.path));
             let jump_pill = if let Some(p) = r.page.filter(|&p| p > 0) {
                 Some(view! { <span class="search-jump-pill">{format!("p. {p}")}</span> })
             } else if let Some(sh) = r.sheet.as_ref().filter(|s| !s.is_empty()) {
@@ -371,20 +581,16 @@ pub fn SearchOverlay() -> impl IntoView {
             } else {
                 None
             };
-            let badge = if r.match_kind == "annotation" {
-                Some(view! { <span class="sr-badge search-match-badge">{"highlight"}</span> })
-            } else if r.source == "note" || r.match_kind == "note" {
-                Some(view! { <span class="sr-badge search-match-badge">{"note"}</span> })
-            } else {
-                None
-            };
-            let snip = r.snippet.clone().filter(|s| !s.is_empty()).map(|s| view! { <div class="sr-snip" inner_html=s></div> });
+            let recent = r.source == "recent";
+            let when = recent.then(|| r.snippet.clone()).flatten().map(|s| view! { <span class="sr-when">{s}</span> });
+            let snip = r.snippet.clone().filter(|s| !recent && !s.is_empty()).map(|s| view! { <div class="sr-snip" inner_html=s></div> });
             out.push(
                 view! {
-                    <div class="sr" class:sel=move || store.search_sel.get() == i data-i=i>
+                    <div class="sr" role="option" id=format!("sr-{i}") aria-selected=move || (store.search_sel.get() == i).to_string()
+                        title=r.path.clone() class:sel=move || store.search_sel.get() == i data-i=i>
                         {kind_icon_static(&r.kind)}
                         <div class="sr-body">
-                            <div class="sr-name">{r.name.clone()}{ext_pill}{jump_pill}{badge}<span class="sr-path">{path}</span></div>
+                            <div class="sr-name"><span>{r.name.clone()}</span>{jump_pill}<span class="sr-path">{path}</span>{when}</div>
                             {snip}
                         </div>
                     </div>
@@ -397,40 +603,86 @@ pub fn SearchOverlay() -> impl IntoView {
     view! {
         <div id="search-overlay" class:open=move || store.search_open.get()
             on:mousedown=move |ev: web_sys::MouseEvent| { if ev.target() == ev.current_target() { store.close_search(); } }>
-            <div class="search-panel">
+            <div class="search-panel" role="dialog" aria-modal="true" aria-label="Search" on:keydown=on_key>
                 <div class="search-head">
-                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" inner_html=r##"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"##></svg>
-                    <input id="search-input" placeholder="Search files, notes, or type > for commands" spellcheck="false" autocomplete="off"
+                    {icon_view("search", "")}
+                    <input id="search-input" placeholder="Search files and their contents" role="combobox" aria-expanded="true"
+                        aria-controls="search-results" aria-activedescendant=move || format!("sr-{}", store.search_sel.get()) spellcheck="false" autocomplete="off"
                         prop:value=move || store.search_query.get()
-                        on:input=move |ev| { store.search_query.set(event_target_value(&ev)); store.run_search(); }
-                        on:keydown=on_key/>
+                        on:input=move |ev| { store.search_query.set(event_target_value(&ev)); store.run_search(); }/>
+                    <span class="search-busy" hidden=move || !store.search_busy.get() || store.search_results.with(|r| r.is_empty())></span>
                     <kbd>"Esc"</kbd>
                 </div>
                 <div class="search-chips" role="group" aria-label="Search filters">
-                    {SEARCH_CHIPS.iter().map(|&tok| {
+                    {SEARCH_CHIPS.iter().map(|&(label, tokens, about)| {
+                        let on = move || has_chip(&store.search_query.get(), tokens);
                         view! {
-                            <button
-                                class="search-chip"
-                                class:active=move || has_chip_token(&store.search_query.get(), tok)
+                            <button class="search-chip" class:active=on aria-pressed=move || on().to_string()
+                                title=format!("{about} (you can also type {tokens})")
                                 on:click=move |_| {
                                     let cur = store.search_query.get_untracked();
-                                    store.search_query.set(toggle_chip_token(&cur, tok));
+                                    store.search_query.set(toggle_chip(&cur, tokens));
                                     store.run_search();
                                     if let Some(el) = input_el() {
                                         let _ = el.focus();
                                     }
                                 }
-                            >{tok}</button>
+                            >{label}</button>
                         }
                     }).collect_view()}
                 </div>
-                <div id="search-results" on:click=move |ev: web_sys::MouseEvent| {
+                <div id="search-results" role="listbox" aria-label="Results"
+                    on:pointermove=move |ev: web_sys::PointerEvent| {
+                        // Pointer and arrow keys move the same selection.
+                        let e: web_sys::Event = ev.into();
+                        let i = crate::util::closest(&e, ".sr").and_then(|r| crate::util::attr(&r, "data-i").parse::<usize>().ok());
+                        if let Some(i) = i.filter(|i| *i != store.search_sel.get_untracked()) {
+                            store.search_sel.set(i);
+                        }
+                    }
+                    on:click=move |ev: web_sys::MouseEvent| {
+                    let edit = ev.ctrl_key() || ev.meta_key();
                     let e: web_sys::Event = ev.into();
                     if let Some(r) = crate::util::closest(&e, ".sr") {
-                        if let Ok(i) = crate::util::attr(&r, "data-i").parse::<usize>() { store.pick_search(i); }
+                        if let Ok(i) = crate::util::attr(&r, "data-i").parse::<usize>() { store.pick_search(i, edit); }
                     }
                 }>{list}</div>
+                <footer class="search-foot">
+                    <span><kbd>"\u{2191}"</kbd><kbd>"\u{2193}"</kbd>" choose"</span>
+                    <span><kbd>"Enter"</kbd>" open"</span>
+                    <span><kbd>"Ctrl Enter"</kbd>" edit"</span>
+                    <span><kbd>">"</kbd>" commands only"</span>
+                </footer>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_prefixes_find_names() {
+        for q in ["grpr", "gp", "grantprop", "prop", "Grant proposal"] {
+            assert!(word_prefix_match("Grant proposal.md", q).is_some(), "{q}");
+        }
+        assert!(word_prefix_match("Week 12 notes.md", "w12").is_some());
+        assert!(word_prefix_match("LinearAlgebra.tex", "linalg").is_some());
+        // Letters from the middle of a word do not count, nor does another order.
+        for q in ["rant", "propgrant", "gx", "g"] {
+            assert!(word_prefix_match("Grant proposal.md", q).is_none(), "{q}");
+        }
+        assert!(word_prefix_match("Grant proposal.md", "grant") < word_prefix_match("Grant proposal.md", "grpr"));
+    }
+
+    #[test]
+    fn chips_toggle_their_words() {
+        assert_eq!(toggle_chip("budget", "ext:xlsx ext:csv"), "budget ext:xlsx ext:csv ");
+        assert_eq!(toggle_chip("budget ext:xlsx ext:csv", "ext:xlsx ext:csv"), "budget ");
+        assert_eq!(toggle_chip("", "tag:"), "tag:");
+        assert_eq!(toggle_chip("a tag:work", "tag:"), "a ");
+        assert_eq!(tag_being_typed("x tag:#Wo").as_deref(), Some("wo"));
+        assert_eq!(tag_being_typed("tag:work "), None);
     }
 }

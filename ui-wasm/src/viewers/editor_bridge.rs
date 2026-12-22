@@ -44,10 +44,24 @@ extern "C" {
     fn get_selection_text(this: &EditorCore) -> String;
     #[wasm_bindgen(method, js_name = replaceSelection)]
     fn replace_selection(this: &EditorCore, text: &str);
+    #[wasm_bindgen(method, js_name = getTopLine)]
+    fn get_top_line(this: &EditorCore) -> f64;
+    #[wasm_bindgen(method, js_name = scrollToLine)]
+    fn scroll_to_line(this: &EditorCore, line: f64);
+    #[wasm_bindgen(method, js_name = setCursorLine)]
+    fn set_cursor_line(this: &EditorCore, line: f64);
+    #[wasm_bindgen(method)]
+    fn format(this: &EditorCore, name: &str);
+    #[wasm_bindgen(method, js_name = setBaseUrl)]
+    fn set_base_url(this: &EditorCore, url: &str);
     #[wasm_bindgen(method, js_name = openSearch)]
     fn open_search(this: &EditorCore);
     #[wasm_bindgen(method, js_name = setDiagnostics)]
     fn set_diagnostics(this: &EditorCore, items: &JsValue);
+    #[wasm_bindgen(method, js_name = viewState)]
+    fn view_state(this: &EditorCore) -> JsValue;
+    #[wasm_bindgen(method, js_name = restoreView)]
+    fn restore_view(this: &EditorCore, state: &JsValue);
     #[wasm_bindgen(method)]
     fn destroy(this: &EditorCore);
 }
@@ -71,6 +85,14 @@ pub struct EditorCallbacks {
     pub on_line_click: Option<Rc<dyn Fn(u32)>>,
     pub on_stage_html: Option<Rc<dyn Fn(String) -> LocalFuture<String>>>,
     pub on_release_html: Option<Rc<dyn Fn(String)>>,
+    /// URL of the note's folder, for the pictures in it (Markdown live preview).
+    pub base_url: Option<String>,
+    /// The user scrolled: source line at the top (fractional).
+    pub on_scroll: Option<Rc<dyn Fn(f64)>>,
+    /// Markup that shows an `![[embed]]` in place.
+    pub on_embed: Option<Rc<dyn Fn(String) -> LocalFuture<String>>>,
+    /// Save a pasted picture (extension, bytes); resolves to its path relative to the note.
+    pub on_paste_image: Option<Rc<dyn Fn(String, js_sys::Uint8Array) -> LocalFuture<String>>>,
 }
 
 pub struct EditorConfig {
@@ -144,6 +166,10 @@ impl EditorHandle {
             set("collab", c.into());
         }
 
+        if let Some(url) = cbs.base_url {
+            set("baseUrl", JsValue::from_str(&url));
+        }
+
         let mut keep: Vec<Box<dyn Any>> = Vec::new();
 
         if let Some(f) = cbs.on_change {
@@ -199,6 +225,30 @@ impl EditorHandle {
         if let Some(f) = cbs.on_release_html {
             let cb = Closure::<dyn FnMut(String)>::new(move |url: String| f(url));
             set("onReleaseHtml", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+
+        if let Some(f) = cbs.on_scroll {
+            let cb = Closure::<dyn FnMut(f64)>::new(move |line: f64| f(line));
+            set("onScroll", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_embed {
+            let cb = Closure::<dyn FnMut(String) -> js_sys::Promise>::new(move |target: String| {
+                let fut = f(target);
+                future_to_promise(async move { Ok(JsValue::from_str(&fut.await)) })
+            });
+            set("onEmbed", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_paste_image {
+            let cb = Closure::<dyn FnMut(String, js_sys::Uint8Array) -> js_sys::Promise>::new(
+                move |ext: String, bytes: js_sys::Uint8Array| {
+                    let fut = f(ext, bytes);
+                    future_to_promise(async move { Ok(JsValue::from_str(&fut.await)) })
+                },
+            );
+            set("onPasteImage", cb.as_ref().clone());
             keep.push(Box::new(cb));
         }
 
@@ -266,6 +316,37 @@ impl EditorHandle {
         }
     }
 
+    /// Source line at the top of the view (fractional).
+    pub fn get_top_line(&self) -> f64 {
+        self.0.core.borrow().as_ref().map(|c| c.get_top_line()).unwrap_or(1.0)
+    }
+
+    pub fn scroll_to_line(&self, line: f64) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.scroll_to_line(line);
+        }
+    }
+
+    /// Move the cursor without scrolling.
+    pub fn set_cursor_line(&self, line: f64) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.set_cursor_line(line);
+        }
+    }
+
+    /// Run a formatting command (`editor/src/format.js`).
+    pub fn format(&self, name: &str) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.format(name);
+        }
+    }
+
+    pub fn set_base_url(&self, url: &str) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.set_base_url(url);
+        }
+    }
+
     pub fn open_search(&self) {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.open_search();
@@ -277,6 +358,21 @@ impl EditorHandle {
             let ser = serde_wasm_bindgen::Serializer::json_compatible();
             if let Ok(val) = items.serialize(&ser) {
                 c.set_diagnostics(&val);
+            }
+        }
+    }
+
+    /// Cursor and scroll position as JSON; None once destroyed.
+    pub fn view_state(&self) -> Option<serde_json::Value> {
+        let core = self.0.core.borrow();
+        serde_wasm_bindgen::from_value(core.as_ref()?.view_state()).ok().flatten()
+    }
+
+    /// Apply a `view_state`.
+    pub fn restore_view(&self, state: &serde_json::Value) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            if let Ok(v) = state.serialize(&serde_wasm_bindgen::Serializer::json_compatible()) {
+                c.restore_view(&v);
             }
         }
     }

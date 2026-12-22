@@ -68,11 +68,12 @@
   min-height: 100%;
 }
 
+/* Same column and text size as the rendered note (markdown.rs BASE_CSS). */
 .nd-editor-host[data-mode="live"] .cm-content {
-  max-width: 780px;
+  max-width: 800px;
   margin: 0 auto;
   padding: 32px 40px 96px;
-  line-height: 1.7;
+  line-height: 1.65;
   font-size: 15px;
 }
 
@@ -163,42 +164,80 @@
   color: var(--nd-muted);
   text-decoration: line-through;
 }
+.nd-editor-host .nd-bullet {
+  display: inline-block;
+  width: 0.6em;
+  color: var(--nd-muted);
+}
+.nd-editor-host .nd-highlight {
+  background: var(--mark, rgba(250, 204, 21, 0.35));
+  border-radius: 3px;
+}
 
-/* Fenced code blocks */
-.nd-editor-host .nd-codeblock-line {
+/* Fenced code blocks and front matter */
+.nd-editor-host .cm-line.nd-codeblock-line,
+.nd-editor-host .cm-line.nd-frontmatter {
   font-family: var(--nd-font-mono);
-  font-size: 0.9em;
+  font-size: 0.88em;
+  line-height: 1.6;
   background: var(--nd-code-bg);
-  padding-left: 8px;
-  padding-right: 8px;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+.nd-editor-host .cm-line.nd-frontmatter {
+  color: var(--nd-muted);
+}
+.nd-editor-host .nd-frontmatter span {
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: none;
+}
+.nd-editor-host .cm-line.nd-block-first {
+  border-radius: 8px 8px 0 0;
+  padding-top: 6px;
+}
+.nd-editor-host .cm-line.nd-block-last {
+  border-radius: 0 0 8px 8px;
+  padding-bottom: 6px;
+}
+.nd-editor-host .cm-line.nd-fence-hidden {
+  line-height: 0.4;
+}
+.nd-editor-host .nd-code-lang {
+  display: block;
+  min-height: 0.9em;
+  line-height: 1.4;
+  font-family: var(--nd-font-sans);
+  font-size: 0.85em;
+  color: var(--nd-muted);
 }
 
 /* Blockquotes & Callouts */
-.nd-editor-host .nd-blockquote-line {
+.nd-editor-host .cm-line.nd-blockquote-line {
   border-left: 3px solid var(--nd-border);
   padding-left: 12px;
   color: var(--nd-muted);
 }
 
-.nd-editor-host .nd-callout {
+.nd-editor-host .cm-line.nd-callout {
   border-left: 3px solid var(--nd-accent);
   background: var(--nd-accent-soft);
   padding-left: 12px;
   padding-right: 12px;
 }
-.nd-editor-host .nd-callout-tip {
+.nd-editor-host .cm-line.nd-callout-tip {
   border-left-color: #16a34a;
   background: rgba(22, 163, 74, 0.1);
 }
-.nd-editor-host .nd-callout-warning {
+.nd-editor-host .cm-line.nd-callout-warning {
   border-left-color: #d97706;
   background: rgba(217, 119, 6, 0.1);
 }
-.nd-editor-host .nd-callout-important {
+.nd-editor-host .cm-line.nd-callout-important {
   border-left-color: #9333ea;
   background: rgba(147, 51, 234, 0.1);
 }
-.nd-editor-host .nd-callout-caution {
+.nd-editor-host .cm-line.nd-callout-caution {
   border-left-color: #dc2626;
   background: rgba(220, 38, 38, 0.1);
 }
@@ -216,6 +255,21 @@
 .nd-editor-host .nd-callout-badge-warning { color: #d97706; }
 .nd-editor-host .nd-callout-badge-important { color: #9333ea; }
 .nd-editor-host .nd-callout-badge-caution { color: #dc2626; }
+
+.nd-editor-host .nd-callout-icon svg {
+  display: block;
+  width: 1.1em;
+  height: 1.1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nd-editor-host[data-theme="dark"] .nd-callout-badge-tip { color: #4ade80; }
+.nd-editor-host[data-theme="dark"] .nd-callout-badge-warning { color: #fbbf24; }
+.nd-editor-host[data-theme="dark"] .nd-callout-badge-important { color: #c084fc; }
+.nd-editor-host[data-theme="dark"] .nd-callout-badge-caution { color: #f87171; }
 
 /* Horizontal rule */
 .nd-editor-host .nd-hr-widget {
@@ -463,6 +517,50 @@
   border: 1px solid rgba(91, 156, 246, 0.3);
   cursor: pointer;
 }
+
+.nd-editor-host .nd-image,
+.nd-editor-host .nd-embed-box img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 6px 0;
+  border-radius: 6px;
+}
+.nd-editor-host .nd-embed-box img { cursor: pointer; }
+.nd-editor-host .nd-embed-missing {
+  color: var(--nd-muted);
+  font-size: 0.92em;
+  font-style: italic;
+}
+.nd-editor-host .nd-embed-card {
+  display: block;
+  margin: 6px 0;
+  border: 1px solid var(--nd-border);
+  border-radius: 8px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: normal;
+  line-height: 1.5;
+}
+.nd-editor-host .nd-embed-card > header {
+  position: sticky;
+  top: 0;
+  left: 0;
+  padding: 5px 12px;
+  font-size: 0.82em;
+  color: var(--nd-muted);
+  background: var(--nd-surface);
+  border-bottom: 1px solid var(--nd-border);
+  cursor: pointer;
+}
+.nd-editor-host .nd-embed-card > header:hover { color: var(--nd-fg); }
+.nd-editor-host .nd-embed-card > :not(header) { padding: 8px 12px; margin: 0; }
+.nd-editor-host .nd-embed-card > pre { font: 12.5px/1.5 var(--nd-font-mono); white-space: pre-wrap; }
+.nd-editor-host .nd-embed-card > iframe { width: 100%; height: 240px; border: 0; padding: 0; background: #fff; display: block; }
+.nd-editor-host .nd-embed-card table { border-collapse: collapse; font-size: 0.88em; }
+.nd-editor-host .nd-embed-card th,
+.nd-editor-host .nd-embed-card td { border: 1px solid var(--nd-border); padding: 4px 10px; text-align: left; }
+.nd-editor-host .nd-embed-card .nd-embed-sheet-name { display: none; }
 
 /* Line reveal pulse (SyncTeX / jump-to-line) */
 .nd-editor-host .nd-reveal-line {

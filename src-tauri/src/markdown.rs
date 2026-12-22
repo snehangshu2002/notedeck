@@ -1,13 +1,14 @@
 //! Markdown rendering (CommonMark + GitHub extensions) via comrak with syntect highlighting,
 //! plus standalone line-numbered code highlighting for text/code files.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::OnceLock;
 
 use comrak::adapters::SyntaxHighlighterAdapter;
 use comrak::html::Anchorizer;
-use comrak::nodes::{AstNode, NodeValue};
+use comrak::nodes::{Ast, AstNode, LineColumn, NodeList, NodeValue};
 use comrak::{format_html_with_plugins, markdown_to_html_with_plugins, parse_document, Arena, Options, Plugins};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
@@ -225,9 +226,13 @@ fn options() -> Options<'static> {
     // $…$ / $$…$$ and ```math become <span data-math-style>; KaTeX renders them in the preview frame.
     o.extension.math_dollars = true;
     o.extension.math_code = true;
+    // [[note]] and [[note#heading|label]]; `enrich` turns them into marked links.
+    o.extension.wikilinks_title_after_pipe = true;
     o.parse.smart = true;
     // Raw HTML is allowed: notes are shown in a sandboxed frame.
     o.render.unsafe_ = true;
+    // data-sourcepos lets the preview and the editor scroll to the same line.
+    o.render.sourcepos = true;
     o
 }
 
@@ -254,20 +259,31 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
 
+    // Front matter is replaced by blank lines, so that source lines in the HTML and the outline
+    // are lines of the file.
+    let body = strip_front_matter(text);
+    let padded;
+    let source = if body.len() < text.len() {
+        let lines = text[..text.len() - body.len()].matches('\n').count();
+        padded = format!("{}{body}", "\n".repeat(lines));
+        padded.as_str()
+    } else {
+        text
+    };
+
     let arena = Arena::new();
-    let root = parse_document(&arena, text, o);
+    let root = parse_document(&arena, source, o);
+    enrich(&arena, root);
 
     // comrak anchorizes every heading in document order; doing the same with a fresh
     // Anchorizer reproduces its ids exactly, including the -1, -2 suffixes of duplicates.
     let mut anchorizer = Anchorizer::new();
     let mut outline = Vec::new();
-    let mut fm_lines = 0;
     for node in root.descendants() {
         let mut live_html: Option<String> = None;
         {
             let data = node.data.borrow();
             match &data.value {
-                NodeValue::FrontMatter(fm) => fm_lines = fm.lines().count(),
                 NodeValue::CodeBlock(cb)
                     if live_blocks && cb
                         .info
@@ -314,19 +330,197 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
             });
         }
     }
-    // Front matter is cut before parsing, so source lines are relative to the body.
-    if fm_lines > 0 {
-        for h in &mut outline {
-            h.line += fm_lines;
-        }
-    }
-
     let mut out = Vec::with_capacity(text.len() * 2);
     let html = match format_html_with_plugins(root, o, &mut out, &plugins) {
         Ok(()) => String::from_utf8(out).unwrap_or_default(),
-        Err(_) => markdown_to_html_with_plugins(text, o, &plugins),
+        Err(_) => markdown_to_html_with_plugins(source, o, &plugins),
     };
     Rendered { html, outline, stats: word_stats(text, true) }
+}
+
+/// Icon markup of a callout (Lucide paths, MIT); `editor/src/live-preview.js` has the same set.
+fn callout_icon(kind: &str) -> &'static str {
+    match kind {
+        "tip" => r#"<path d="M9 18h6M10 22h4M15.1 14c.2-1 .7-1.7 1.4-2.5A6 6 0 1 0 6 8c0 1.3.5 2.6 1.5 3.5.8.8 1.2 1.5 1.4 2.5"/>"#,
+        "important" => r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="M12 7v3M12 13h.01"/>"#,
+        "warning" => r#"<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4M12 17h.01"/>"#,
+        "caution" => r#"<path d="M7.9 2h8.2L22 7.9v8.2L16.1 22H7.9L2 16.1V7.9Z"/><path d="M12 8v4M12 16h.01"/>"#,
+        _ => r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>"#,
+    }
+}
+
+/// The five looks of a callout. Other names people use (Obsidian's) share the closest one.
+fn callout_kind(name: &str) -> &'static str {
+    match name {
+        "tip" | "hint" | "success" | "check" | "done" => "tip",
+        "important" | "question" | "help" | "faq" => "important",
+        "warning" | "attention" => "warning",
+        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => "caution",
+        _ => "note",
+    }
+}
+
+/// `[!type]`, `[!type]-` (folded) or `[!type]+` at the start of a quote: (type, fold sign, length).
+fn callout_marker(text: &str) -> Option<(String, Option<char>, usize)> {
+    let rest = text.strip_prefix("[!")?;
+    let end = rest.find(']')?;
+    let name = &rest[..end];
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    let mut len = 2 + end + 1;
+    let fold = text[len..].chars().next().filter(|c| matches!(c, '-' | '+'));
+    if fold.is_some() {
+        len += 1;
+    }
+    Some((name.to_ascii_lowercase(), fold, len))
+}
+
+/// Split text at `==highlights==` and `![[embeds]]` (comrak reads the latter as text).
+fn split_marks(text: &str) -> Vec<NodeValue> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    let mut from = 0; // where to look for the next mark in `rest`
+    loop {
+        let (hl, em) = (rest[from..].find("=="), rest[from..].find("![["));
+        let Some(at) = hl.into_iter().chain(em).min().map(|p| p + from) else { break };
+        let embed = Some(at - from) == em;
+        let (open, close) = if embed { (3, "]]") } else { (2, "==") };
+        let inner = &rest[at + open..];
+        let body = inner.find(close).map(|n| &inner[..n]).filter(|b| {
+            !b.trim().is_empty() && (embed || !b.starts_with([' ', '=']) && !b.ends_with(' '))
+        });
+        let Some(body) = body else {
+            from = at + open;
+            continue;
+        };
+        if at > 0 {
+            parts.push(NodeValue::Text(rest[..at].to_string()));
+        }
+        if embed {
+            let (target, label) = body.split_once('|').unwrap_or((body, body));
+            let mut html = String::from("<a class=\"nd-embed\" href=\"#\" data-embed=\"");
+            push_escaped(&mut html, target.trim());
+            html.push_str("\">");
+            push_escaped(&mut html, label.trim());
+            html.push_str("</a>");
+            parts.push(NodeValue::HtmlInline(html));
+        } else {
+            parts.push(NodeValue::HtmlInline("<mark>".into()));
+            parts.push(NodeValue::Text(body.to_string()));
+            parts.push(NodeValue::HtmlInline("</mark>".into()));
+        }
+        rest = &inner[body.len() + 2..];
+        from = 0;
+    }
+    if !rest.is_empty() || parts.is_empty() {
+        parts.push(NodeValue::Text(rest.to_string()));
+    }
+    parts
+}
+
+/// Add what Markdown notes have beyond CommonMark: callouts, wikilinks, embeds, highlights and
+/// task checkboxes that know their source line. The preview's `frame-bridge.js` makes them work.
+fn enrich<'a>(arena: &'a Arena<AstNode<'a>>, root: &'a AstNode<'a>) {
+    let make = |value: NodeValue, start: LineColumn| -> &'a AstNode<'a> {
+        arena.alloc(AstNode::new(RefCell::new(Ast::new(value, start))))
+    };
+    let block = |html: String, start: LineColumn| {
+        make(NodeValue::HtmlBlock(comrak::nodes::NodeHtmlBlock { block_type: 6, literal: html }), start)
+    };
+    let nodes: Vec<&'a AstNode<'a>> = root.descendants().collect();
+    for node in nodes {
+        let start = node.data.borrow().sourcepos.start;
+        let value = node.data.borrow().value.clone();
+        match value {
+            NodeValue::TaskItem(symbol) => {
+                node.data.borrow_mut().value = NodeValue::Item(NodeList::default());
+                let checked = if symbol.is_some() { " checked=\"\"" } else { "" };
+                let html = format!("<input type=\"checkbox\" class=\"nd-task\" data-line=\"{}\"{checked} disabled=\"\"> ", start.line);
+                let host = match node.first_child() {
+                    Some(c) if matches!(c.data.borrow().value, NodeValue::Paragraph) => c,
+                    _ => {
+                        let p = make(NodeValue::Paragraph, start);
+                        node.prepend(p);
+                        p
+                    }
+                };
+                host.prepend(make(NodeValue::HtmlInline(html), start));
+            }
+            NodeValue::WikiLink(link) => {
+                let mut target = String::new();
+                push_escaped(&mut target, &link.url);
+                let open = format!("<a class=\"nd-wikilink\" href=\"#\" data-wikilink=\"{target}\">");
+                node.insert_before(make(NodeValue::HtmlInline(open), start));
+                for c in node.children().collect::<Vec<_>>() {
+                    node.insert_before(c);
+                }
+                node.insert_before(make(NodeValue::HtmlInline("</a>".into()), start));
+                node.detach();
+            }
+            NodeValue::Text(text) if text.contains("==") || text.contains("![[") => {
+                let parts = split_marks(&text);
+                if !matches!(parts[..], [NodeValue::Text(_)]) {
+                    for p in parts {
+                        node.insert_before(make(p, start));
+                    }
+                    node.detach();
+                }
+            }
+            NodeValue::BlockQuote => {
+                let Some(first) = node.first_child().filter(|c| matches!(c.data.borrow().value, NodeValue::Paragraph)) else {
+                    continue;
+                };
+                let Some(head) = first.first_child() else { continue };
+                let marker = match &head.data.borrow().value {
+                    NodeValue::Text(t) => callout_marker(t),
+                    _ => None,
+                };
+                let Some((name, fold, len)) = marker else { continue };
+                if let NodeValue::Text(t) = &mut head.data.borrow_mut().value {
+                    *t = t[len..].trim_start().to_string();
+                }
+                // The rest of the first line is the title.
+                let title = make(NodeValue::Paragraph, start);
+                for c in first.children().collect::<Vec<_>>() {
+                    if matches!(c.data.borrow().value, NodeValue::SoftBreak | NodeValue::LineBreak) {
+                        c.detach();
+                        break;
+                    }
+                    title.append(c);
+                }
+                if first.first_child().is_none() {
+                    first.detach();
+                }
+                let mut shown = String::new();
+                collect_text(title, &mut shown);
+                if shown.trim().is_empty() && title.children().count() <= 1 {
+                    let mut label = name.clone();
+                    label[..1].make_ascii_uppercase();
+                    title.append(make(NodeValue::Text(label), start));
+                }
+                let kind = callout_kind(&name);
+                let (tag, head_tag, open) = match fold {
+                    Some('-') => ("details", "summary", ""),
+                    Some(_) => ("details", "summary", " open"),
+                    None => ("div", "div", ""),
+                };
+                let icon = callout_icon(kind);
+                node.insert_before(block(
+                    format!("<{tag} class=\"nd-callout nd-callout-{kind}\"{open}><{head_tag} class=\"nd-callout-title\"><svg class=\"nd-callout-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\">{icon}</svg>\n"),
+                    start,
+                ));
+                node.insert_before(title);
+                node.insert_before(block(format!("</{head_tag}>\n"), start));
+                for c in node.children().collect::<Vec<_>>() {
+                    node.insert_before(c);
+                }
+                node.insert_before(block(format!("</{tag}>\n"), start));
+                node.detach();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Text of a heading, as comrak collects it for header ids.
@@ -501,11 +695,11 @@ pub fn highlight_code(path: &str, text: &str, theme: &str) -> String {
 }
 
 const BASE_CSS: &str = r#"
-:root { color-scheme: light dark; --fg:#171717; --bg:#ffffff; --muted:#525252; --border:#e5e5e5; --code:#f4f4f5; --link:#171717; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-html[data-theme=dark] { --fg:#ededed; --bg:#141415; --muted:#a3a3a3; --border:#2a2a2c; --code:#1c1c1e; --link:#ededed; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='%23141415' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+:root { color-scheme: light; --fg:#171717; --bg:#ffffff; --muted:#525252; --border:#e5e5e5; --code:#f4f4f5; --link:#2563eb; --accent:#2563eb; --mark:#fef08a; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+html[data-theme=dark] { color-scheme: dark; --fg:#ededed; --bg:#141415; --muted:#a3a3a3; --border:#2a2a2c; --code:#1c1c1e; --link:#60a5fa; --accent:#60a5fa; --mark:#854d0e; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='%23141415' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 html { background: var(--bg); }
 body { color: var(--fg); background: var(--bg); font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
-       max-width: 860px; margin: 0 auto; padding: 2rem 2.2rem 4rem; word-wrap: break-word; }
+       box-sizing: border-box; max-width: 800px; margin: 0 auto; padding: 2rem 40px 6rem; overflow-wrap: break-word; }
 h1,h2,h3,h4 { line-height: 1.25; margin: 1.6em 0 .6em; }
 h1 { font-size: 2em; border-bottom: 1px solid var(--border); padding-bottom: .3em; margin-top: .4em; }
 h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: .3em; }
@@ -526,6 +720,38 @@ ul:has(> li > input[type=checkbox]) { padding-left: 1.2em; }
 li input[type=checkbox] { appearance: none; width: 1em; height: 1em; margin: 0 .45em 0 -1.3em; vertical-align: -.15em;
   border: 1.5px solid var(--muted); border-radius: 4px; background: var(--bg); }
 li input[type=checkbox]:checked { background: var(--fg) var(--check) center/100% no-repeat; border-color: var(--fg); }
+li input.nd-task:not(:disabled) { cursor: pointer; }
+li input.nd-task:not(:disabled):hover { border-color: var(--fg); }
+li input.nd-task:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+mark { background: var(--mark); color: inherit; border-radius: 3px; padding: .05em .15em; }
+.nd-callout { --c: var(--accent); margin: 1em 0; padding: .7em 1em; border-left: 3px solid var(--c); border-radius: 6px; background: color-mix(in srgb, var(--c) 9%, transparent); }
+.nd-callout-tip { --c: #16a34a; }
+.nd-callout-important { --c: #9333ea; }
+.nd-callout-warning { --c: #d97706; }
+.nd-callout-caution { --c: #dc2626; }
+html[data-theme=dark] .nd-callout-tip { --c: #4ade80; }
+html[data-theme=dark] .nd-callout-important { --c: #c084fc; }
+html[data-theme=dark] .nd-callout-warning { --c: #fbbf24; }
+html[data-theme=dark] .nd-callout-caution { --c: #f87171; }
+.nd-callout-title { display: flex; align-items: center; gap: .5em; font-weight: 600; color: var(--c); }
+.nd-callout-title p { margin: 0; }
+summary.nd-callout-title { cursor: pointer; list-style: none; }
+summary.nd-callout-title::after { content: "\203A"; margin-left: auto; font-size: 1.2em; line-height: 1; transition: transform .12s ease; }
+details[open] > summary.nd-callout-title::after { transform: rotate(90deg); }
+.nd-callout-icon { width: 1.1em; height: 1.1em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.nd-callout > :not(.nd-callout-title) { margin: .45em 0 0; }
+.nd-wikilink { color: var(--accent); text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.nd-wikilink.missing { color: var(--muted); text-decoration-style: dashed; }
+.nd-embed { display: inline-block; max-width: 100%; }
+.nd-embed-card { display: block; margin: .6em 0; border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 24rem; color: inherit; text-decoration: none; }
+.nd-embed-card > header { position: sticky; top: 0; left: 0; padding: .4em .8em; font-size: .85em; color: var(--muted); background: var(--code); border-bottom: 1px solid var(--border); cursor: pointer; }
+.nd-embed-card > header:hover { color: var(--fg); }
+.nd-embed-card table { margin: 0; font-size: .9em; }
+.nd-embed-card .nd-embed-sheet-name { display: none; }
+.nd-embed-card > div, .nd-embed-card > pre { margin: 0; padding: .6em .8em; border-radius: 0; }
+html[data-nd-md]:not([data-nd-math-done]) [data-math-style] { visibility: hidden; }
+.nd-embed-img { cursor: pointer; }
+html[data-nd-wide] body { max-width: none; }
 .katex-display, .nd-math-block { overflow-x: auto; overflow-y: hidden; }
 .nd-math-block { margin: 1em 0; text-align: center; }
 "#;
@@ -575,6 +801,68 @@ mod tests {
         ] {
             let html = render(text);
             assert!(!html.contains("data-math-style"), "{text:?} -> {html}");
+        }
+    }
+
+    #[test]
+    fn callouts_render_with_title_and_body() {
+        let html = render("> [!tip] Useful **bold** title\n> Body [[Note]].\n>\n> - item\n");
+        assert!(html.contains(r#"class="nd-callout nd-callout-tip""#), "{html}");
+        assert!(html.contains("Useful <strong>bold</strong> title</p>"), "{html}");
+        assert!(html.contains(r#"data-wikilink="Note""#), "{html}");
+        assert!(html.contains("item"), "{html}");
+        assert!(!html.contains("[!tip]") && !html.contains("<blockquote"), "{html}");
+        assert_eq!(html.matches("<div").count(), html.matches("</div>").count(), "{html}");
+
+        let html = render("> [!WARNING]\n> Careful.\n");
+        assert!(html.contains("nd-callout-warning") && html.contains(">Warning</p>") && html.contains("Careful."), "{html}");
+        // Folded, nested and unknown types.
+        let html = render("> [!bug]- Later\n> hidden\n> > [!note]\n> > inner\n");
+        assert!(html.contains("<details class=\"nd-callout nd-callout-caution\"><summary"), "{html}");
+        assert!(html.contains("nd-callout-note") && html.contains("</details>"), "{html}");
+        assert!(render("> [!custom]\n> x\n").contains(">Custom</p>"));
+        // Ordinary quotes stay quotes.
+        for md in ["> quote\n", "> [link](x) y\n", "> [!] y\n", "text [!note] y\n"] {
+            assert!(!render(md).contains("nd-callout"), "{md}");
+        }
+    }
+
+    #[test]
+    fn wikilinks_and_embeds_are_marked_and_escaped() {
+        let html = render("See [[Grant proposal]], [[a/b#Part 2|label]] and ![[pic.png]]. `[[code]]`\n");
+        assert!(html.contains(r##"<a class="nd-wikilink" href="#" data-wikilink="Grant proposal">Grant proposal</a>"##), "{html}");
+        assert!(html.contains(r#"data-wikilink="a/b#Part 2">label</a>"#), "{html}");
+        assert!(html.contains(r##"and <a class="nd-embed" href="#" data-embed="pic.png">pic.png</a>."##), "{html}");
+        assert!(html.contains("[[code]]</code>"), "{html}");
+        let html = render("[[x\" onclick=\"y<b>]]\n");
+        assert!(!html.contains("onclick=\"y"), "{html}");
+        let html = render("| a |\n|---|\n| [[Note\\|N]] |\n");
+        assert!(html.contains(r#"data-wikilink="Note">N</a>"#), "{html}");
+        // Heading text and ids keep the label.
+        let r = render_full("# See [[Note|the note]]\n");
+        assert_eq!((r.outline[0].text.as_str(), r.outline[0].slug.as_str()), ("See the note", "see-the-note"));
+        assert!(r.html.contains("id=\"see-the-note\""), "{}", r.html);
+    }
+
+    #[test]
+    fn tasks_know_their_line_in_the_file() {
+        let md = "---\ntitle: x\n---\n# T\n\n- [ ] one\n  - [x] two\n- plain\n\n1. [X] three\n";
+        let html = render(md);
+        let lines: Vec<&str> = md.lines().collect();
+        let mut found = Vec::new();
+        for part in html.split("data-line=\"").skip(1) {
+            let n: usize = part.split('"').next().unwrap().parse().unwrap();
+            assert!(lines[n - 1].contains(['[']), "line {n}: {:?}", lines[n - 1]);
+            found.push((n, part.split('>').next().unwrap().contains("checked")));
+        }
+        assert_eq!(found, [(6, false), (7, true), (10, true)], "{html}");
+    }
+
+    #[test]
+    fn highlights_need_a_pair_of_marks() {
+        assert!(render("a ==b c== d\n").contains("a <mark>b c</mark> d"));
+        for md in ["a == b == c\n", "x ==y\n", "`==a==`\n", "a ==== b\n"] {
+            assert!(!render(md).contains("<mark>"), "{md}");
         }
     }
 

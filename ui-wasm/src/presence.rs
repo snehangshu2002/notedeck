@@ -4,7 +4,7 @@
 //! `src-tauri/src/collab.rs`) and announces itself every few seconds: name, colour, the file
 //! open in that library and the cursor line. Clicking someone's avatar opens their file in the
 //! editor at their cursor, where the live co-editing shows their cursor itself. With nobody
-//! else around (or in a local library) only your own avatar is shown.
+//! else around (or in a local library) nothing is shown.
 
 use std::collections::{HashMap, HashSet};
 
@@ -288,7 +288,11 @@ pub fn Presence() -> impl IntoView {
                     }
                 }).collect_view().into_any()
             }}
-            {move || me.get().map(|id| {
+            // Yourself only next to others: alone, an avatar says nothing.
+            {move || me.get().filter(|_| {
+                let root = current_root.get();
+                peers.with(|m| m.keys().any(|(r, _)| Some(*r) == root)) && root.is_some_and(|r| is_remote(store, r))
+            }).map(|id| {
                 let color = color_for(&id);
                 let title = format!("You: {}{}", id.name, if id.email.is_empty() { String::new() } else { format!(" <{}>", id.email) });
                 view! { <span class="avatar me" style=format!("background:{color}") title=title>{initials(&id.name)}</span> }

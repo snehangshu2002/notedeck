@@ -281,18 +281,18 @@ pub fn resolve_embed(
                 ..Default::default()
             })
         }
-        "html" => Ok(EmbedContent {
-            kind: "html".into(),
+        kind @ ("html" | "image" | "markdown") => Ok(EmbedContent {
+            kind: kind.into(),
             target: resolved_rel.clone(),
             fragment: eff_frag,
-            iframe_path: Some(resolved_rel),
+            iframe_path: (kind == "html").then_some(resolved_rel),
             ..Default::default()
         }),
         _ => Ok(EmbedContent {
             kind: "missing".into(),
             target: resolved_rel,
             fragment: eff_frag,
-            error: Some("Unsupported embed format".into()),
+            error: Some("This file type can't be shown inside a note".into()),
             ..Default::default()
         }),
     }

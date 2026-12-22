@@ -1,14 +1,12 @@
-//! LaTeX notes (port of `ui/latex.js`): a source editor with syntax highlighting on the left and
-//! the compiled PDF on the right, plus a read-only compiled view. OWNER: pdf-latex agent.
+//! LaTeX files: a source editor with the compiled PDF beside it, and a read-only view of the PDF.
+//! OWNER: pdf-latex agent.
 //!
 //! Compilation runs in Rust (`latex_compile`) on a private copy of the buffer, so the PDF updates
-//! without saving. The highlighter overlay and its WebKit line-pitch rules are described in the
-//! comments of `Ed::init` (and in CLAUDE.md): no soft wrap while colouring, probe-measured line
-//! pitch, `fit_height` removes sub-pixel drift, "Wrap" shows the plain textarea.
+//! without saving. A file that is part of a bigger document shows that document.
 //!
-//! Files: `latex_hl.rs` (tokenizer + incremental overlay), `latex_keys.rs` (toolbar snippets and
-//! key handling), `latex_ui.rs` (toast, confirm, status chip, problems panel), `pdf.rs` (PDF pane).
-//! They are declared in `viewers/mod.rs`.
+//! Files: `latex_doc.rs` (which document, its PDF, compiling), `latex_bar.rs` (project bar,
+//! contents panel), `latex_ui.rs` (toast, confirm, status chip, problems panel), `latex_keys.rs`
+//! (snippets, `\ref`/`\input` under the pointer), `pdf.rs` (PDF pane).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,56 +16,48 @@ use leptos::html;
 use leptos::leptos_dom::helpers::{set_timeout_with_handle, TimeoutHandle};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{CompileResult, ExportResult, PdfLoc, SourceLoc};
+use notedeck_types::SourceLoc;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::HtmlElement;
 
-use super::editor_bridge::{EditorCallbacks, EditorConfig, EditorDiag, ensure_editor_loaded, EditorHandle};
-use super::latex_keys::LATEX_TOOLS;
-use super::latex_ui::{confirm_box, diag_error, toast, Chip, Diag, Problems, ProblemsPanel};
-use super::pdf::{pdf_api, PdfHandle, PdfSurface};
-use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
-use crate::tauri::{invoke, invoke_bytes, invoke_unit, refresh_latex_tables, NoArgs};
-use crate::util::{base_name, icon, storage_get, storage_set};
 use super::disk::{Disk, DiskApi};
-use super::text_util::{read_text, NOT_UTF8};
+use super::editor_bridge::{ensure_editor_loaded, EditorCallbacks, EditorConfig, EditorDiag, EditorHandle};
+use super::latex_bar::{EditActions, Layout, OutlinePanel, OutsideNotice, TexBar};
+use super::latex_doc::Doc;
+use super::latex_keys::{target_at, LATEX_TOOLS};
+use super::latex_ui::{toast, Diag, ProblemsPanel};
+use super::pdf::{pdf_api, PdfSurface};
+use super::text_util::NOT_UTF8;
+use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
+use crate::tauri::{invoke, refresh_latex_tables};
+use crate::util::{storage_get, storage_set};
 
 /// ms after the last keystroke before a quick compile.
 const QUICK_DELAY: u64 = 900;
+/// Below this width the source and the PDF don't fit side by side.
+const MIN_SPLIT_WIDTH: f64 = 560.0;
+const SPLIT_KEY: &str = "ndTexSplit";
+const LAYOUT_KEY: &str = "ndTexLayout";
+const DEFAULT_SPLIT: f64 = 50.0;
 
-const FIRST_RUN_TEXT: &str = "Downloading LaTeX packages (first time only, may take a few minutes)…";
-
-thread_local! {
-    /// Asked once per app session (`latex_first_run`); Some(false) once Tectonic has run.
-    static FIRST_RUN: Cell<Option<bool>> = const { Cell::new(None) };
+#[wasm_bindgen(module = "/src/viewers/latex_glue.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = observeWidth)]
+    fn observe_width(el: &web_sys::Element, cb: &Closure<dyn FnMut(f64)>) -> js_sys::Function;
+    #[wasm_bindgen(js_name = lineAtPoint)]
+    fn line_at_point(x: f64, y: f64) -> JsValue;
+    #[wasm_bindgen(js_name = lineAtCaret)]
+    fn line_at_caret() -> JsValue;
 }
 
-async fn first_run_pending() -> bool {
-    if let Some(v) = FIRST_RUN.with(|f| f.get()) {
-        return v;
+/// What the `[line text, column]` pair of latex_glue.js points to.
+fn target_of(v: JsValue) -> Option<(&'static str, String)> {
+    if v.is_null() || v.is_undefined() {
+        return None;
     }
-    let v = invoke::<_, bool>("latex_first_run", &NoArgs {}).await.unwrap_or(false);
-    FIRST_RUN.with(|f| f.set(Some(v)));
-    v
-}
-
-fn first_run_done() {
-    FIRST_RUN.with(|f| f.set(Some(false)));
-}
-
-async fn load_pdf(pdf: &PdfHandle, job: &str) -> Result<(), String> {
-    let bytes = invoke_bytes("latex_pdf", &json!({ "job": job })).await?;
-    pdf.reload(&bytes).await.map(|_| ())
-}
-
-/// Current job id and main file of the last compile.
-#[derive(Clone, Default)]
-struct JobState {
-    job: Option<String>,
-    main: String,
-    redirected: bool,
+    let a = js_sys::Array::from(&v);
+    target_at(&a.get(0).as_string()?, a.get(1).as_f64()? as usize)
 }
 
 fn request_frame(f: impl FnOnce() + 'static) {
@@ -77,68 +67,19 @@ fn request_frame(f: impl FnOnce() + 'static) {
     }
 }
 
-fn cancel_job(job: Option<String>) {
-    if let Some(job) = job {
-        spawn_local(async move {
-            let _ = invoke_unit("latex_cancel", &json!({ "job": job })).await;
-        });
-    }
-}
-
-/// "Export PDF" button of the preview toolbar.
-fn export_button(root: u32, state: Rc<RefCell<JobState>>, disabled: RwSignal<bool>) -> impl IntoView {
-    let on_click = move |_| {
-        let (job, main) = {
-            let s = state.borrow();
-            (s.job.clone(), s.main.clone())
-        };
-        let Some(job) = job else { return };
-        spawn_local(async move {
-            let run = async {
-                let mut r: ExportResult = invoke("latex_export", &json!({ "root": root, "main": main, "job": job, "overwrite": false })).await?;
-                if !r.written {
-                    let ok = confirm_box("Replace PDF?", &format!("“{}” already exists. Replace it with the compiled PDF?", r.path), "Replace").await;
-                    if !ok {
-                        return Ok(None);
-                    }
-                    r = invoke("latex_export", &json!({ "root": root, "main": main, "job": job, "overwrite": true })).await?;
-                }
-                Ok::<_, String>(Some(r.path))
-            };
-            match run.await {
-                Ok(Some(p)) => toast(&format!("Exported {p}"), "info"),
-                Ok(None) => {}
-                Err(e) => toast(&format!("Export failed: {e}"), "error"),
-            }
-        });
-    };
-    view! {
-        <button class="btn small" title="Save the PDF next to the .tex file" disabled=move || disabled.get() on:click=on_click>
-            <span inner_html=icon("import", "")></span>
-            <span>"Export PDF"</span>
-        </button>
-    }
-}
-
 /// SyncTeX: Ctrl+click in the PDF -> source location (capture phase on the preview element).
 /// Returns the function that removes the listener.
-fn wire_inverse_search(
-    host: &web_sys::Element,
-    root: u32,
-    pdf: PdfHandle,
-    get_job: Rc<dyn Fn() -> Option<String>>,
-    on_location: Rc<dyn Fn(SourceLoc)>,
-) -> Box<dyn FnOnce()> {
+fn wire_inverse_search(host: &web_sys::Element, doc: Rc<Doc>, on_location: Rc<dyn Fn(SourceLoc)>) -> Box<dyn FnOnce()> {
     let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
         if !(e.ctrl_key() || e.meta_key()) {
             return;
         }
-        let Some(job) = get_job() else { return };
+        let Some(job) = doc.job() else { return };
         let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-        let Some((page, x, y)) = pdf.inverse_at(e.client_x() as f64, e.client_y() as f64, &target) else { return };
+        let Some((page, x, y)) = doc.pdf.inverse_at(e.client_x() as f64, e.client_y() as f64, &target) else { return };
         e.prevent_default();
         e.stop_propagation();
-        let on_location = on_location.clone();
+        let (on_location, root) = (on_location.clone(), doc.ctx.root);
         spawn_local(async move {
             match invoke::<_, Option<SourceLoc>>("latex_inverse", &json!({ "root": root, "job": job, "page": page, "x": x, "y": y })).await {
                 Ok(Some(loc)) => on_location(loc),
@@ -154,234 +95,151 @@ fn wire_inverse_search(
     })
 }
 
-/// SyncTeX: show a source line in the PDF and flash a marker there.
-async fn forward_search(root: u32, pdf: &PdfHandle, job: &str, path: &str, line: u32) {
-    let loc = match invoke::<_, Option<PdfLoc>>("latex_forward", &json!({ "root": root, "job": job, "path": path, "line": line })).await {
-        Ok(l) => l,
-        Err(e) => {
-            toast(&e, "error");
-            return;
-        }
-    };
-    match loc {
-        None => toast("This line has no position in the PDF", "info"),
-        Some(l) => {
-            pdf.show_location(l.page, l.x, l.y, l.width, l.height);
-        }
-    }
-}
-
 // ------------------------------------------------------------------ view mode
 
-struct ViewState {
-    ctx: ViewerCtx,
-    path: RefCell<String>,
-    job: Rc<RefCell<JobState>>,
-    destroyed: Cell<bool>,
-    pdf: PdfHandle,
-    chip: Chip,
-    problems: Problems,
-    export_disabled: RwSignal<bool>,
-    cleanup: RefCell<Vec<Box<dyn FnOnce()>>>,
-}
-
-impl ViewState {
-    async fn run(self: Rc<Self>) {
-        let first = first_run_pending().await;
-        self.chip.set("busy", if first { FIRST_RUN_TEXT } else { "Compiling…" });
-        let path = self.path.borrow().clone();
-        let r: Result<CompileResult, String> = async {
-            let content = read_text(self.ctx.root, &path).await?;
-            invoke("latex_compile", &json!({ "root": self.ctx.root, "path": path, "content": content, "full": true })).await
-        }
-        .await;
-        let r = match r {
-            Ok(r) => r,
-            Err(e) => {
-                if self.destroyed.get() {
-                    return;
-                }
-                self.chip.set("fail", "Failed");
-                self.problems.show(vec![diag_error(e.clone())], "");
-                self.pdf.set_placeholder(&e);
-                return;
-            }
-        };
-        if r.engine == "tectonic" {
-            first_run_done();
-        }
-        if self.destroyed.get() || r.cancelled {
-            return;
-        }
-        *self.job.borrow_mut() = JobState { job: Some(r.job.clone()), main: r.main.clone(), redirected: r.redirected };
-        self.problems.show(r.diagnostics.clone(), &r.log);
-        if r.has_pdf {
-            if let Err(e) = load_pdf(&self.pdf, &r.job).await {
-                self.pdf.set_placeholder(&e);
-            }
-            self.export_disabled.try_set(false);
-        } else {
-            self.pdf.set_placeholder("No PDF — see the problems below.");
-        }
-        self.chip.set(if r.ok { "ok" } else { "fail" }, &format!("{} · {:.1}s", r.engine, r.ms as f64 / 1000.0));
-    }
-
-    fn destroy(&self) {
-        self.destroyed.set(true);
-        for f in self.cleanup.borrow_mut().drain(..) {
-            f();
-        }
-        cancel_job(self.job.borrow().job.clone());
-        self.pdf.destroy();
-    }
-}
-
-/// Read-only compiled view of a `.tex` file (latex.js `latexView`).
+/// Read-only compiled view of a `.tex` file.
 #[component]
 pub fn LatexView(ctx: ViewerCtx) -> impl IntoView {
-    let pdf = PdfHandle::new();
-    pdf.set_on_find(ctx.on_find_count.clone());
-    pdf.set_placeholder("Compiling…");
-    let st = Rc::new(ViewState {
-        path: RefCell::new(ctx.path.clone()),
-        ctx: ctx.clone(),
-        job: Rc::new(RefCell::new(JobState { main: ctx.path.clone(), ..Default::default() })),
-        destroyed: Cell::new(false),
-        pdf: pdf.clone(),
-        chip: Chip::new(),
-        problems: Problems::new(),
-        export_disabled: RwSignal::new(true),
-        cleanup: RefCell::new(Vec::new()),
-    });
-
-    let mut api = pdf_api(&pdf);
+    let doc = Doc::new(&ctx);
+    let mut api = pdf_api(&doc.pdf);
     api.can_edit = true;
     {
-        let st = st.clone();
-        api.set_path = Some(Rc::new(move |p| *st.path.borrow_mut() = p));
+        let doc = doc.clone();
+        api.set_path = Some(Rc::new(move |p| *doc.path.borrow_mut() = p));
     }
     (ctx.register)(api);
 
+    let off: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::default();
     let preview_ref = NodeRef::<html::Div>::new();
-    let extra: Rc<dyn Fn() -> AnyView> = {
-        let st = st.clone();
-        Rc::new(move || {
-            let recompile = {
-                let st = st.clone();
-                move |_| {
-                    spawn_local(st.clone().run());
-                }
-            };
-            view! {
-                {st.chip.view()}
-                <button class="icon-btn" title="Recompile" inner_html=icon("refresh", "") on:click=recompile></button>
-                {export_button(st.ctx.root, st.job.clone(), st.export_disabled)}
-            }
-            .into_any()
-        })
-    };
-
-    let on_pick: Rc<dyn Fn(Diag)> = {
-        let st = st.clone();
-        Rc::new(move |d: Diag| {
-            if let Some(line) = d.line {
-                let path = d.path.clone().unwrap_or_else(|| st.path.borrow().clone());
-                (st.ctx.open_file)(path, Some(line));
-            }
-        })
-    };
-
     {
-        let st = st.clone();
+        let (doc, off) = (doc.clone(), off.clone());
         preview_ref.on_load(move |el| {
-            let s2 = st.clone();
-            let off = wire_inverse_search(
-                &el,
-                st.ctx.root,
-                st.pdf.clone(),
-                Rc::new(move || s2.job.borrow().job.clone()),
-                Rc::new({
-                    let st = st.clone();
-                    move |loc: SourceLoc| (st.ctx.open_file)(loc.path, Some(loc.line))
-                }),
-            );
-            st.cleanup.borrow_mut().push(off);
+            let open = doc.ctx.open_file.clone();
+            *off.borrow_mut() = Some(wire_inverse_search(&el, doc.clone(), Rc::new(move |loc: SourceLoc| open(loc.path, Some(loc.line)))));
         });
     }
-    spawn_local(st.clone().run());
+    spawn_local(doc.clone().open());
+    let held = StoredValue::new_local((doc.clone(), off));
+    on_cleanup(move || {
+        held.with_value(|(d, off)| {
+            if let Some(f) = off.borrow_mut().take() {
+                f();
+            }
+            d.destroy();
+        })
+    });
 
-    let st_c: StoredValue<Rc<ViewState>, LocalStorage> = StoredValue::new_local(st.clone());
-    on_cleanup(move || st_c.with_value(|s| s.destroy()));
-
+    let on_pick: Rc<dyn Fn(Diag)> = {
+        let doc = doc.clone();
+        Rc::new(move |d: Diag| {
+            if d.line.is_some() {
+                (doc.ctx.open_file)(d.path.clone().unwrap_or_else(|| doc.path()), d.line);
+            }
+        })
+    };
+    let go: Rc<dyn Fn(String, u32)> = {
+        let doc = doc.clone();
+        Rc::new(move |path, line| doc.show_line(path, line))
+    };
     view! {
-        <div class="tex-view">
-            <div class="tex-view-pdf" node_ref=preview_ref>
-                <PdfSurface handle=pdf.clone() compact=true extra=extra/>
+        <div class="tex-wrap">
+            <TexBar doc=doc.clone() edit=None on_pick=on_pick.clone()/>
+            <div class="tex-body">
+                <OutlinePanel doc=doc.clone() cursor=RwSignal::new(0) go=go/>
+                <div class="tex-view">
+                    <OutsideNotice doc=doc.clone()/>
+                    <div class="tex-view-pdf" node_ref=preview_ref>
+                        <PdfSurface handle=doc.pdf.clone() compact=true/>
+                    </div>
+                    <ProblemsPanel state=doc.problems on_pick=on_pick/>
+                </div>
             </div>
-            <ProblemsPanel state=st.problems on_pick=on_pick/>
         </div>
     }
 }
 
 // ------------------------------------------------------------------ edit mode
 
-struct Last {
-    content: String,
-    full: bool,
-    settled: bool,
-}
-
-struct EdState {
-    path: String,
-    original: String,
-    last: Option<Last>,
-    seq: u32,
-    has_pdf: bool,
-}
-
 struct Ed {
     ctx: ViewerCtx,
-    pdf: PdfHandle,
-    job: Rc<RefCell<JobState>>,
-    st: RefCell<EdState>,
+    doc: Rc<Doc>,
+    /// The file as it was last read or saved.
+    original: RefCell<String>,
     disk: Rc<Disk>,
-    wrap_ref: NodeRef<html::Div>,
-    editor_host_ref: NodeRef<html::Div>,
+    host_ref: NodeRef<html::Div>,
     preview_ref: NodeRef<html::Div>,
+    body_ref: NodeRef<html::Div>,
     editor: RefCell<Option<EditorHandle>>,
     timer: RefCell<Option<TimeoutHandle>>,
     destroyed: Cell<bool>,
-    inited: Cell<bool>,
     cleanup: RefCell<Vec<Box<dyn FnOnce()>>>,
-    chip: Chip,
-    problems: Problems,
-    export_disabled: RwSignal<bool>,
     wrap_on: RwSignal<bool>,
+    layout: RwSignal<Layout>,
+    narrow: RwSignal<bool>,
+    /// Width of the source pane in percent.
+    split: RwSignal<f64>,
+    cursor: RwSignal<u32>,
+    error: RwSignal<Option<String>>,
 }
 
 impl Ed {
-    fn is_wrapping(&self) -> bool {
-        self.wrap_on.get_untracked()
+    fn editor(&self) -> Option<EditorHandle> {
+        self.editor.borrow().clone()
     }
 
     fn set_wrap(&self, on: bool) {
         self.wrap_on.set(on);
         storage_set("ndTexWrap", if on { "1" } else { "0" });
-        if let Some(ed) = self.editor.borrow().as_ref() {
+        if let Some(ed) = self.editor() {
             ed.set_wrap(on);
         }
     }
 
+    fn set_layout(&self, l: Layout) {
+        self.layout.set(l);
+        storage_set(LAYOUT_KEY, l.name());
+        if l != Layout::Pdf {
+            if let Some(ed) = self.editor() {
+                ed.focus();
+            }
+        }
+    }
+
+    /// The layout on screen: a narrow pane shows the source instead of both.
+    fn shown_layout(&self) -> Layout {
+        match self.layout.get() {
+            Layout::Split if self.narrow.get() => Layout::Source,
+            l => l,
+        }
+    }
+
     fn goto_line(&self, line: u32) {
-        if let Some(ed) = self.editor.borrow().as_ref() {
+        if self.layout.get_untracked() == Layout::Pdf {
+            self.set_layout(Layout::Split);
+        }
+        if let Some(ed) = self.editor() {
             ed.reveal_line(line.max(1));
+            ed.focus();
+            self.cursor.set(line.max(1));
+        }
+    }
+
+    /// Open a place of the project in the editor.
+    fn goto(&self, path: &str, line: Option<u32>) {
+        if path != self.doc.path() {
+            if self.layout.get_untracked() == Layout::Pdf {
+                self.set_layout(Layout::Split);
+            }
+            (self.ctx.open_file)(path.to_string(), line);
+        } else if let Some(l) = line {
+            self.goto_line(l);
         }
     }
 
     // --- editing
 
-    fn apply_tool_idx(&self, idx: usize) {
-        let Some(ed) = self.editor.borrow().clone() else { return };
+    fn apply_tool(&self, idx: usize) {
+        let Some(ed) = self.editor() else { return };
         let Some(t) = LATEX_TOOLS.get(idx) else { return };
         let sel = ed.get_selection_text();
         let body = if sel.is_empty() { t.ph } else { sel.as_str() };
@@ -391,17 +249,14 @@ impl Ed {
     }
 
     fn on_change(self: &Rc<Self>, value: &str) {
-        (self.ctx.on_dirty)(value != self.st.borrow().original);
+        (self.ctx.on_dirty)(value != *self.original.borrow());
         self.clear_timer();
-        // Chapters too: their compile builds the whole document with this unsaved text.
-        let me = self.clone();
-        let t = set_timeout_with_handle(
-            move || {
-                spawn_local(async move { me.compile(false).await });
-            },
-            Duration::from_millis(QUICK_DELAY),
-        )
-        .ok();
+        // The PDF doesn't show a file outside the document: nothing to update.
+        if !self.doc.included() || self.doc.main().is_none() && self.doc.project.with_untracked(|p| p.is_some()) {
+            return;
+        }
+        let doc = self.doc.clone();
+        let t = set_timeout_with_handle(move || spawn_local(doc.compile(false)), Duration::from_millis(QUICK_DELAY)).ok();
         *self.timer.borrow_mut() = t;
     }
 
@@ -411,33 +266,9 @@ impl Ed {
         }
     }
 
-    /// "Clean": remove the build cache and the .aux/.log/... files next to the source.
-    fn purge(self: &Rc<Self>) {
-        let me = self.clone();
-        spawn_local(async move {
-            let path = me.st.borrow().path.clone();
-            let (job, main) = {
-                let j = me.job.borrow();
-                (j.job.clone(), j.main.clone())
-            };
-            let main = (!main.is_empty()).then_some(main);
-            let files = match invoke::<_, Vec<String>>("latex_aux_files", &json!({ "root": me.ctx.root, "path": path, "main": main })).await {
-                Ok(f) => f,
-                Err(e) => return toast(&format!("Clean failed: {e}"), "error"),
-            };
-            if !files.is_empty() {
-                let msg = format!("These files will be permanently deleted: {}", files.join(", "));
-                if !crate::dialogs::confirm_box("Delete temporary files?", &msg, "Delete", true).await {
-                    return;
-                }
-            }
-            let args = json!({ "root": me.ctx.root, "path": path, "main": main, "job": job, "files": files });
-            match invoke::<_, u32>("latex_purge", &args).await {
-                Ok(0) => toast("Nothing to clean", "info"),
-                Ok(n) => toast(&format!("Removed {n} temporary file{}", if n == 1 { "" } else { "s" }), "info"),
-                Err(e) => toast(&format!("Clean failed: {e}"), "error"),
-            }
-        });
+    fn compile_now(&self) {
+        self.clear_timer();
+        spawn_local(self.doc.clone().compile(true));
     }
 
     fn refresh_tables(self: &Rc<Self>) {
@@ -449,126 +280,62 @@ impl Ed {
                 return;
             }
             let _turn = me.disk.turn().await;
-            let path = me.st.borrow().path.clone();
+            let path = me.doc.path();
             match refresh_latex_tables(me.ctx.root, &path).await {
-                Ok(res) => {
-                    if res.updated_count > 0 {
-                        me.disk.accept(res.version);
-                        if let Some(ed) = me.editor.borrow().as_ref() {
-                            ed.set_value(&res.content, true);
-                        }
-                        me.st.borrow_mut().original = res.content;
-                        (me.ctx.on_dirty)(false);
-                        let s = if res.updated_count == 1 { "" } else { "s" };
-                        toast(&format!("Refreshed {} linked table{s}", res.updated_count), "info");
-                        me.compile(true).await;
-                    } else {
-                        toast("No linked % notedeck:table blocks found", "info");
+                Ok(res) if res.updated_count > 0 => {
+                    me.disk.accept(res.version);
+                    if let Some(ed) = me.editor() {
+                        ed.set_value(&res.content, true);
                     }
+                    *me.original.borrow_mut() = res.content;
+                    (me.ctx.on_dirty)(false);
+                    toast(&format!("Updated {} linked table{}", res.updated_count, if res.updated_count == 1 { "" } else { "s" }), "info");
+                    me.compile_now();
                 }
-                Err(e) => toast(&format!("Refresh tables failed: {e}"), "error"),
+                Ok(_) => toast("This file has no linked tables (% notedeck:table)", "info"),
+                Err(e) => toast(&format!("Can't update the tables: {e}"), "error"),
             }
         });
-    }
-
-    fn sync_line_to_pdf(&self, line: u32) {
-        let Some(job) = self.job.borrow().job.clone() else { return };
-        let path = self.st.borrow().path.clone();
-        let (root, pdf) = (self.ctx.root, self.pdf.clone());
-        spawn_local(async move { forward_search(root, &pdf, &job, &path, line).await });
     }
 
     fn sync_to_pdf(&self) {
-        let line = self.editor.borrow().as_ref().map(|e| e.get_cursor_line()).unwrap_or(1);
-        self.sync_line_to_pdf(line);
+        if self.shown_layout_untracked() == Layout::Source {
+            self.set_layout(if self.narrow.get_untracked() { Layout::Pdf } else { Layout::Split });
+        }
+        let line = self.editor().map_or(1, |e| e.get_cursor_line());
+        self.doc.show_line(self.doc.path(), line);
     }
 
-    // --- compile
+    fn shown_layout_untracked(&self) -> Layout {
+        untrack(|| self.shown_layout())
+    }
 
-    async fn compile(self: Rc<Self>, full: bool) {
-        self.clear_timer();
-        let my = {
-            let mut st = self.st.borrow_mut();
-            st.seq += 1;
-            st.seq
-        };
-        let Some(ed) = self.editor.borrow().clone() else { return };
-        let content = ed.get_value();
-        let first = first_run_pending().await;
-        self.chip.set("busy", if first { FIRST_RUN_TEXT } else if full { "Compiling…" } else { "Updating…" });
-        let path = self.st.borrow().path.clone();
-        let res: Result<CompileResult, String> =
-            invoke("latex_compile", &json!({ "root": self.ctx.root, "path": path, "content": content, "full": full })).await;
-        let r = match res {
-            Ok(r) => r,
-            Err(e) => {
-                if self.destroyed.get() || my != self.st.borrow().seq {
-                    return;
-                }
-                self.chip.set("fail", "Can't compile");
-                self.problems.show(vec![diag_error(e.clone())], "");
-                if !self.st.borrow().has_pdf {
-                    self.pdf.set_placeholder(&e);
-                }
-                return;
+    /// Open what a `\ref`, `\cite`, `\input`… points to.
+    fn follow(self: &Rc<Self>, target: (&'static str, String)) {
+        let me = self.clone();
+        spawn_local(async move {
+            if let Some(l) = me.doc.find_target(target.0, &target.1).await {
+                me.goto(&l.path, Some(l.line));
             }
-        };
-        if r.engine == "tectonic" {
-            first_run_done();
-        }
-        if self.destroyed.get() || my != self.st.borrow().seq || r.cancelled {
-            return;
-        }
-        *self.job.borrow_mut() = JobState { job: Some(r.job.clone()), main: r.main.clone(), redirected: r.redirected };
-        let settled = r.ok && !r.diagnostics.iter().any(|d| d.message.contains("undefined") || d.message.contains("Rerun"));
-        self.st.borrow_mut().last = Some(Last { content, full, settled });
-        if let Some(n) = &r.notice {
-            (self.ctx.set_status)(n.clone());
-        }
-        self.problems.show(r.diagnostics.clone(), &r.log);
-        let cur = self.st.borrow().path.clone();
-        let cm_diags: Vec<EditorDiag> = r
-            .diagnostics
-            .iter()
-            .filter(|d| d.path.as_ref().is_none_or(|p| *p == cur))
-            .filter_map(|d| {
-                Some(EditorDiag {
-                    line: Some(d.line?),
-                    severity: d.severity.clone(),
-                    message: d.message.clone(),
-                })
-            })
-            .collect();
-        if let Some(ed) = self.editor.borrow().as_ref() {
-            ed.set_diagnostics(&cm_diags);
-        }
-        let has_pdf = self.st.borrow().has_pdf;
-        if r.has_pdf && (r.ok || !has_pdf) {
-            match load_pdf(&self.pdf, &r.job).await {
-                Ok(()) => {
-                    self.st.borrow_mut().has_pdf = true;
-                    self.export_disabled.try_set(false);
-                }
-                Err(e) => {
-                    if !self.st.borrow().has_pdf {
-                        self.pdf.set_placeholder(&e);
-                    }
-                }
-            }
-        } else if !r.has_pdf && !has_pdf {
-            self.pdf.set_placeholder("No PDF yet — fix the problems on the left.");
-        }
-        if self.destroyed.get() || my != self.st.borrow().seq {
-            return;
-        }
-        let secs = format!("{:.1}s", r.ms as f64 / 1000.0);
-        let where_ = if r.redirected { format!(" · {}", base_name(&r.main)) } else { String::new() };
-        self.chip.set(if r.ok { "ok" } else { "fail" }, &format!("{}{where_} · {secs}", r.engine));
-        self.chip.title.try_set(if r.redirected {
-            format!("This file is part of {}: the whole document is compiled, with your unsaved changes here included.", r.main)
-        } else {
-            String::new()
         });
+    }
+
+    fn follow_cursor(self: &Rc<Self>) {
+        match target_of(line_at_caret()) {
+            Some(t) => self.follow(t),
+            None => toast("Put the cursor in an \\input, \\ref or \\cite first", "info"),
+        }
+    }
+
+    fn show_diagnostics(&self, all: &[Diag]) {
+        let Some(ed) = self.editor() else { return };
+        let cur = self.doc.path();
+        let own: Vec<EditorDiag> = all
+            .iter()
+            .filter(|d| d.path.as_ref().is_some_and(|p| *p == cur))
+            .filter_map(|d| Some(EditorDiag { line: Some(d.line?), severity: d.severity.clone(), message: d.message.clone() }))
+            .collect();
+        ed.set_diagnostics(&own);
     }
 
     async fn save(self: Rc<Self>) -> Result<bool, String> {
@@ -576,106 +343,97 @@ impl Ed {
             return Ok(false);
         }
         let turn = self.disk.turn().await;
-        let ed = self.editor.borrow().clone().ok_or("editor is closed")?;
+        let ed = self.editor().ok_or("editor is closed")?;
         let content = ed.get_value();
-        let path = self.st.borrow().path.clone();
-        self.disk.write_text(&path, &content).await?;
+        self.disk.write_text(&self.doc.path(), &content).await?;
         drop(turn);
-        self.st.borrow_mut().original = content.clone();
+        *self.original.borrow_mut() = content.clone();
         (self.ctx.on_dirty)(ed.get_value() != content);
-        // Skip the full compile when the quick one already settled this exact text.
-        let skip = {
-            let st = self.st.borrow();
-            st.last.as_ref().is_some_and(|l| l.content == content && (l.full || l.settled))
-        };
-        if !skip || self.job.borrow().redirected {
-            let me = self.clone();
-            spawn_local(async move { me.compile(true).await });
-        }
+        self.clear_timer();
+        // Compiles only if the preview hasn't already settled this text.
+        spawn_local(self.doc.clone().open());
         Ok(true)
     }
 
     // --- lifecycle
 
-    fn init(self: &Rc<Self>, tries: u32) {
-        if self.destroyed.get() || self.inited.get() {
+    /// Load the text and mount the editor. The PDF doesn't wait for it.
+    async fn load(self: Rc<Self>) {
+        let text = match ensure_editor_loaded(false).await {
+            Ok(()) => self.disk.read_text(&self.doc.path()).await,
+            Err(e) => Err(format!("The editor failed to load: {e}")),
+        };
+        if self.destroyed.get() {
             return;
         }
-        let (Some(host), Some(preview)) = (self.editor_host_ref.get_untracked(), self.preview_ref.get_untracked()) else {
-            if tries < 30 {
-                let me = self.clone();
-                request_frame(move || me.init(tries + 1));
-            }
-            return;
-        };
-        self.inited.set(true);
+        let mounted = text.and_then(|t| {
+            let host = self.host_ref.get_untracked().ok_or("The editor failed to load")?;
+            self.mount(host.unchecked_ref(), t)
+        });
+        if let Err(e) = mounted {
+            self.error.set(Some(e));
+            (self.ctx.register)(ViewerApi::default());
+        }
+    }
 
-        let initial_wrap = storage_get("ndTexWrap").as_deref() == Some("1");
-        self.wrap_on.set(initial_wrap);
-        let initial_text = self.st.borrow().original.clone();
-
+    fn mount(self: &Rc<Self>, host: &web_sys::Element, text: String) -> Result<(), String> {
+        *self.original.borrow_mut() = text.clone();
         let cfg = EditorConfig {
-            value: initial_text,
+            value: text,
             mode: "latex".into(),
             lang: Some("tex".into()),
             line_numbers: true,
-            wrap: initial_wrap,
+            wrap: self.wrap_on.get_untracked(),
             read_only: !self.disk.editable(),
             theme: self.ctx.theme.get_untracked(),
-            collab: (self.ctx.remote && self.disk.editable()).then(|| (self.ctx.root, self.st.borrow().path.clone())),
+            collab: (self.ctx.remote && self.disk.editable()).then(|| (self.ctx.root, self.doc.path())),
         };
-
-        let me_chg = self.clone();
-        let me_save = self.clone();
-        let me_line = self.clone();
+        let (me_chg, me_save, me_line) = (self.clone(), self.clone(), self.clone());
         let cbs = EditorCallbacks {
             on_change: Some(Rc::new(move |val: String| me_chg.on_change(&val))),
             on_save: Some(Rc::new(move || {
                 let me = me_save.clone();
                 spawn_local(async move {
                     if me.clone().save().await.is_err() {
-                        (me.ctx.request_save)();
+                        (me.ctx.request_save)(); // shows the error, or asks about a conflict
                     }
                 });
             })),
-            on_line_click: Some(Rc::new(move |line: u32| me_line.sync_line_to_pdf(line))),
+            on_line_click: Some(Rc::new(move |line: u32| me_line.doc.show_line(me_line.doc.path(), line))),
             ..Default::default()
         };
-
-        let ed = match EditorHandle::mount(host.unchecked_ref(), cfg, cbs) {
-            Ok(ed) => ed,
-            Err(e) => {
-                (self.ctx.set_status)(format!("Editor failed to load: {e}"));
-                return;
-            }
-        };
+        let ed = EditorHandle::mount(host, cfg, cbs).map_err(|e| format!("The editor failed to load: {e}"))?;
         *self.editor.borrow_mut() = Some(ed.clone());
+        self.ctx.track_editor(&ed);
+        // Problems of a build that was ready before the text.
+        self.show_diagnostics(&self.doc.problems.all());
+        if self.layout.get_untracked() != Layout::Pdf {
+            ed.focus();
+        }
+        self.register(&ed);
+        Ok(())
+    }
 
-        // SyncTeX inverse search (Ctrl+click in the PDF)
-        {
-            let (me, me2) = (self.clone(), self.clone());
-            let off = wire_inverse_search(
-                &preview,
-                self.ctx.root,
-                self.pdf.clone(),
-                Rc::new(move || me.job.borrow().job.clone()),
-                Rc::new(move |loc: SourceLoc| {
-                    if loc.path == me2.st.borrow().path {
-                        me2.goto_line(loc.line);
-                    } else {
-                        (me2.ctx.open_file)(loc.path, Some(loc.line));
-                    }
-                }),
-            );
+    fn wire(self: &Rc<Self>) {
+        if let Some(preview) = self.preview_ref.get_untracked() {
+            let me = self.clone();
+            let off = wire_inverse_search(&preview, self.doc.clone(), Rc::new(move |loc: SourceLoc| me.goto(&loc.path, Some(loc.line))));
             self.cleanup.borrow_mut().push(off);
         }
-
-        {
-            let me = self.clone();
-            spawn_local(async move { me.compile(true).await });
+        if let Some(body) = self.body_ref.get_untracked() {
+            let narrow = self.narrow;
+            let cb = Closure::<dyn FnMut(f64)>::new(move |w: f64| {
+                let n = w < MIN_SPLIT_WIDTH;
+                if narrow.try_get_untracked().is_some_and(|old| old != n) {
+                    narrow.set(n);
+                }
+            });
+            let stop = observe_width(&body, &cb);
+            self.cleanup.borrow_mut().push(Box::new(move || {
+                let _ = stop.call0(&JsValue::NULL);
+                drop(cb);
+            }));
         }
-        ed.focus();
-        self.register(&ed);
     }
 
     fn register(self: &Rc<Self>, ed: &EditorHandle) {
@@ -693,18 +451,19 @@ impl Ed {
         let me = self.clone();
         let goto: Rc<dyn Fn(u32)> = Rc::new(move |l| me.goto_line(l));
         let me = self.clone();
-        let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| me.st.borrow_mut().path = p);
+        let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| *me.doc.path.borrow_mut() = p);
         let (me1, me2, ed_get, ed_set) = (self.clone(), self.clone(), ed.clone(), ed.clone());
         let disk = DiskApi::text(
             self.ctx.root,
             self.disk.clone(),
-            Rc::new(move || me1.st.borrow().path.clone()),
+            Rc::new(move || me1.doc.path()),
             Rc::new(move || ed_get.get_value()),
             Rc::new(move |text| {
                 let text = text.replace("\r\n", "\n"); // the editor counts in \n
-                me2.st.borrow_mut().original = text.clone();
+                *me2.original.borrow_mut() = text.clone();
                 ed_set.set_value(&text, true);
                 (me2.ctx.on_dirty)(false);
+                spawn_local(me2.doc.clone().open());
             }),
         );
         if !self.disk.editable() {
@@ -722,6 +481,37 @@ impl Ed {
         });
     }
 
+    fn on_key(self: &Rc<Self>, e: &web_sys::KeyboardEvent) {
+        let modk = e.ctrl_key() || e.meta_key();
+        let k = e.key().to_lowercase();
+        let in_source = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|t| t.closest(".cm-content").ok().flatten().is_some());
+        let tool = LATEX_TOOLS.iter().position(|t| t.key.is_some_and(|c| k.len() == 1 && k.starts_with(c)));
+        if modk && k == "enter" {
+            self.compile_now();
+        } else if modk && e.alt_key() {
+            match e.code().as_str() {
+                "Digit1" => self.set_layout(Layout::Source),
+                "Digit2" => self.set_layout(Layout::Split),
+                "Digit3" => self.set_layout(Layout::Pdf),
+                "KeyO" => self.doc.toggle_outline(),
+                _ => return,
+            }
+        } else if modk && !e.shift_key() && k == "j" {
+            self.sync_to_pdf();
+        } else if k == "f12" && in_source {
+            self.follow_cursor();
+        } else if let (true, false, true, Some(i)) = (modk, e.shift_key(), in_source, tool) {
+            self.apply_tool(i);
+        } else {
+            return;
+        }
+        e.prevent_default();
+        e.stop_propagation();
+    }
+
     fn destroy(&self) {
         self.destroyed.set(true);
         self.clear_timer();
@@ -731,96 +521,51 @@ impl Ed {
         if let Some(ed) = self.editor.borrow_mut().take() {
             ed.destroy();
         }
-        cancel_job(self.job.borrow().job.clone());
-        self.pdf.destroy();
+        self.doc.destroy();
     }
 }
 
-/// Drag the gutter between source and preview (viewers.js `dragGutter`).
-fn drag_gutter(ev: web_sys::PointerEvent, wrap: HtmlElement) {
-    let Some(g) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-    let _ = g.set_pointer_capture(ev.pointer_id());
-    let r = wrap.get_bounding_client_rect();
-    let _ = wrap.class_list().add_1("dragging");
-    let mv_slot: Rc<RefCell<Option<Closure<dyn FnMut(web_sys::PointerEvent)>>>> = Rc::new(RefCell::new(None));
-    let w2 = wrap.clone();
-    let mv = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
-        let pct = (((e.client_x() as f64 - r.left()) / r.width()) * 100.0).clamp(20.0, 80.0);
-        let _ = w2.style().set_property("grid-template-columns", &format!("{pct}% 6px 1fr"));
-    });
-    let _ = g.add_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
-    *mv_slot.borrow_mut() = Some(mv);
-    let g2 = g.clone();
-    let slot = mv_slot.clone();
-    let up_slot: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
-    let up_slot2 = up_slot.clone();
-    let up = Closure::<dyn FnMut()>::new(move || {
-        let _ = wrap.class_list().remove_1("dragging");
-        if let Some(mv) = slot.borrow_mut().take() {
-            let _ = g2.remove_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
-        }
-        // This closure is still running, so free it on a later tick.
-        let up = up_slot2.borrow_mut().take();
-        spawn_local(async move { drop(up) });
-    });
-    let opts = web_sys::AddEventListenerOptions::new();
-    opts.set_once(true);
-    let _ = g.add_event_listener_with_callback_and_add_event_listener_options("pointerup", up.as_ref().unchecked_ref(), &opts);
-    *up_slot.borrow_mut() = Some(up);
-}
-
-/// Source editor with live PDF preview (latex.js `latexEditor`).
+/// Source editor with live PDF preview.
 #[component]
 pub fn LatexEditor(ctx: ViewerCtx) -> impl IntoView {
-    let loaded: RwSignal<Option<Result<String, String>>> = RwSignal::new(None);
-    let disk = Disk::new(ctx.root, String::new(), ctx.remote);
-    let disk_sv: StoredValue<Rc<Disk>, LocalStorage> = StoredValue::new_local(disk.clone());
-    {
-        let ctx = ctx.clone();
-        spawn_local(async move {
-            let r = match ensure_editor_loaded(false).await {
-                Ok(()) => disk.read_text(&ctx.path).await,
-                Err(e) => Err(format!("Editor failed to load: {e}")),
-            };
-            loaded.try_set(Some(r));
-        });
-    }
-    let ctx_sv: StoredValue<ViewerCtx, LocalStorage> = StoredValue::new_local(ctx);
-    move || match loaded.get() {
-        None => view! { <div class="empty-state"><p class="muted">"Loading…"</p></div> }.into_any(),
-        Some(Err(e)) => {
-            let ctx = ctx_sv.get_value();
-            (ctx.register)(ViewerApi::default());
-            view! { <div class="empty-state"><h2>{base_name(&ctx.path).to_string()}</h2><p class="muted">{e}</p></div> }.into_any()
-        }
-        Some(Ok(text)) => view! { <LatexEditorBody ctx=ctx_sv.get_value() text=text disk=disk_sv.get_value()/> }.into_any(),
-    }
-}
-
-#[component]
-fn LatexEditorBody(ctx: ViewerCtx, text: String, disk: Rc<Disk>) -> impl IntoView {
-    let pdf = PdfHandle::new();
-    pdf.set_on_find(ctx.on_find_count.clone());
-    pdf.set_placeholder("Compiling…");
+    let doc = Doc::new(&ctx);
+    let stored_split = storage_get(SPLIT_KEY).and_then(|s| s.parse::<f64>().ok()).filter(|p| (20.0..=80.0).contains(p));
     let ed = Rc::new(Ed {
-        pdf: pdf.clone(),
-        job: Rc::new(RefCell::new(JobState { main: ctx.path.clone(), ..Default::default() })),
-        st: RefCell::new(EdState { path: ctx.path.clone(), original: text, last: None, seq: 0, has_pdf: false }),
-        disk,
+        doc: doc.clone(),
         ctx: ctx.clone(),
-        wrap_ref: NodeRef::new(),
-        editor_host_ref: NodeRef::new(),
+        original: RefCell::new(String::new()),
+        disk: Disk::new(ctx.root, String::new(), ctx.remote),
+        host_ref: NodeRef::new(),
         preview_ref: NodeRef::new(),
+        body_ref: NodeRef::new(),
         editor: RefCell::new(None),
         timer: RefCell::new(None),
         destroyed: Cell::new(false),
-        inited: Cell::new(false),
         cleanup: RefCell::new(Vec::new()),
-        chip: Chip::new(),
-        problems: Problems::new(),
-        export_disabled: RwSignal::new(true),
-        wrap_on: RwSignal::new(false),
+        // Paragraphs are often one long line, so wrap unless told otherwise.
+        wrap_on: RwSignal::new(storage_get("ndTexWrap").as_deref() != Some("0")),
+        layout: RwSignal::new(Layout::from_name(&storage_get(LAYOUT_KEY).unwrap_or_default())),
+        narrow: RwSignal::new(false),
+        split: RwSignal::new(stored_split.unwrap_or(DEFAULT_SPLIT)),
+        cursor: RwSignal::new(1),
+        error: RwSignal::new(None),
     });
+    {
+        let (me, me2) = (Rc::downgrade(&ed), Rc::downgrade(&ed));
+        doc.set_hooks(
+            Rc::new(move || {
+                let me = me.upgrade()?;
+                let text = me.editor()?.get_value();
+                let changed = text != *me.original.borrow();
+                changed.then_some(text)
+            }),
+            Rc::new(move |d| {
+                if let Some(me) = me2.upgrade() {
+                    me.show_diagnostics(d);
+                }
+            }),
+        );
+    }
 
     // React to theme changes.
     {
@@ -828,132 +573,176 @@ fn LatexEditorBody(ctx: ViewerCtx, text: String, disk: Rc<Disk>) -> impl IntoVie
         let theme = ctx.theme;
         Effect::new(move |_| {
             let t = theme.get();
-            if let Some(me) = me.upgrade() {
-                if let Some(ed) = me.editor.borrow().as_ref() {
-                    ed.set_theme(&t);
-                }
+            if let Some(ed) = me.upgrade().and_then(|me| me.editor()) {
+                ed.set_theme(&t);
             }
         });
     }
     {
         let me = ed.clone();
-        request_frame(move || me.init(0));
+        ed.body_ref.on_load(move |_| {
+            let me = me.clone();
+            request_frame(move || {
+                if !me.destroyed.get() {
+                    me.wire();
+                }
+            });
+        });
     }
+    spawn_local(doc.clone().open());
+    spawn_local(ed.clone().load());
     let ed_c: StoredValue<Rc<Ed>, LocalStorage> = StoredValue::new_local(ed.clone());
     on_cleanup(move || ed_c.with_value(|e| e.destroy()));
 
     let on_pick: Rc<dyn Fn(Diag)> = {
         let ed = ed.clone();
-        Rc::new(move |d: Diag| {
-            let Some(line) = d.line else { return };
-            let cur = ed.st.borrow().path.clone();
-            match &d.path {
-                Some(p) if *p != cur => (ed.ctx.open_file)(p.clone(), Some(line)),
-                _ => ed.goto_line(line),
-            }
-        })
+        Rc::new(move |d: Diag| ed.goto(&d.path.clone().unwrap_or_else(|| ed.doc.path()), d.line))
     };
-    let extra: Rc<dyn Fn() -> AnyView> = {
+    let go: Rc<dyn Fn(String, u32)> = {
         let ed = ed.clone();
-        Rc::new(move || export_button(ed.ctx.root, ed.job.clone(), ed.export_disabled).into_any())
-    };
-
-    let tools = LATEX_TOOLS
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            if t.sep {
-                return view! { <span class="sep"></span> }.into_any();
-            }
-            let ed = ed.clone();
-            let on_click = move |_| ed.apply_tool_idx(i);
-            match (t.text, t.icon) {
-                (Some(text), _) => view! { <button class="icon-btn tex-btn" title=t.title on:click=on_click>{text}</button> }.into_any(),
-                (None, icon_name) => {
-                    let svg = icon(icon_name.unwrap_or("file"), "");
-                    view! { <button class="icon-btn" title=t.title inner_html=svg on:click=on_click></button> }.into_any()
-                }
+        Rc::new(move |path, line| {
+            // With only the PDF on screen, the contents navigate the PDF.
+            if ed.shown_layout_untracked() == Layout::Pdf {
+                ed.doc.show_line(path, line);
+            } else {
+                ed.goto(&path, Some(line));
             }
         })
-        .collect_view();
+    };
 
-    let (e_comp, e_sync, e_wrap, e_drag, e_key, e_tbl) =
-        (ed.clone(), ed.clone(), ed.clone(), ed.clone(), ed.clone(), ed.clone());
-    let e_purge = ed.clone();
-    let wrap_on = ed.wrap_on;
-    let chip_view = ed.chip.view();
+    let layout = Signal::derive(move || ed_c.try_with_value(|e| e.shown_layout()).unwrap_or(Layout::Split));
+    let act = |f: fn(&Rc<Ed>)| {
+        let ed = ed.clone();
+        Rc::new(move || f(&ed)) as Rc<dyn Fn()>
+    };
+    let actions = EditActions {
+        tool: {
+            let ed = ed.clone();
+            Rc::new(move |i| ed.apply_tool(i))
+        },
+        sync: act(|e| e.sync_to_pdf()),
+        definition: act(|e| e.follow_cursor()),
+        tables: act(|e| e.refresh_tables()),
+        toggle_wrap: act(|e| e.set_wrap(!e.wrap_on.get_untracked())),
+        wrap: ed.wrap_on,
+        layout,
+        narrow: ed.narrow,
+        set_layout: {
+            let ed = ed.clone();
+            Rc::new(move |l| ed.set_layout(l))
+        },
+    };
+
+    // The divider: drag, arrow keys, double-click to reset.
+    let (split, body_ref) = (ed.split, ed.body_ref);
+    let dragging = RwSignal::new(false);
+    let split_ref = NodeRef::<html::Div>::new();
+    let set_split = move |p: f64| split.set(p.clamp(20.0, 80.0));
+    let store_split = move || storage_set(SPLIT_KEY, &format!("{:.1}", split.get_untracked()));
+    let on_move = move |e: web_sys::PointerEvent| {
+        if !dragging.get_untracked() {
+            return;
+        }
+        if let Some(w) = split_ref.get_untracked() {
+            let r = w.get_bounding_client_rect();
+            set_split((e.client_x() as f64 - r.left()) / r.width() * 100.0);
+        }
+    };
+    let on_up = move |_| {
+        if dragging.get_untracked() {
+            dragging.set(false);
+            store_split();
+        }
+    };
+
+    let (e_key, e_down, e_cur) = (ed.clone(), ed.clone(), ed.clone());
+    let follow_at = |e: &web_sys::MouseEvent| {
+        (e.button() == 0 && (e.ctrl_key() || e.meta_key())).then(|| target_of(line_at_point(e.client_x() as f64, e.client_y() as f64))).flatten()
+    };
+    let track = move || {
+        if let Some(l) = e_cur.editor().map(|e| e.get_cursor_line()) {
+            if e_cur.cursor.get_untracked() != l {
+                e_cur.cursor.set(l);
+            }
+        }
+    };
+    let track2 = track.clone();
+    let error = ed.error;
 
     view! {
-        <div
-            class="split tex-split"
-            node_ref=ed.wrap_ref
-            on:keydown:capture=move |e: web_sys::KeyboardEvent| {
-                let modk = e.ctrl_key() || e.meta_key();
-                if modk && e.key() == "Enter" {
-                    e.prevent_default();
-                    e.stop_propagation();
-                    let me = e_key.clone();
-                    spawn_local(async move { me.compile(true).await });
-                } else if modk && !e.shift_key() && e.key().to_lowercase() == "j" {
-                    e.prevent_default();
-                    e.stop_propagation();
-                    e_key.sync_to_pdf();
-                }
-            }
-        >
-            <div class="split-edit">
-                <div class="edit-tools">
-                    {tools}
-                    <span class="grow"></span>
-                    <button
-                        class="icon-btn tex-btn"
-                        class:active=move || wrap_on.get()
-                        title=move || {
-                            if wrap_on.get() {
-                                "Disable line wrapping"
-                            } else {
-                                "Wrap long lines"
+        <div class="tex-wrap" on:keydown:capture=move |e: web_sys::KeyboardEvent| e_key.on_key(&e)>
+            <TexBar doc=doc.clone() edit=Some(actions) on_pick=on_pick.clone()/>
+            <div class="tex-body" node_ref=body_ref>
+                <OutlinePanel doc=doc.clone() cursor=ed.cursor go=go/>
+                <div
+                    class=move || format!("tex-split layout-{}", layout.get().name())
+                    class:dragging=move || dragging.get()
+                    style=move || format!("--tex-split:{:.2}%", split.get())
+                    node_ref=split_ref
+                >
+                    <div class="split-edit">
+                        <OutsideNotice doc=doc.clone()/>
+                        <div
+                            class="tex-edit-area editor nd-cm-host"
+                            node_ref=ed.host_ref
+                            // Ctrl+click on \ref, \cite, \input… opens what it points to; elsewhere it
+                            // shows the line in the PDF (the editor's own handler).
+                            on:mousedown:capture=move |e: web_sys::MouseEvent| {
+                                if follow_at(&e).is_some() {
+                                    e.prevent_default();
+                                    e.stop_propagation();
+                                }
                             }
+                            on:click:capture=move |e: web_sys::MouseEvent| {
+                                if let Some(t) = follow_at(&e) {
+                                    e.prevent_default();
+                                    e.stop_propagation();
+                                    e_down.follow(t);
+                                }
+                            }
+                            on:keyup=move |_| track()
+                            on:mouseup=move |_| track2()
+                        ></div>
+                        {move || error.get().map(|e| view! { <div class="empty-state tex-load-error"><p class="muted">{e}</p></div> })}
+                        <ProblemsPanel state=doc.problems on_pick=on_pick/>
+                    </div>
+                    <div
+                        class="split-gutter"
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize the source and the PDF"
+                        aria-valuenow=move || format!("{:.0}", split.get())
+                        title="Drag to resize, double-click to reset"
+                        tabindex="0"
+                        on:pointerdown=move |e: web_sys::PointerEvent| {
+                            if let Some(g) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
+                                let _ = g.set_pointer_capture(e.pointer_id());
+                            }
+                            e.prevent_default();
+                            dragging.set(true);
                         }
-                        on:click=move |_| {
-                            let on = !e_wrap.is_wrapping();
-                            e_wrap.set_wrap(on)
+                        on:pointermove=on_move
+                        on:pointerup=on_up
+                        on:pointercancel=on_up
+                        on:dblclick=move |_| {
+                            set_split(DEFAULT_SPLIT);
+                            store_split();
                         }
-                    >"Wrap"</button>
-                    {chip_view}
-                    <button
-                        class="icon-btn tex-btn"
-                        title="Refresh linked % notedeck:table blocks from Excel/CSV"
-                        on:click=move |_| e_tbl.refresh_tables()
-                    >"Tables"</button>
-                    <button
-                        class="icon-btn tex-btn"
-                        title="Delete temporary files: NoteDeck's build cache and, after asking, .aux, .log, .synctex.gz… next to this file (sources, PDFs and .bbl are kept)"
-                        on:click=move |_| e_purge.purge()
-                    >"Clean"</button>
-                    <button class="icon-btn" title="Show this line in the PDF (Ctrl+J)" inner_html=icon("arrowRight", "") on:click=move |_| e_sync.sync_to_pdf()></button>
-                    <button
-                        class="btn small primary"
-                        title="Compile now (Ctrl+Enter)"
-                        on:click=move |_| {
-                            let me = e_comp.clone();
-                            spawn_local(async move { me.compile(true).await });
+                        on:keydown=move |e: web_sys::KeyboardEvent| {
+                            let step = match e.key().as_str() {
+                                "ArrowLeft" => -2.0,
+                                "ArrowRight" => 2.0,
+                                _ => return,
+                            };
+                            e.prevent_default();
+                            set_split(split.get_untracked() + step);
+                            store_split();
                         }
-                    >"Compile"</button>
+                    ></div>
+                    <div class="split-preview" node_ref=ed.preview_ref>
+                        <PdfSurface handle=doc.pdf.clone() compact=true/>
+                    </div>
                 </div>
-                <div class="tex-edit-area editor nd-cm-host" node_ref=ed.editor_host_ref></div>
-                <ProblemsPanel state=ed.problems on_pick=on_pick/>
-            </div>
-            <div
-                class="split-gutter"
-                on:pointerdown=move |e| {
-                    if let Some(w) = e_drag.wrap_ref.get_untracked() {
-                        drag_gutter(e, w.unchecked_into());
-                    }
-                }
-            ></div>
-            <div class="split-preview" node_ref=ed.preview_ref>
-                <PdfSurface handle=pdf compact=true extra=extra/>
             </div>
         </div>
     }

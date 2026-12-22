@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permissions for the NoteDeck windows",
   "windows": ["main", "tab-*"],
-  "permissions": ["core:default", "dialog:default", "opener:default"]
+  "permissions": ["core:default", "core:window:allow-destroy", "core:window:allow-set-fullscreen", "dialog:default", "opener:default"]
 }

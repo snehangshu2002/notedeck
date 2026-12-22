@@ -1,149 +1,348 @@
-//! Settings modal and custom themes (port of the settings section of `ui/app.js`).
+//! Settings panel and custom themes. Every change applies and is saved right away, so there is
+//! no "Save" button: the page behind the panel is the preview.
 
 use leptos::prelude::*;
 use serde_json::json;
+use wasm_bindgen::JsCast;
 
-use crate::dialogs::{confirm_box, modal, Btn, Field, ModalSpec};
-use crate::state::{Current, Store};
+use crate::dialogs::{confirm_box, focused, prompt_try, refocus, settings_signal, trap_tab, Field};
+use crate::state::{use_store, Current, Store, Target};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
-use crate::theme::{custom_theme, custom_themes};
-use crate::util::{esc, toast};
+use crate::theme::custom_themes;
+use crate::util::{icon_view, query, spawn, timeout, toast, toast_err};
 use notedeck_types::{Config, CustomTheme, EngineInfo};
 
-enum SettingsNext {
-    Done,
-    Again,
+const SECTIONS: &[(&str, &str, &str)] = &[
+    ("appearance", "Appearance", "eye"),
+    ("editor", "Editor", "edit"),
+    ("latex", "LaTeX", "tex"),
+    ("libraries", "Libraries", "library"),
+];
+const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
+
+thread_local! {
+    static OPENER: std::cell::RefCell<Option<web_sys::HtmlElement>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn is_open() -> bool {
+    settings_signal().get_untracked().is_some()
+}
+
+pub fn close() {
+    if is_open() {
+        settings_signal().set(None);
+        refocus(OPENER.with(|o| o.borrow_mut().take()));
+    }
+}
+
+/// Save one setting (`{"theme": …}`) in the backend.
+fn save(patch: serde_json::Value) {
+    spawn(async move {
+        if let Err(e) = invoke_unit("set_settings", &patch).await {
+            toast(format!("Could not save the setting: {e}"), "error");
+        }
+    });
 }
 
 impl Store {
     pub async fn open_settings(self) {
-        while let SettingsNext::Again = self.settings_once().await {}
+        self.open_settings_at("appearance");
     }
 
-    async fn settings_once(self) -> SettingsNext {
-        let engines = invoke::<_, Vec<EngineInfo>>("latex_engines", &NoArgs {}).await.unwrap_or_default();
-        let engine_label = |name: &str, label: &str| {
-            let missing = engines.iter().any(|e| e.name == name && !e.available);
-            format!("{label}{}", if missing { " \u{2014} not installed" } else { "" })
-        };
-        let cfg = self.config.get_untracked();
-        let libs = cfg
-            .roots
-            .iter()
-            .map(|r| format!("<b>{}</b> <span class=\"muted\">{}</span>", esc(&r.name), esc(&r.path)))
-            .collect::<Vec<_>>()
-            .join("<br>");
-        let mut spec = ModalSpec::new("Settings");
-        spec.message = format!(
-            "Libraries: {}<br><span class=\"muted small\">Right-click a library in the sidebar to rename or remove it.</span><br><span class=\"muted small\">Themes: import a JSON file with <code>name</code>, <code>base</code>, <code>colors</code>, <code>fonts</code> and <code>radius</code>. Examples are in the <code>themes</code> folder of the source.</span>",
-            if libs.is_empty() { "none".to_string() } else { libs }
-        );
-        let mut themes = vec![
-            ("system".to_string(), "Follow system".to_string()),
-            ("light".to_string(), "Light".to_string()),
-            ("dark".to_string(), "Dark".to_string()),
-        ];
-        for t in custom_themes(&cfg) {
-            themes.push((format!("custom:{}", t.id), format!("{} (custom, {})", t.name, t.base)));
+    /// Open the settings on one section (an id of `SECTIONS`).
+    pub fn open_settings_at(self, section: &'static str) {
+        if !is_open() {
+            OPENER.with(|o| *o.borrow_mut() = focused());
         }
-        let fonts = [12, 13, 14, 15, 16, 18, 20, 22].iter().map(|n| (n.to_string(), format!("{n} px"))).collect();
-        spec.fields = vec![
-            Field::select("theme", "Theme", &cfg.theme, themes),
-            Field::select("font", "Editor font size", &cfg.font_size.to_string(), fonts),
-            Field::select(
-                "defaultMode",
-                "Default editor mode",
-                if cfg.default_editor_mode.is_empty() { "view" } else { &cfg.default_editor_mode },
-                vec![("view".into(), "View (preview)".into()), ("edit".into(), "Edit".into())],
-            ),
-            Field::checkbox("autosave", "Autosave changes after 1.5s", cfg.autosave),
-            Field::select(
-                "latexEngine",
-                "LaTeX engine",
-                if cfg.latex_engine.is_empty() { "auto" } else { &cfg.latex_engine },
-                vec![
-                    ("auto".into(), "Automatic (Tectonic if bundled, else installed TeX)".into()),
-                    ("tectonic".into(), engine_label("tectonic", "Tectonic (bundled)")),
-                    ("pdflatex".into(), engine_label("pdflatex", "pdflatex (installed TeX)")),
-                    ("xelatex".into(), engine_label("xelatex", "xelatex (installed TeX)")),
-                    ("lualatex".into(), engine_label("lualatex", "lualatex (installed TeX)")),
-                ],
-            ),
-        ];
-        let mut buttons = vec![Btn { label: "Import theme\u{2026}".into(), value: Some("import".into()), start: true, ..Default::default() }];
-        if custom_theme(&cfg, &cfg.theme).is_some() {
-            buttons.push(Btn { label: "Remove theme".into(), value: Some("remove".into()), start: true, ..Default::default() });
-        }
-        buttons.push(Btn::cancel());
-        buttons.push(Btn::primary("Save", "ok"));
-        spec.buttons = buttons;
-        let Some(r) = modal(spec).await else { return SettingsNext::Done };
-        match r.button.as_str() {
-            "import" => return self.import_theme().await,
-            "remove" => return self.remove_theme().await,
-            _ => {}
-        }
-        let new_theme = r.text("theme");
-        let new_font: u32 = r.text("font").parse().unwrap_or(cfg.font_size);
-        let new_mode = r.text("defaultMode");
-        let new_autosave = r.flag("autosave");
-        let new_engine = r.text("latexEngine");
-        let old_engine = if cfg.latex_engine.is_empty() { "auto".to_string() } else { cfg.latex_engine.clone() };
-        let engine_changed = new_engine != old_engine;
-        let _ = invoke_unit(
-            "set_settings",
-            &json!({"theme": new_theme, "fontSize": new_font, "defaultEditorMode": new_mode, "autosave": new_autosave, "latexEngine": new_engine}),
-        )
-        .await;
-        self.config.update(|c| {
-            c.theme = new_theme.clone();
-            c.font_size = new_font;
-            c.default_editor_mode = new_mode.clone();
-            c.autosave = new_autosave;
-            c.latex_engine = new_engine.clone();
+        settings_signal().set(Some(section));
+        timeout(0, || {
+            if let Some(b) = query(".settings-nav .active").and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = b.focus();
+            }
         });
-        let latex_open = matches!(self.current.get_untracked(), Some(Current::Entry { ref kind, .. }) if kind == "latex");
-        if engine_changed && latex_open && !self.dirty.get_untracked() {
-            self.rerender_view();
-        }
-        self.apply_chrome_vars();
-        self.apply_theme();
-        SettingsNext::Done
     }
 
     pub async fn select_theme(self, value: &str) {
-        let _ = invoke_unit("set_settings", &json!({"theme": value})).await;
         self.config.update(|c| c.theme = value.to_string());
         self.apply_theme();
+        save(json!({"theme": value}));
     }
 
-    async fn import_theme(self) -> SettingsNext {
+    async fn reload_config(self) {
+        if let Ok(cfg) = invoke::<_, Config>("get_config", &NoArgs {}).await {
+            self.config.set(cfg);
+        }
+    }
+
+    async fn import_theme(self) {
         match invoke::<_, Option<CustomTheme>>("import_theme", &NoArgs {}).await {
             Ok(Some(t)) => {
-                if let Ok(cfg) = invoke::<_, Config>("get_config", &NoArgs {}).await {
-                    self.config.set(cfg);
-                }
+                self.reload_config().await;
                 self.select_theme(&format!("custom:{}", t.id)).await;
-                toast(format!("Theme \"{}\" imported", t.name), "info");
+                toast(format!("Theme \u{201c}{}\u{201d} imported", t.name), "info");
             }
             Ok(None) => {}
-            Err(e) => toast(e, "error"),
+            Err(e) => toast_err(e),
         }
-        SettingsNext::Again
     }
 
-    async fn remove_theme(self) -> SettingsNext {
-        let cfg = self.config.get_untracked();
-        if let Some(t) = custom_theme(&cfg, &cfg.theme) {
-            let msg = format!("Remove the custom theme \"{}\"? The JSON file itself is not touched.", t.name);
-            if confirm_box("Remove theme", &msg, "Remove", true).await {
-                let _ = invoke_unit("remove_theme", &json!({"id": t.id})).await;
-                if let Ok(cfg) = invoke::<_, Config>("get_config", &NoArgs {}).await {
-                    self.config.set(cfg);
-                }
-                self.apply_theme();
+    async fn remove_theme(self, t: CustomTheme) {
+        let msg = format!("Remove the theme \u{201c}{}\u{201d}? The JSON file it came from is not touched.", t.name);
+        if confirm_box("Remove theme?", &msg, "Remove theme", true).await {
+            if let Err(e) = invoke_unit("remove_theme", &json!({"id": t.id})).await {
+                toast_err(e);
             }
+            self.reload_config().await;
+            self.apply_theme();
         }
-        SettingsNext::Again
+    }
+
+    pub async fn rename_root(self, id: u32) {
+        let field = Field::text("v", "Name shown in NoteDeck", &self.root_name(id)).hint("The folder on disk keeps its name.");
+        let done = prompt_try("Rename library", field, "Rename", move |name| async move {
+            if name.is_empty() {
+                return Err("Enter a name".into());
+            }
+            invoke_unit("rename_root", &json!({"id": id, "name": name})).await
+        })
+        .await;
+        if done.is_some() {
+            self.refresh_all().await;
+        }
+    }
+}
+
+#[component]
+pub fn SettingsPanel() -> impl IntoView {
+    let section = settings_signal();
+    let open = Memo::new(move |_| section.get().is_some());
+    move || open.get().then(|| view! { <Panel section=section/> })
+}
+
+/// A setting: its name and hint on the left, the control on the right.
+#[component]
+fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: Children) -> impl IntoView {
+    view! {
+        <div class="set-row">
+            <div class="set-text">
+                <span class="set-label">{label}</span>
+                {(!hint.is_empty()).then(|| view! { <small>{hint}</small> })}
+            </div>
+            <div class="set-control">{children()}</div>
+        </div>
+    }
+}
+
+/// A row of buttons of which one is chosen.
+fn choice_seg(
+    label: &'static str,
+    options: &[(&'static str, &'static str)],
+    value: impl Fn() -> String + Copy + Send + Sync + 'static,
+    pick: impl Fn(&'static str) + Copy + 'static,
+) -> impl IntoView {
+    view! {
+        <div class="seg" role="radiogroup" aria-label=label>
+            {options.iter().map(|&(v, l)| view! {
+                <button class="seg-btn" role="radio" aria-checked=move || (value() == v).to_string()
+                    class:active=move || value() == v on:click=move |_| pick(v)>{l}</button>
+            }).collect_view()}
+        </div>
+    }
+}
+
+fn toggle(label: &'static str, on: impl Fn() -> bool + Send + Sync + 'static, set: impl Fn(bool) + 'static) -> impl IntoView {
+    view! {
+        <label class="switch"><input type="checkbox" aria-label=label prop:checked=on on:change=move |ev| set(event_target_checked(&ev))/><span></span></label>
+    }
+}
+
+#[component]
+fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
+    let store = use_store();
+    let engines = RwSignal::new(Vec::<EngineInfo>::new());
+    spawn(async move {
+        engines.set(invoke::<_, Vec<EngineInfo>>("latex_engines", &NoArgs {}).await.unwrap_or_default());
+    });
+    let title = move || SECTIONS.iter().find(|s| Some(s.0) == section.get()).map_or("", |s| s.1);
+    view! {
+        <div class="settings-backdrop" on:mousedown=move |ev| if ev.target() == ev.current_target() { close() }>
+            <div class="settings" role="dialog" aria-modal="true" aria-label="Settings" on:keydown=move |ev| trap_tab(&ev, ".settings")>
+                <nav class="settings-nav" aria-label="Settings sections">
+                    <h2>"Settings"</h2>
+                    {SECTIONS.iter().map(|&(id, label, icon)| view! {
+                        <button class="settings-tab" class:active=move || section.get() == Some(id)
+                            aria-current=move || (section.get() == Some(id)).then_some("true")
+                            on:click=move |_| section.set(Some(id))>{icon_view(icon, "")}<span>{label}</span></button>
+                    }).collect_view()}
+                    <button class="settings-tab settings-shortcuts" title="Keyboard shortcuts (F1)"
+                        on:click=move |_| { close(); store.open_shortcuts() }>{icon_view("list", "")}<span>"Keyboard shortcuts"</span></button>
+                </nav>
+                <div class="settings-page">
+                    <header>
+                        <h3>{title}</h3>
+                        <button class="icon-btn" title="Close settings (Esc)" aria-label="Close settings" on:click=move |_| close()>{icon_view("x", "")}</button>
+                    </header>
+                    <div class="settings-body">
+                        {move || match section.get() {
+                            Some("editor") => view! { <EditorPage/> }.into_any(),
+                            Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
+                            Some("libraries") => view! { <LibrariesPage/> }.into_any(),
+                            _ => view! { <AppearancePage/> }.into_any(),
+                        }}
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn AppearancePage() -> impl IntoView {
+    let store = use_store();
+    let theme = move || store.config.with(|c| c.theme.clone());
+    let pick = move |v: String| spawn(async move { store.select_theme(&v).await });
+    view! {
+        <SetRow label="Theme" hint="Applies to the whole app.">
+            {choice_seg("Theme", &[("system", "Follow system"), ("light", "Light"), ("dark", "Dark")], theme, move |v| pick(v.into()))}
+        </SetRow>
+        <SetRow label="Dim document pages in the dark theme" hint="PDF, LaTeX, Word and PowerPoint pages get a dark paper colour.">
+            {toggle("Dim document pages", move || store.paper_dim.get(), move |on| store.set_paper_dim(on))}
+        </SetRow>
+        <h4>"Custom themes"</h4>
+        <div class="set-list">
+            {move || store.config.with(custom_themes).into_iter().map(|t| {
+                let value = format!("custom:{}", t.id);
+                let (v1, t2) = (value.clone(), t.clone());
+                let on = theme() == value;
+                view! {
+                    <div class="set-item">
+                        <div class="set-text"><span class="set-label">{t.name.clone()}</span><small>{format!("Based on the {} theme", t.base)}</small></div>
+                        <button class="btn small" disabled=on on:click=move |_| pick(v1.clone())>{if on { "In use" } else { "Use" }}</button>
+                        <button class="icon-btn" title="Remove theme" aria-label="Remove theme" on:click=move |_| {
+                            let t = t2.clone();
+                            spawn(async move { store.remove_theme(t).await });
+                        }>{icon_view("trash", "")}</button>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+        <div class="set-actions">
+            <button class="btn small" on:click=move |_| spawn(async move { store.import_theme().await })>{icon_view("import", "")}"Import theme\u{2026}"</button>
+            <small>"A JSON file with colours and fonts. The themes folder of the source code has examples."</small>
+        </div>
+    }
+}
+
+#[component]
+fn EditorPage() -> impl IntoView {
+    let store = use_store();
+    let size = move || store.config.with(|c| c.font_size);
+    let set_size = move |n: u32| {
+        let n = n.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        store.config.update(|c| c.font_size = n);
+        store.apply_chrome_vars();
+        save(json!({"fontSize": n}));
+    };
+    view! {
+        <SetRow label="Text size" hint="Used where you edit notes, LaTeX and text files.">
+            <div class="stepper">
+                <button class="icon-btn small" title="Smaller" aria-label="Smaller text" disabled={move || size() <= *FONT_SIZES.start()}
+                    on:click=move |_| set_size(store.config.with_untracked(|c| c.font_size) - 1)>{icon_view("minus", "")}</button>
+                <span>{move || format!("{} px", size())}</span>
+                <button class="icon-btn small" title="Larger" aria-label="Larger text" disabled={move || size() >= *FONT_SIZES.end()}
+                    on:click=move |_| set_size(store.config.with_untracked(|c| c.font_size) + 1)>{icon_view("plus", "")}</button>
+            </div>
+        </SetRow>
+        <p class="set-sample" aria-hidden="true">"The quick brown fox jumps over the lazy dog, 0123456789"</p>
+        <SetRow label="Open files for" hint="LaTeX always opens as source next to the PDF. Ctrl+E switches.">
+            {choice_seg(
+                "Open files for",
+                &[("view", "Reading"), ("edit", "Editing")],
+                move || store.config.with(|c| if c.default_editor_mode == "edit" { "edit".into() } else { "view".into() }),
+                move |v| {
+                    store.config.update(|c| c.default_editor_mode = v.into());
+                    save(json!({"defaultEditorMode": v}));
+                },
+            )}
+        </SetRow>
+        <SetRow label="Save automatically" hint="Changes are saved 1.5 seconds after you stop typing. Otherwise press Ctrl+S.">
+            {toggle("Save automatically", move || store.config.with(|c| c.autosave), move |on| {
+                store.config.update(|c| c.autosave = on);
+                save(json!({"autosave": on}));
+            })}
+        </SetRow>
+    }
+}
+
+#[component]
+fn LatexPage(engines: RwSignal<Vec<EngineInfo>>) -> impl IntoView {
+    let store = use_store();
+    let missing = move |name: &str| engines.with(|l| l.iter().any(|e| e.name == name && !e.available));
+    let current = move || store.config.with(|c| if c.latex_engine.is_empty() { "auto".to_string() } else { c.latex_engine.clone() });
+    let options = [
+        ("auto", "Automatic"),
+        ("tectonic", "Tectonic (bundled)"),
+        ("pdflatex", "pdfLaTeX"),
+        ("xelatex", "XeLaTeX"),
+        ("lualatex", "LuaLaTeX"),
+    ];
+    let change = move |v: String| {
+        store.config.update(|c| c.latex_engine = v.clone());
+        spawn(async move {
+            if let Err(e) = invoke_unit("set_settings", &json!({"latexEngine": v})).await {
+                toast_err(e);
+                return;
+            }
+            // Compile the open document again with the new engine.
+            let latex_open = matches!(store.current.get_untracked(), Some(Current::Entry { ref kind, .. }) if kind == "latex");
+            if latex_open && !store.dirty.get_untracked() {
+                store.rerender_view();
+            }
+        });
+    };
+    view! {
+        <SetRow label="Engine" hint="Automatic uses the bundled Tectonic if there is one, else your TeX installation.">
+            <select aria-label="LaTeX engine" on:change=move |ev| change(event_target_value(&ev))>
+                {move || options.into_iter().map(|(v, l)| {
+                    let label = if missing(v) { format!("{l} \u{2014} not installed") } else { l.to_string() };
+                    view! { <option value=v selected=current() == v>{label}</option> }
+                }).collect_view()}
+            </select>
+        </SetRow>
+        <SetRow label="Show build files" hint="Files such as .aux, .log and .synctex.gz next to a .tex file of the same name, in the file lists.">
+            {toggle("Show build files", move || store.show_build.get(), move |on| store.set_show_build(on))}
+        </SetRow>
+    }
+}
+
+#[component]
+fn LibrariesPage() -> impl IntoView {
+    let store = use_store();
+    let roots = move || store.config.with(|c| c.roots.clone());
+    view! {
+        <p class="set-intro">"A library is a folder whose files NoteDeck shows and searches. The files stay where they are."</p>
+        <div class="set-list">
+            {move || roots().into_iter().map(|r| {
+                let id = r.id;
+                let icon = if r.path.starts_with("ssh://") { "server" } else { "library" };
+                view! {
+                    <div class="set-item">
+                        {icon_view(icon, "")}
+                        <div class="set-text"><span class="set-label">{r.name.clone()}</span><small class="set-path" title=r.path.clone()>{r.path.clone()}</small></div>
+                        <button class="btn small" on:click=move |_| spawn(async move { store.rename_root(id).await })>"Rename\u{2026}"</button>
+                        <button class="btn small" title="Your files stay on disk" on:click=move |_| spawn(async move { store.remove_root(id).await })>"Remove\u{2026}"</button>
+                        <button class="icon-btn" title="More" aria-label="More" on:click=move |ev: web_sys::MouseEvent| {
+                            let t = Target { root: id, path: String::new(), kind: "folder".into(), is_dir: true };
+                            store.entry_menu(ev.client_x() as f64, ev.client_y() as f64, t, true);
+                        }>{icon_view("more", "")}</button>
+                    </div>
+                }
+            }).collect_view()}
+            {move || roots().is_empty().then(|| view! { <p class="set-empty">"No libraries yet."</p> })}
+        </div>
+        <div class="set-actions">
+            <button class="btn small" on:click=move |_| { close(); spawn(async move { store.add_root().await }) }>{icon_view("folderOpen", "")}"Add folder\u{2026}"</button>
+            <button class="btn small" on:click=move |_| { close(); store.show_ssh_panel() }>{icon_view("server", "")}"Add over SSH\u{2026}"</button>
+        </div>
     }
 }

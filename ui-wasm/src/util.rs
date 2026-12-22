@@ -61,6 +61,7 @@ pub fn icon_paths(name: &str) -> &'static str {
         "link" => r##"<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>"##,
         "list" => r##"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"##,
         "check" => r##"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>"##,
+        "tick" => r##"<path d="M20 6 9 17l-5-5"/>"##,
         "quote" => r##"<path d="M3 21c3 0 7-1 7-8V5c0-1.3-.8-2-2-2H4c-1.3 0-2 .8-2 2v6c0 1.2.8 2 2 2h3c0 4-3 6-4 6Zm12 0c3 0 7-1 7-8V5c0-1.3-.8-2-2-2h-4c-1.3 0-2 .8-2 2v6c0 1.2.8 2 2 2h3c0 4-3 6-4 6Z"/>"##,
         "split" => r##"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18"/>"##,
         "arrowLeft" => r##"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"##,
@@ -78,6 +79,14 @@ pub fn icon_paths(name: &str) -> &'static str {
         "sync" => r##"<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>"##,
         "sortAsc" => r##"<path d="m18 15-6-6-6 6"/>"##,
         "sortDesc" => r##"<path d="m6 9 6 6 6-6"/>"##,
+        // sidebar, dialogs and git panel
+        "minus" => r##"<path d="M5 12h14"/>"##,
+        "filter" => r##"<path d="M3 6h18M7 12h10M10 18h4"/>"##,
+        "collapseAll" => r##"<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>"##,
+        "undo" => r##"<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>"##,
+        "copy" => r##"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>"##,
+        "width" => r##"<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>"##,
+        "alert" => r##"<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4M12 17h.01"/>"##,
         _ => icon_paths("file"),
     }
 }
@@ -254,6 +263,25 @@ pub fn fmt_date(secs: i64) -> String {
         .and_then(|v| v.as_string())
         .unwrap_or_default()
     }
+}
+
+/// A date in a sentence, always with its day: "today at 06:47", "yesterday at 18:02", "3 Dec 2026".
+pub fn fmt_when(secs: i64) -> String {
+    let day = |x: &js_sys::Date| js_call(x, "toDateString", &[]).and_then(|v| v.as_string()).unwrap_or_default();
+    let d = js_sys::Date::new(&JsValue::from_f64(secs as f64 * 1000.0));
+    let yesterday = js_sys::Date::new_0();
+    yesterday.set_date(yesterday.get_date().wrapping_sub(1));
+    let word = if day(&d) == day(&js_sys::Date::new_0()) {
+        "today"
+    } else if day(&d) == day(&yesterday) {
+        "yesterday"
+    } else {
+        return fmt_date(secs);
+    };
+    let time = js_call(&d, "toLocaleTimeString", &[js_sys::Array::new().into(), js_obj(&[("hour", "2-digit"), ("minute", "2-digit")])])
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    format!("{word} at {time}")
 }
 
 /// Display name of a file kind (`KIND_LABEL` in app.js).

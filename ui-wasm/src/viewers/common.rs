@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use serde::Serialize;
 use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlIFrameElement, HtmlTextAreaElement, Node};
+use web_sys::{Element, HtmlIFrameElement, Node};
 
 use super::FindCount;
 use crate::tauri::invoke_bytes;
@@ -62,6 +62,23 @@ pub fn frame(src: Option<&str>, srcdoc: Option<&str>) -> HtmlIFrameElement {
         _ => {}
     }
     f
+}
+
+/// Replace the contents of a viewer with a short message: an empty file or a failure.
+pub fn show_message(host: &Element, icon_name: &str, title: &str, text: &str) {
+    use crate::util::{esc, icon};
+    let role = if icon_name == "alert" { "alert" } else { "status" };
+    host.set_inner_html(&format!(
+        r#"<div class="empty-state viewer-msg" role="{role}"><div class="big-icon">{}</div><h2>{}</h2><p class="muted">{}</p></div>"#,
+        icon(icon_name, ""),
+        esc(title),
+        esc(text)
+    ));
+}
+
+/// The file could not be opened.
+pub fn show_load_error(host: &Element, error: &str) {
+    show_message(host, "alert", "This file could not be opened", error);
 }
 
 #[derive(Serialize)]
@@ -221,105 +238,5 @@ fn collect_text_nodes(node: &Node, ql: &str, out: &mut Vec<Node>) {
             }
             _ => {}
         }
-    }
-}
-
-// ------------------------------------------------------------------ textarea finder
-
-/// Find in a `<textarea>` by selecting matches (viewers.js `createTextareaFinder`).
-#[derive(Clone)]
-pub struct TextareaFinder {
-    ta: HtmlTextAreaElement,
-    inner: Rc<RefCell<(String, Vec<(u32, u32)>, Option<usize>)>>,
-}
-
-impl TextareaFinder {
-    pub fn new(ta: HtmlTextAreaElement) -> Self {
-        TextareaFinder { ta, inner: Rc::new(RefCell::new((String::new(), Vec::new(), None))) }
-    }
-
-    fn count(&self) -> FindCount {
-        let s = self.inner.borrow();
-        FindCount { current: if s.1.is_empty() { 0 } else { s.2.map_or(0, |a| a + 1) }, total: s.1.len() }
-    }
-
-    fn reveal(&self, idx: isize) {
-        let (start, end) = {
-            let mut s = self.inner.borrow_mut();
-            let n = s.1.len() as isize;
-            if n == 0 {
-                s.2 = None;
-                return;
-            }
-            let i = (((idx % n) + n) % n) as usize;
-            s.2 = Some(i);
-            s.1[i]
-        };
-        let doc = web_sys::window().and_then(|w| w.document());
-        let had_focus = doc.as_ref().and_then(|d| d.active_element());
-        let fo = web_sys::FocusOptions::new();
-        fo.set_prevent_scroll(true);
-        let _ = self.ta.focus_with_options(&fo);
-        let _ = self.ta.set_selection_range(start, end);
-        // Approximate line scroll, as the JS UI does.
-        let value = self.ta.value();
-        let utf16: Vec<u16> = value.encode_utf16().collect();
-        let before = String::from_utf16_lossy(&utf16[..(start as usize).min(utf16.len())]);
-        let line = before.matches('\n').count() as f64;
-        let lh = web_sys::window()
-            .and_then(|w| w.get_computed_style(&self.ta).ok().flatten())
-            .and_then(|cs| cs.get_property_value("line-height").ok())
-            .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
-            .unwrap_or(20.0);
-        let top = (line * lh - self.ta.client_height() as f64 * 0.35).max(0.0);
-        self.ta.set_scroll_top(top as i32);
-        if let Some(h) = had_focus {
-            if h != *self.ta.unchecked_ref::<Element>() {
-                if let Some(he) = h.dyn_ref::<web_sys::HtmlElement>() {
-                    let _ = he.focus_with_options(&fo);
-                }
-            }
-        }
-    }
-
-    pub fn find(&self, query: &str, forward: bool, again: bool) -> FindCount {
-        if query.is_empty() {
-            return self.clear();
-        }
-        let repeat = {
-            let s = self.inner.borrow();
-            again && s.0 == query && !s.1.is_empty()
-        };
-        if repeat {
-            let a = self.inner.borrow().2.map_or(0, |a| a as isize);
-            self.reveal(a + if forward { 1 } else { -1 });
-            return self.count();
-        }
-        // Offsets are UTF-16 code units, like textarea selection ranges.
-        let hay: Vec<u16> = self.ta.value().to_lowercase().encode_utf16().collect();
-        let needle: Vec<u16> = query.to_lowercase().encode_utf16().collect();
-        let mut matches = Vec::new();
-        if !needle.is_empty() && hay.len() >= needle.len() {
-            let mut i = 0;
-            while i + needle.len() <= hay.len() {
-                if hay[i..i + needle.len()] == needle[..] {
-                    matches.push((i as u32, (i + needle.len()) as u32));
-                    i += needle.len().max(1);
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        let n = matches.len();
-        *self.inner.borrow_mut() = (query.to_string(), matches, None);
-        if n > 0 {
-            self.reveal(if forward { 0 } else { n as isize - 1 });
-        }
-        self.count()
-    }
-
-    pub fn clear(&self) -> FindCount {
-        *self.inner.borrow_mut() = (String::new(), Vec::new(), None);
-        self.count()
     }
 }

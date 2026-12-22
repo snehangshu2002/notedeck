@@ -37,6 +37,7 @@ import { GFM } from '@lezer/markdown';
 import {
   autocompletion,
   closeBrackets,
+  closeBracketsKeymap,
   completionKeymap,
 } from '@codemirror/autocomplete';
 import {
@@ -65,6 +66,7 @@ import {
   createSelectionBubbleExtension,
   setLivePreviewModeEffect,
 } from './live-preview.js';
+import { formatKeymap, runFormat } from './format.js';
 import { slashCommandSource } from './slash-menu.js';
 import { startCollab } from './collab.js';
 import {
@@ -249,7 +251,12 @@ export function create(container, options = {}) {
     onStats: options.onStats || null,
     onStageHtml: options.onStageHtml || null,
     onReleaseHtml: options.onReleaseHtml || null,
+    onScroll: options.onScroll || null,
+    onEmbed: options.onEmbed || null,
+    onPasteImage: options.onPasteImage || null,
   };
+  let baseUrl = options.baseUrl || null;
+  const isMarkdown = () => currentMode === 'live' || currentMode === 'raw';
 
   const hostEl = document.createElement('div');
   hostEl.className = 'nd-editor-host';
@@ -298,6 +305,7 @@ export function create(container, options = {}) {
   }
 
   const customKeymap = keymap.of([
+    ...formatKeymap(isMarkdown),
     {
       key: 'Mod-s',
       run: () => {
@@ -368,11 +376,52 @@ export function create(container, options = {}) {
     }
   });
 
+  async function pasteImage(view, file) {
+    const ext = file.type === 'image/jpeg' ? 'jpg' : file.type.slice(6);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // The app saves the file and answers with its path relative to the note ('' when it failed).
+    const rel = await callbacks.onPasteImage(ext, bytes);
+    if (rel) view.dispatch(view.state.replaceSelection(`![](${encodeURI(rel)})`));
+  }
+
+  let quietScroll = 0; // don't report scrolling the app asked for
+  let scrollFrame = null;
+  /** Line at the top of the editor, with the part of it that is scrolled away. */
+  function topLine() {
+    const y = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
+    if (y <= 0) return 1;
+    const block = view.lineBlockAtHeight(y);
+    const first = view.state.doc.lineAt(block.from).number;
+    const last = view.state.doc.lineAt(block.to).number;
+    return first + Math.min(0.99, Math.max(0, (y - block.top) / (block.height || 1))) * (last - first + 1);
+  }
+
   const domEvents = EditorView.domEventHandlers({
     // Disable HTML5 drag-and-drop inside the editor content.
     dragstart(e) {
       e.preventDefault();
       return true;
+    },
+    paste(e, view) {
+      if (!isMarkdown() || view.state.readOnly || !e.clipboardData) return false;
+      const file = [...e.clipboardData.files].find((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+      const text = e.clipboardData.getData('text/plain');
+      if (file && !text && typeof callbacks.onPasteImage === 'function') {
+        e.preventDefault();
+        pasteImage(view, file);
+        return true;
+      }
+      // An address pasted over selected text makes that text a link.
+      const sel = view.state.selection.main;
+      if (!sel.empty && /^https?:\/\/\S+$/i.test(text.trim())) {
+        const label = view.state.sliceDoc(sel.from, sel.to);
+        if (!/[\n[\]]|^https?:/.test(label)) {
+          e.preventDefault();
+          view.dispatch(view.state.replaceSelection(`[${label}](${text.trim()})`));
+          return true;
+        }
+      }
+      return false;
     },
     dblclick(e, view) {
       if (typeof callbacks.onLineClick !== 'function') return false;
@@ -419,6 +468,8 @@ export function create(container, options = {}) {
       createLivePreviewExtension(currentMode === 'live', () => ({
         onStageHtml: callbacks.onStageHtml,
         onReleaseHtml: callbacks.onReleaseHtml,
+        onEmbed: callbacks.onEmbed,
+        baseUrl,
       })),
       createSelectionBubbleExtension(() => currentMode),
       createWikilinkClickExtension(() => callbacks.onOpenLink, () => currentMode),
@@ -428,6 +479,7 @@ export function create(container, options = {}) {
       updateListener,
       domEvents,
       keymap.of([
+        ...closeBracketsKeymap,
         ...defaultKeymap,
         ...historyKeymap,
         ...searchKeymap,
@@ -438,6 +490,14 @@ export function create(container, options = {}) {
   });
 
   const view = new EditorView({ state, parent: hostEl });
+
+  view.scrollDOM.addEventListener('scroll', () => {
+    if (typeof callbacks.onScroll !== 'function' || scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = null;
+      if (performance.now() > quietScroll) callbacks.onScroll(topLine());
+    });
+  }, { passive: true });
 
   // Files of SSH libraries are edited together with everyone who has them open.
   let collab = null;
@@ -540,6 +600,8 @@ export function create(container, options = {}) {
       if (statsTimer) clearTimeout(statsTimer);
       if (revealTimer) clearTimeout(revealTimer);
       if (cursorTimer) clearTimeout(cursorTimer);
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
+      callbacks.onScroll = null;
       if (collab) collab.destroy();
       view.destroy();
       if (hostEl.parentNode) {
@@ -568,6 +630,44 @@ export function create(container, options = {}) {
 
     jumpToLine(line) {
       this.revealLine(line);
+    },
+
+    getTopLine: topLine,
+
+    /** Scroll so that `line` (may be fractional) is at the top; the cursor stays. */
+    scrollToLine(line) {
+      const n = Math.max(1, Math.min(view.state.doc.lines, Math.floor(line) || 1));
+      quietScroll = performance.now() + 150;
+      const pos = view.state.doc.line(n).from;
+      if (line <= 1) {
+        view.scrollDOM.scrollTop = 0;
+        return;
+      }
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 0 }) });
+      const block = view.lineBlockAt(pos);
+      const lines = view.state.doc.lineAt(block.to).number - view.state.doc.lineAt(block.from).number + 1;
+      const part = (line - view.state.doc.lineAt(block.from).number) / lines;
+      if (part > 0) {
+        view.requestMeasure({
+          read: () => 0,
+          write: () => { view.scrollDOM.scrollTop += part * block.height; },
+        });
+      }
+    },
+
+    /** Put the cursor on a line without scrolling. */
+    setCursorLine(line) {
+      const n = Math.max(1, Math.min(view.state.doc.lines, Math.floor(line) || 1));
+      view.dispatch({ selection: { anchor: view.state.doc.line(n).from } });
+    },
+
+    /** Run a command of `format.js` (toolbar buttons). */
+    format(name) {
+      return runFormat(view, name);
+    },
+
+    setBaseUrl(url) {
+      baseUrl = url;
     },
 
     getCursorLine() {

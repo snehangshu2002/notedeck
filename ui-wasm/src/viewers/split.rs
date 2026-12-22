@@ -1,8 +1,7 @@
-//! Split editor (source left, live preview right) shared by Markdown and HTML editing
-//! (viewers.js `splitEditor`, `dragGutter`). OWNER: text-viewers agent.
+//! HTML editor: the source next to the page it makes. OWNER: text-viewers agent.
 //!
-//! Markdown: one persistent preview frame updated by `html` postMessages (zero flash).
-//! HTML: double-buffered frames loaded from `set_preview` (swapped once the new one has loaded).
+//! The page is staged in Rust (`set_preview`) and shown in a sandboxed frame, like `HtmlView`.
+//! A new version loads behind the old one and replaces it when ready, so typing doesn't flicker.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,434 +9,197 @@ use std::rc::Rc;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::HeadingItem;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlElement, HtmlIFrameElement, HtmlTextAreaElement};
+use web_sys::{Element, HtmlElement, HtmlIFrameElement};
 
+use super::common::{dir_url, frame, next_token, note_bridge_url, preview_url, show_load_error};
+use super::disk::Disk;
+use super::editor_bridge::{ensure_editor_loaded, EditorCallbacks, EditorConfig, EditorHandle};
+use super::markdown::{drag_gutter, SYNC_ICON};
 use super::text_util::{
-    apply_tool, build_md_doc, clear_timeout, drop_preview, inject_into_html, insert_tab, line_height, listen_frame,
-    markdown_css, on_load_once, post, render_md, set_preview, set_timeout, Debounce,
-    FindWaiter, Local, MsgGuard, MD_TOOLS,
+    drop_preview, inject_into_html, listen_frame, on_load_once, post, set_preview, set_timeout, word_stats, Debounce,
+    Local, MsgGuard, NOT_UTF8,
 };
-use super::common::{dir_url, frame, next_token, note_bridge_url, preview_url, TextareaFinder};
-use super::disk::{Disk, DiskApi};
-use super::markdown::theme_msg;
-use super::text_util::NOT_UTF8;
+use super::text::editor_disk_api;
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
-use crate::util::{icon, storage_get, storage_set};
-
-const SYNC_ICON: &str = r#"<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"#;
+use crate::util::{storage_get, storage_set};
 
 struct Split {
     ctx: ViewerCtx,
-    is_md: bool,
     token: String,
-    path: RefCell<String>,
-    ta: HtmlTextAreaElement,
-    pv: HtmlElement,
-    scroll_sync: Cell<bool>,
-    destroyed: Cell<bool>,
-    pf: RefCell<Option<HtmlIFrameElement>>,
-    frame_ready: Cell<bool>,
-    pending_html: RefCell<Option<String>>,
-    suppress_ta: Cell<bool>,
-    suppress_timer: Cell<Option<i32>>,
-    render_seq: Cell<u64>,
-    original: RefCell<String>,
+    path: Rc<RefCell<String>>,
+    original: Rc<RefCell<String>>,
     disk: Rc<Disk>,
-    outline: RefCell<Vec<HeadingItem>>,
-    refresh: Debounce,
+    editor: RefCell<Option<EditorHandle>>,
+    pv: RefCell<Option<HtmlElement>>,
+    pf: RefCell<Option<HtmlIFrameElement>>,
     guard: RefCell<Option<MsgGuard>>,
-    waiter: Rc<FindWaiter>,
+    render_seq: Cell<u64>,
+    destroyed: Cell<bool>,
+    scroll_sync: Cell<bool>,
+    refresh: Debounce,
 }
 
 impl Split {
-    fn post(&self, msg: serde_json::Value) {
-        if let Some(f) = self.pf.borrow().as_ref() {
-            post(f, &self.token, msg);
-        }
+    fn text(&self) -> String {
+        self.editor.borrow().as_ref().map(|e| e.get_value()).unwrap_or_default()
     }
 
-    fn ratio_of_ta(&self) -> f64 {
-        let max = (self.ta.scroll_height() - self.ta.client_height()).max(0) as f64;
-        if max > 0.0 {
-            self.ta.scroll_top() as f64 / max
-        } else {
-            0.0
-        }
-    }
-
-    fn suppress_ta_scroll(self: &Rc<Self>) {
-        self.suppress_ta.set(true);
-        if let Some(h) = self.suppress_timer.take() {
-            clear_timeout(h);
-        }
-        let me = self.clone();
-        self.suppress_timer.set(Some(set_timeout(100, move || me.suppress_ta.set(false))));
-    }
-
-    fn on_input(self: &Rc<Self>) {
-        (self.ctx.on_dirty)(self.ta.value() != *self.original.borrow());
-        let me = self.clone();
-        self.refresh.call(if self.is_md { 150 } else { 280 }, move || {
-            spawn_local(update_preview(me, false));
-        });
-    }
-
+    /// Scroll the page as far as the source is scrolled.
     fn sync_post(&self) {
+        let (Some(ed), Some(f)) = (self.editor.borrow().clone(), self.pf.borrow().clone()) else { return };
         if self.scroll_sync.get() {
-            self.post(serde_json::json!({"type": "scroll-ratio", "ratio": self.ratio_of_ta()}));
+            let lines = ed.get_value().lines().count().max(2) as f64;
+            let ratio = ((ed.get_top_line() - 1.0) / (lines - 1.0)).clamp(0.0, 1.0);
+            post(&f, &self.token, serde_json::json!({"type": "scroll-ratio", "ratio": ratio}));
         }
+    }
+
+    async fn save(self: Rc<Self>) -> Result<bool, String> {
+        if !self.disk.editable() {
+            return Ok(false);
+        }
+        let _turn = self.disk.turn().await;
+        // Closed while waiting: there is no text to save.
+        let Some(ed) = self.editor.borrow().clone() else { return Ok(false) };
+        let content = ed.get_value();
+        let path = self.path.borrow().clone();
+        self.disk.write_text(&path, &content).await?;
+        *self.original.borrow_mut() = content;
+        (self.ctx.on_dirty)(self.text() != *self.original.borrow());
+        Ok(true)
+    }
+
+    fn on_change(self: &Rc<Self>, value: String) {
+        (self.ctx.on_dirty)(value != *self.original.borrow()); // the shell autosaves
+        let me = self.clone();
+        self.refresh.call(250, move || spawn_local(me.update_preview()));
+    }
+
+    async fn update_preview(self: Rc<Self>) {
+        if self.destroyed.get() {
+            return;
+        }
+        let seq = self.render_seq.get() + 1;
+        self.render_seq.set(seq);
+        let src = self.text();
+        if let Ok(s) = word_stats(&src, false).await {
+            if !self.destroyed.get() {
+                (self.ctx.on_stats)(s);
+            }
+        }
+        let base = dir_url(self.ctx.root, &self.path.borrow());
+        let staged = inject_into_html(&src, &base, &self.token, &note_bridge_url());
+        if let Err(e) = set_preview(&self.token, &staged).await {
+            (self.ctx.set_status)(format!("Preview failed: {e}"));
+            return;
+        }
+        if self.destroyed.get() || seq != self.render_seq.get() {
+            return;
+        }
+        let Some(pv) = self.pv.borrow().clone() else { return };
+        let nf = frame(Some(&preview_url(&self.token, seq)), None);
+        if self.pf.borrow().is_none() {
+            pv.replace_children_with_node_1(&nf);
+            *self.pf.borrow_mut() = Some(nf);
+            return;
+        }
+        let _ = nf.class_list().add_1("loading-behind");
+        let _ = pv.append_child(&nf);
+        let (me, nf2) = (self.clone(), nf.clone());
+        on_load_once(&nf, move || {
+            if me.destroyed.get() || seq != me.render_seq.get() {
+                nf2.remove();
+                return;
+            }
+            let old = me.pf.borrow_mut().replace(nf2.clone());
+            let _ = nf2.class_list().remove_1("loading-behind");
+            me.sync_post();
+            if let Some(old) = old {
+                old.remove();
+            }
+        });
     }
 
     fn destroy(&self) {
         self.destroyed.set(true);
         self.refresh.cancel();
-        if let Some(h) = self.suppress_timer.take() {
-            clear_timeout(h);
-        }
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
         }
-        if !self.is_md {
-            drop_preview(&self.token);
+        if let Some(ed) = self.editor.borrow_mut().take() {
+            ed.destroy();
         }
+        drop_preview(&self.token);
     }
-}
-
-fn set_hidden_style(f: &HtmlIFrameElement, hidden: bool) {
-    let st = f.unchecked_ref::<HtmlElement>().style();
-    if hidden {
-        let _ = st.set_property("position", "absolute");
-        let _ = st.set_property("inset", "0");
-        let _ = st.set_property("opacity", "0");
-        let _ = st.set_property("pointer-events", "none");
-    } else {
-        for p in ["opacity", "pointer-events", "position", "inset"] {
-            let _ = st.remove_property(p);
-        }
-    }
-}
-
-/// viewers.js `updatePreview`.
-async fn update_preview(s: Rc<Split>, force_init: bool) {
-    if s.destroyed.get() {
-        return;
-    }
-    let seq = s.render_seq.get() + 1;
-    s.render_seq.set(seq);
-    let src = s.ta.value();
-    let base = dir_url(s.ctx.root, &s.path.borrow());
-
-    if s.is_md {
-        let r = match render_md(&src).await {
-            Ok(r) => r,
-            Err(e) => {
-                (s.ctx.set_status)(format!("Preview failed: {e}"));
-                return;
-            }
-        };
-        if s.destroyed.get() || seq != s.render_seq.get() {
-            return;
-        }
-        (s.ctx.on_stats)(r.stats);
-        (s.ctx.on_outline)(r.outline.clone());
-        *s.outline.borrow_mut() = r.outline;
-        let body = r.html;
-        let missing = s.pf.borrow().is_none();
-        if missing || force_init {
-            let css = markdown_css().await.unwrap_or_default();
-            if s.destroyed.get() || seq != s.render_seq.get() {
-                return;
-            }
-            s.frame_ready.set(false);
-            let theme = s.ctx.theme.get_untracked();
-            let doc = build_md_doc(&body, &css, &theme, &base, &s.token);
-            let pf = frame(None, Some(&doc));
-            {
-                let me = s.clone();
-                on_load_once(&pf, move || {
-                    me.frame_ready.set(true);
-                    let t = me.ctx.theme.get_untracked();
-                    let v = me.ctx.preview_vars.get_untracked();
-                    me.post(theme_msg(&t, v));
-                    let pending = me.pending_html.borrow_mut().take();
-                    if let Some(html) = pending {
-                        let ratio = me.scroll_sync.get().then(|| me.ratio_of_ta());
-                        me.post(serde_json::json!({"type": "html", "html": html, "scrollRatio": ratio}));
-                    } else {
-                        me.sync_post();
-                    }
-                });
-            }
-            s.pv.replace_children_with_node_1(&pf);
-            *s.pf.borrow_mut() = Some(pf);
-        } else if !s.frame_ready.get() {
-            *s.pending_html.borrow_mut() = Some(body);
-        } else {
-            let ratio = s.scroll_sync.get().then(|| s.ratio_of_ta());
-            s.post(serde_json::json!({"type": "html", "html": body, "scrollRatio": ratio}));
-        }
-        return;
-    }
-
-    // HTML: double-buffered preview.
-    let staged = inject_into_html(&src, &base, &s.token, &note_bridge_url());
-    if let Err(e) = set_preview(&s.token, &staged).await {
-        (s.ctx.set_status)(format!("Preview failed: {e}"));
-        return;
-    }
-    if s.destroyed.get() || seq != s.render_seq.get() {
-        return;
-    }
-    let nf = frame(Some(&preview_url(&s.token, seq)), None);
-    if s.pf.borrow().is_none() {
-        s.pv.replace_children_with_node_1(&nf);
-        *s.pf.borrow_mut() = Some(nf);
-        return;
-    }
-    set_hidden_style(&nf, true);
-    let _ = s.pv.append_child(&nf);
-    let me = s.clone();
-    let nf2 = nf.clone();
-    on_load_once(&nf, move || {
-        if me.destroyed.get() || seq != me.render_seq.get() {
-            nf2.remove();
-            return;
-        }
-        let old = me.pf.borrow_mut().replace(nf2.clone());
-        set_hidden_style(&nf2, false);
-        me.sync_post();
-        if let Some(old) = old {
-            old.remove();
-        }
-    });
-}
-
-/// viewers.js `dragGutter`: drag the divider between source and preview (20–80 %).
-fn drag_gutter(wrap: &HtmlElement, g: &HtmlElement, e: web_sys::PointerEvent) {
-    let _ = g.set_pointer_capture(e.pointer_id());
-    let rect = wrap.get_bounding_client_rect();
-    let _ = wrap.class_list().add_1("dragging");
-    let wrap2 = wrap.clone();
-    let mv = wasm_bindgen::prelude::Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |ev: web_sys::PointerEvent| {
-        let pct = (((ev.client_x() as f64 - rect.left()) / rect.width()) * 100.0).clamp(20.0, 80.0);
-        let _ = wrap2.style().set_property("grid-template-columns", &format!("{pct}% 6px 1fr"));
-    });
-    let _ = g.add_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
-    let (wrap3, g3) = (wrap.clone(), g.clone());
-    let up = wasm_bindgen::prelude::Closure::once_into_js(move || {
-        let _ = wrap3.class_list().remove_1("dragging");
-        let _ = g3.remove_event_listener_with_callback("pointermove", mv.as_ref().unchecked_ref());
-        drop(mv);
-    });
-    let opts = web_sys::AddEventListenerOptions::new();
-    opts.set_once(true);
-    let _ = g.add_event_listener_with_callback_and_add_event_listener_options("pointerup", up.unchecked_ref(), &opts);
 }
 
 #[component]
-pub fn SplitEditor(ctx: ViewerCtx, is_md: bool) -> impl IntoView {
+pub fn SplitEditor(ctx: ViewerCtx) -> impl IntoView {
     let wrap = NodeRef::<html::Div>::new();
-    let ta_ref = NodeRef::<html::Textarea>::new();
+    let host = NodeRef::<html::Div>::new();
     let pv_ref = NodeRef::<html::Div>::new();
     let gutter_ref = NodeRef::<html::Div>::new();
-    let slot: Rc<RefCell<Option<Rc<Split>>>> = Rc::new(RefCell::new(None));
     let sync_sig = RwSignal::new(storage_get("ndScrollSync").as_deref() != Some("0"));
-    let tools: &'static [super::text_util::Tool] = if is_md { MD_TOOLS } else { &[] };
+    let st = Rc::new(Split {
+        ctx: ctx.clone(),
+        token: next_token(),
+        path: Rc::new(RefCell::new(ctx.path.clone())),
+        original: Rc::default(),
+        disk: Disk::new(ctx.root, String::new(), ctx.remote),
+        editor: RefCell::default(),
+        pv: RefCell::default(),
+        pf: RefCell::default(),
+        guard: RefCell::default(),
+        render_seq: Cell::new(0),
+        destroyed: Cell::new(false),
+        scroll_sync: Cell::new(sync_sig.get_untracked()),
+        refresh: Debounce::default(),
+    });
 
-    // Theme / preview colours (markdown only).
     {
-        let slot = slot.clone();
+        let st = st.clone();
         Effect::new(move |_| {
             let theme = ctx.theme.get();
-            let vars = ctx.preview_vars.get();
-            if !is_md {
-                return;
-            }
-            if let Some(s) = slot.borrow().as_ref() {
-                s.post(theme_msg(&theme, vars));
+            if let Some(ed) = st.editor.borrow().as_ref() {
+                ed.set_theme(&theme);
             }
         });
     }
-
-    // Build the Split once the textarea exists, then load the file.
     {
-        let slot = slot.clone();
-        let ctx = ctx.clone();
-        ta_ref.on_load(move |ta| {
-            let ta: HtmlTextAreaElement = ta.unchecked_into();
-            let Some(pv) = pv_ref.get_untracked() else { return };
-            let pv: HtmlElement = pv.unchecked_into();
-            let _ = pv.style().set_property("position", "relative");
-            let split = Rc::new(Split {
-                ctx: ctx.clone(),
-                is_md,
-                token: next_token(),
-                path: RefCell::new(ctx.path.clone()),
-                ta: ta.clone(),
-                pv,
-                scroll_sync: Cell::new(sync_sig.get_untracked()),
-                destroyed: Cell::new(false),
-                pf: RefCell::new(None),
-                frame_ready: Cell::new(false),
-                pending_html: RefCell::new(None),
-                suppress_ta: Cell::new(false),
-                suppress_timer: Cell::new(None),
-                render_seq: Cell::new(0),
-                original: RefCell::new(String::new()),
-                // This editor is a plain text box without co-editing, so nobody's save is "shared".
-                disk: Disk::new(ctx.root, String::new(), false),
-                outline: RefCell::new(Vec::new()),
-                refresh: Debounce::default(),
-                guard: RefCell::new(None),
-                waiter: Rc::new(FindWaiter::default()),
-            });
-            *slot.borrow_mut() = Some(split.clone());
-            let _ = ta.set_attribute("readonly", "");
-
-            // Messages from the preview frame (scroll sync, find counts).
-            let g = {
-                let s2 = split.clone();
-                let s3 = split.clone();
-                listen_frame(
-                    move || s2.pf.borrow().clone(),
-                    split.token.clone(),
-                    move |m| match m.kind.as_str() {
-                        "scroll" if s3.scroll_sync.get() => {
-                            s3.suppress_ta_scroll();
-                            let max = (s3.ta.scroll_height() - s3.ta.client_height()).max(0) as f64;
-                            s3.ta.set_scroll_top((m.ratio * max) as i32);
-                        }
-                        "find-count" => {
-                            let c = FindCount { current: m.current, total: m.total };
-                            (s3.ctx.on_find_count)(c);
-                        }
-                        _ => {}
-                    },
-                )
-            };
-            *split.guard.borrow_mut() = Some(g);
-
-            spawn_local(async move {
-                let path = split.path.borrow().clone();
-                let text = match split.disk.read_text(&path).await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        (ctx.set_status)(format!("Cannot open: {e}"));
-                        return;
-                    }
-                };
-                if is_md {
-                    let _ = markdown_css().await;
-                }
-                if split.destroyed.get() {
-                    return;
-                }
-                split.ta.set_value(&text);
-                *split.original.borrow_mut() = text;
-                if split.disk.editable() {
-                    let _ = split.ta.remove_attribute("readonly");
-                } else {
-                    let _ = split.ta.set_attribute("readonly", "");
-                    (ctx.set_status)(NOT_UTF8.into());
-                }
-                update_preview(split.clone(), true).await;
-                if split.destroyed.get() {
-                    return;
-                }
-                let sp = split.clone();
-                set_timeout(0, move || {
-                    if !sp.destroyed.get() {
-                        let _ = sp.ta.focus();
-                    }
-                });
-                (ctx.register)(make_api(split));
-            });
+        let st = st.clone();
+        host.on_load(move |el| {
+            let el: Element = el.unchecked_into();
+            *st.pv.borrow_mut() = pv_ref.get_untracked().map(|p| p.unchecked_into());
+            spawn_local(mount(st, el));
         });
     }
-
     {
-        let cleanup = Local::new(slot.clone());
-        on_cleanup(move || {
-            if let Some(s) = cleanup.take().borrow().as_ref() {
-                s.destroy();
-            }
-        });
+        let cleanup = Local::new(st.clone());
+        on_cleanup(move || cleanup.take().destroy());
     }
 
-    let with = {
-        let slot = slot.clone();
-        move |f: &dyn Fn(&Rc<Split>)| {
-            let s = slot.borrow().clone();
-            if let Some(s) = s {
-                f(&s);
-            }
-        }
-    };
-    let w_input = with.clone();
-    let w_key = with.clone();
-    let w_scroll = with.clone();
-
-    let tool_buttons = tools
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let w = with.clone();
-            view! {
-                <button class="icon-btn" title=t.title inner_html=icon(t.icon, "")
-                    on:click=move |_| w(&|s| apply_tool(&s.ta, &MD_TOOLS[i]))></button>
-            }
-        })
-        .collect_view();
-
-    let w_sync = with.clone();
     let on_sync = move |_| {
         let on = !sync_sig.get_untracked();
         sync_sig.set(on);
         storage_set("ndScrollSync", if on { "1" } else { "0" });
-        w_sync(&|s| {
-            s.scroll_sync.set(on);
-            if on {
-                s.sync_post();
-            }
-        });
+        st.scroll_sync.set(on);
+        st.sync_post();
     };
 
     view! {
-        <div class="split" node_ref=wrap>
+        <div class="split html-split" node_ref=wrap>
             <div class="split-edit">
                 <div class="edit-tools">
-                    {tool_buttons}
+                    <span class="muted small">"HTML source"</span>
                     <span class="grow"></span>
-                    <button class="icon-btn sync-btn" class:active=move || sync_sig.get() title="Sync scroll"
+                    <button class="icon-btn sync-btn" class:active=move || sync_sig.get()
+                        title=move || if sync_sig.get() { "Scrolling moves both sides" } else { "Scroll both sides together" }
                         inner_html=SYNC_ICON on:click=on_sync></button>
                 </div>
-                <textarea class="editor" spellcheck="false" node_ref=ta_ref
-                    on:input=move |_| w_input(&|s| s.on_input())
-                    on:keydown=move |e: web_sys::KeyboardEvent| {
-                        let tools = tools;
-                        w_key(&|s| {
-                            if e.key() == "Tab" {
-                                e.prevent_default();
-                                insert_tab(&s.ta);
-                            } else if (e.ctrl_key() || e.meta_key()) && !e.shift_key() {
-                                let k = e.key().to_lowercase();
-                                if let Some(t) = tools.iter().find(|t| t.key == Some(k.as_str())) {
-                                    e.prevent_default();
-                                    e.stop_propagation();
-                                    apply_tool(&s.ta, t);
-                                }
-                            }
-                        });
-                    }
-                    on:scroll=move |_| w_scroll(&|s| {
-                        if s.scroll_sync.get() && !s.suppress_ta.get() {
-                            s.post(serde_json::json!({"type": "scroll-ratio", "ratio": s.ratio_of_ta()}));
-                        }
-                    })></textarea>
+                <div class="editor nd-cm-host" node_ref=host></div>
             </div>
-            <div class="split-gutter" node_ref=gutter_ref
+            <div class="split-gutter" title="Drag to resize" node_ref=gutter_ref
                 on:pointerdown=move |e: web_sys::PointerEvent| {
                     if let (Some(w), Some(g)) = (wrap.get_untracked(), gutter_ref.get_untracked()) {
                         drag_gutter(w.unchecked_ref(), g.unchecked_ref(), e);
@@ -448,81 +210,93 @@ pub fn SplitEditor(ctx: ViewerCtx, is_md: bool) -> impl IntoView {
     }
 }
 
-fn make_api(s: Rc<Split>) -> ViewerApi {
-    let finder = TextareaFinder::new(s.ta.clone());
-
-    let (s1, f1) = (s.clone(), finder.clone());
-    let find: Rc<dyn Fn(String, bool, bool) -> LocalFuture<FindCount>> = Rc::new(move |q, fwd, again| {
-        let c = f1.find(&q, fwd, again);
-        (s1.ctx.on_find_count)(c);
-        Box::pin(async move { c })
-    });
-    let (s2, f2) = (s.clone(), finder);
-    let clear: Rc<dyn Fn()> = Rc::new(move || {
-        let c = f2.clear();
-        (s2.ctx.on_find_count)(c);
-    });
-
-    let s3 = s.clone();
-    let save: Rc<dyn Fn() -> LocalFuture<Result<bool, String>>> = Rc::new(move || {
-        let s = s3.clone();
-        Box::pin(async move {
-            if !s.disk.editable() {
-                return Ok(false);
-            }
-            let _turn = s.disk.turn().await;
-            let content = s.ta.value();
-            let path = s.path.borrow().clone();
-            s.disk.write_text(&path, &content).await?;
-            *s.original.borrow_mut() = content;
-            (s.ctx.on_dirty)(s.ta.value() != *s.original.borrow());
-            Ok(true)
-        })
-    });
-
-    let jump: Option<Rc<dyn Fn(usize)>> = if s.is_md {
-        let s4 = s.clone();
-        Some(Rc::new(move |idx| {
-            let hit = s4.outline.borrow().get(idx).cloned();
-            if let Some(hit) = hit {
-                let lh = line_height(&s4.ta, 22.0);
-                s4.suppress_ta_scroll();
-                s4.ta.set_scroll_top((hit.line as f64 * lh - 24.0).max(0.0) as i32);
-                s4.post(serde_json::json!({"type": "scroll-heading", "target": hit.slug, "index": hit.index}));
-            }
-        }))
-    } else {
-        None
+async fn mount(st: Rc<Split>, el: Element) {
+    let ctx = st.ctx.clone();
+    let path = st.path.borrow().clone();
+    let loaded = async {
+        let text = st.disk.read_text(&path).await?;
+        ensure_editor_loaded(false).await?;
+        Ok::<_, String>(text)
+    }
+    .await;
+    if st.destroyed.get() {
+        return;
+    }
+    let text = match loaded {
+        Ok(t) => t,
+        Err(e) => {
+            show_load_error(&el, &e);
+            return;
+        }
     };
+    *st.original.borrow_mut() = text.clone();
+    let cfg = EditorConfig {
+        value: text,
+        mode: "code".into(),
+        lang: Some("html".into()),
+        line_numbers: true,
+        wrap: true,
+        read_only: !st.disk.editable(),
+        theme: ctx.theme.get_untracked(),
+        collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, path.clone())),
+    };
+    if !st.disk.editable() {
+        (ctx.set_status)(NOT_UTF8.into());
+    }
+    let (s1, s3) = (st.clone(), st.clone());
+    let cbs = EditorCallbacks {
+        on_change: Some(Rc::new(move |v| s1.on_change(v))),
+        on_scroll: Some(Rc::new(move |_| s3.sync_post())),
+        ..Default::default()
+    };
+    let ed = match EditorHandle::mount(&el, cfg, cbs) {
+        Ok(ed) => ed,
+        Err(e) => {
+            show_load_error(&el, &format!("Editor failed to load: {e}"));
+            return;
+        }
+    };
+    *st.editor.borrow_mut() = Some(ed.clone());
+    ctx.track_editor(&ed);
 
-    let s5 = s.clone();
-    let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| {
-        *s5.path.borrow_mut() = p.clone();
-        s5.post(serde_json::json!({"type": "base", "href": dir_url(s5.ctx.root, &p)}));
+    let (s1, s2) = (st.clone(), st.clone());
+    *st.guard.borrow_mut() = Some(listen_frame(
+        move || s1.pf.borrow().clone(),
+        st.token.clone(),
+        move |m| {
+            if m.kind == "scroll" && s2.scroll_sync.get() {
+                if let Some(ed) = s2.editor.borrow().as_ref() {
+                    let lines = ed.get_value().lines().count().max(1) as f64;
+                    ed.scroll_to_line(1.0 + m.ratio * (lines - 1.0));
+                }
+            }
+        },
+    ));
+    spawn_local(st.clone().update_preview());
+    {
+        let ed = ed.clone();
+        set_timeout(0, move || ed.focus());
+    }
+
+    let (e1, e2, s3, s4) = (ed.clone(), ed, st.clone(), st.clone());
+    let find: Rc<dyn Fn(String, bool, bool) -> LocalFuture<FindCount>> = Rc::new(move |_, _, _| {
+        e1.open_search();
+        Box::pin(async { FindCount::default() })
     });
-
-    let _ = &s.waiter;
-    let (s6, s7, s8) = (s.clone(), s.clone(), s.clone());
-    let disk = DiskApi::text(
-        s.ctx.root,
-        s.disk.clone(),
-        Rc::new(move || s6.path.borrow().clone()),
-        Rc::new(move || s7.ta.value()),
-        Rc::new(move |text| {
-            s8.ta.set_value(&text);
-            *s8.original.borrow_mut() = text;
-            s8.on_input();
-            (s8.ctx.on_dirty)(false);
-        }),
-    );
-    ViewerApi {
+    let save: Rc<dyn Fn() -> LocalFuture<Result<bool, String>>> = Rc::new(move || Box::pin(s3.clone().save()));
+    let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| {
+        *s4.path.borrow_mut() = p;
+        spawn_local(s4.clone().update_preview());
+    });
+    let disk = editor_disk_api(&ctx, st.disk.clone(), st.path.clone(), st.original.clone(), e2.clone());
+    (ctx.register)(ViewerApi {
         can_edit: true,
         find: Some(find),
-        clear_find: Some(clear),
+        clear_find: Some(Rc::new(|| {})),
         save: Some(save),
-        jump_to_heading: jump,
+        jump_to_heading: None,
         set_path: Some(set_path),
-        goto_line: None,
+        goto_line: Some(Rc::new(move |line| e2.reveal_line(line))),
         disk: Some(disk),
-    }
+    });
 }

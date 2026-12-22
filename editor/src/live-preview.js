@@ -9,28 +9,33 @@
 import { StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
+import { cycleHeading, insertLink, toggleInlineWrap } from './format.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
-const CALLOUT_TYPES = new Set(['NOTE', 'TIP', 'WARNING', 'IMPORTANT', 'CAUTION']);
-const CALLOUT_LABELS = {
-  NOTE: 'Note',
-  TIP: 'Tip',
-  WARNING: 'Warning',
-  IMPORTANT: 'Important',
-  CAUTION: 'Caution',
+/** The five looks of a callout; other names (Obsidian's) share the closest one. Same table as
+ *  `callout_kind` in src-tauri/src/markdown.rs. */
+const CALLOUT_ALIASES = {
+  tip: 'tip', hint: 'tip', success: 'tip', check: 'tip', done: 'tip',
+  important: 'important', question: 'important', help: 'important', faq: 'important',
+  warning: 'warning', attention: 'warning',
+  caution: 'caution', danger: 'caution', error: 'caution', failure: 'caution', fail: 'caution', missing: 'caution', bug: 'caution',
 };
+const calloutKind = (name) => CALLOUT_ALIASES[name.toLowerCase()] || 'note';
 const CALLOUT_ICONS = {
-  NOTE: 'i',
-  TIP: '✦',
-  WARNING: '!',
-  IMPORTANT: '◆',
-  CAUTION: '⚠',
+  note: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  tip: '<path d="M9 18h6M10 22h4M15.1 14c.2-1 .7-1.7 1.4-2.5A6 6 0 1 0 6 8c0 1.3.5 2.6 1.5 3.5.8.8 1.2 1.5 1.4 2.5"/>',
+  important: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="M12 7v3M12 13h.01"/>',
+  warning: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4M12 17h.01"/>',
+  caution: '<path d="M7.9 2h8.2L22 7.9v8.2L16.1 22H7.9L2 16.1V7.9Z"/><path d="M12 8v4M12 16h.01"/>',
 };
 
 const HEADING_RE = /^(#{1,6})(\s+)/;
-const TASK_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s?)/;
-const CALLOUT_HEAD_RE = /^(\s*>\s*)\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION)\]([^\n]*)$/i;
+const TASK_RE = /^(\s*(?:>\s?)*)((?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s?)/;
+const CALLOUT_HEAD_RE = /^(\s*>\s*)\[!([A-Za-z0-9-]+)\][-+]?([^\n]*)$/;
+const QUOTE_RE = /^\s*(?:>\s?)+/;
+const BULLET_RE = /^(\s*(?:>\s?)*)([-*+])(\s+)/;
+const HIGHLIGHT_RE = /==(?![\s=])([^=\n]*[^\s=])==/g;
 const HR_RE = /^\s*(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/;
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 const WIKILINK_RE = /(!?)\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
@@ -127,6 +132,105 @@ class TaskCheckboxWidget extends WidgetType {
   }
 }
 
+class TextWidget extends WidgetType {
+  constructor(cls, text) {
+    super();
+    this.cls = cls;
+    this.text = text;
+  }
+
+  eq(other) {
+    return other.cls === this.cls && other.text === this.text;
+  }
+
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = this.cls;
+    el.textContent = this.text;
+    return el;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+const BULLET = new TextWidget('nd-bullet', '\u2022');
+
+/** A picture of the note: `![alt](file.png)`. */
+class ImageWidget extends WidgetType {
+  constructor(src, alt) {
+    super();
+    this.src = src;
+    this.alt = alt;
+  }
+
+  eq(other) {
+    return other.src === this.src && other.alt === this.alt;
+  }
+
+  toDOM(view) {
+    const img = document.createElement('img');
+    img.className = 'nd-image';
+    img.alt = this.alt;
+    img.title = this.alt;
+    img.src = this.src;
+    img.addEventListener('load', () => view.requestMeasure());
+    img.addEventListener('error', () => {
+      const miss = document.createElement('span');
+      miss.className = 'nd-embed-missing';
+      miss.textContent = `Image not found: ${this.alt || 'no description'}`;
+      img.replaceWith(miss);
+      view.requestMeasure();
+    });
+    return img;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/** `![[file]]` shown in place. The app builds the markup (`onEmbed`). */
+class EmbedWidget extends WidgetType {
+  constructor(target, label, getCallbacks) {
+    super();
+    this.target = target;
+    this.label = label;
+    this.getCallbacks = getCallbacks;
+  }
+
+  eq(other) {
+    return other.target === this.target && other.label === this.label;
+  }
+
+  toDOM(view) {
+    const box = document.createElement('span');
+    box.className = 'nd-embed-box';
+    box.textContent = this.label;
+    Promise.resolve(this.getCallbacks().onEmbed(this.target))
+      .then((html) => {
+        if (!html) return;
+        box.innerHTML = html;
+        const img = box.querySelector('img');
+        if (img) {
+          img.addEventListener('load', () => view.requestMeasure());
+          if (/^\d{1,4}(x\d{1,4})?$/.test(this.label)) img.style.width = `${parseInt(this.label, 10)}px`;
+        }
+        for (const el of box.querySelectorAll('header, img, .nd-embed-missing')) {
+          el.setAttribute('data-wikilink', this.target);
+        }
+        view.requestMeasure();
+      })
+      .catch(() => {});
+    return box;
+  }
+
+  ignoreEvent(event) {
+    return !(event.target instanceof Element && event.target.closest('[data-wikilink]'));
+  }
+}
+
 class CalloutBadgeWidget extends WidgetType {
   constructor(type, extraTitle) {
     super();
@@ -140,16 +244,16 @@ class CalloutBadgeWidget extends WidgetType {
 
   toDOM() {
     const wrap = document.createElement('span');
-    wrap.className = `nd-callout-badge nd-callout-badge-${this.type.toLowerCase()}`;
+    wrap.className = `nd-callout-badge nd-callout-badge-${calloutKind(this.type)}`;
 
     const icon = document.createElement('span');
     icon.className = 'nd-callout-icon';
-    icon.textContent = CALLOUT_ICONS[this.type] || 'i';
+    icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${CALLOUT_ICONS[calloutKind(this.type)]}</svg>`;
     wrap.appendChild(icon);
 
     const label = document.createElement('span');
     label.className = 'nd-callout-title';
-    label.textContent = this.extraTitle.trim() || CALLOUT_LABELS[this.type] || this.type;
+    label.textContent = this.extraTitle.trim() || this.type[0].toUpperCase() + this.type.slice(1).toLowerCase();
     wrap.appendChild(label);
 
     return wrap;
@@ -368,7 +472,7 @@ class HtmlLiveWidget extends WidgetType {
 
     const badge = document.createElement('span');
     badge.className = 'nd-html-live-badge';
-    badge.textContent = 'HTML Live · Sandboxed';
+    badge.textContent = 'HTML · sandboxed';
     header.appendChild(badge);
 
     const actions = document.createElement('div');
@@ -383,7 +487,7 @@ class HtmlLiveWidget extends WidgetType {
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'nd-html-live-btn';
-    resetBtn.textContent = 'Reset Height';
+    resetBtn.textContent = 'Reset height';
     resetBtn.title = `Reset height to ${HTML_LIVE_DEFAULT_HEIGHT}px`;
 
     const editBtn = document.createElement('button');
@@ -645,7 +749,7 @@ class WikilinkPillWidget extends WidgetType {
     span.className = this.isEmbed ? 'nd-embed-pill' : 'nd-wikilink';
     span.setAttribute('data-wikilink', this.target);
     span.title = this.isEmbed ? `Embed: ${this.target}` : `Open: ${this.target}`;
-    span.textContent = this.isEmbed ? `⊞ ${this.label}` : this.label;
+    span.textContent = this.isEmbed ? `${this.label}` : this.label;
     return span;
   }
 
@@ -676,6 +780,17 @@ function parseTableAlignments(sepText) {
   });
 }
 
+/** Address of a local picture; pictures from the web are never loaded. */
+function imageUrl(href, getCallbacks) {
+  const base = typeof getCallbacks === 'function' ? getCallbacks().baseUrl : null;
+  if (!base || /^[a-z][a-z0-9+.-]*:|^\/|^\\/i.test(href)) return null;
+  try {
+    return new URL(href, base).href;
+  } catch (_err) {
+    return null;
+  }
+}
+
 function overlapsRange(ranges, from, to) {
   for (const r of ranges) {
     if (from < r.to && to > r.from) return true;
@@ -698,8 +813,24 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
   let inFence = false;
   let fenceChar = '';
   let fenceLen = 0;
+  let fenceHidden = false;
 
   let lineNo = 1;
+
+  // Front matter: shown as a quiet block, never as a rule and a heading.
+  if (/^---\s*$/.test(doc.line(1).text)) {
+    for (let n = 2; n <= Math.min(doc.lines, 200); n++) {
+      if (!/^(---|\.\.\.)\s*$/.test(doc.line(n).text)) continue;
+      for (let i = 1; i <= n; i++) {
+        codeBlockLines.add(i);
+        const cls = `nd-frontmatter${i === 1 ? ' nd-block-first' : ''}${i === n ? ' nd-block-last' : ''}`;
+        decos.push(Decoration.line({ class: cls }).range(doc.line(i).from));
+      }
+      lineNo = n + 1;
+      break;
+    }
+  }
+
   while (lineNo <= doc.lines) {
     const line = doc.line(lineNo);
     const text = line.text;
@@ -745,12 +876,24 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
         fenceChar = marker[0];
         fenceLen = marker.length;
         codeBlockLines.add(lineNo);
-        decos.push(Decoration.line({ class: 'nd-codeblock-line nd-codeblock-edge' }).range(line.from));
+        decos.push(Decoration.line({ class: 'nd-codeblock-line nd-block-first' }).range(line.from));
+        // Away from the block, the fences give way to the name of the language.
+        let endNo = lineNo + 1;
+        const close = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+        while (endNo <= doc.lines && !close.test(doc.line(endNo).text)) endNo++;
+        fenceHidden = endNo <= doc.lines && !selectionTouches(state, line.from, doc.line(endNo).to);
+        if (fenceHidden) {
+          const lang = (fenceMatch[2] || '').trim().split(/[\s{]/)[0];
+          decos.push(
+            Decoration.replace({ widget: new TextWidget('nd-code-lang', lang) }).range(line.from, line.to)
+          );
+        }
         lineNo++;
         continue;
       } else if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(text)) {
         codeBlockLines.add(lineNo);
-        decos.push(Decoration.line({ class: 'nd-codeblock-line nd-codeblock-edge' }).range(line.from));
+        decos.push(Decoration.line({ class: `nd-codeblock-line nd-block-last${fenceHidden ? ' nd-fence-hidden' : ''}` }).range(line.from));
+        if (fenceHidden) decos.push(Decoration.replace({}).range(line.from, line.to));
         inFence = false;
         fenceChar = '';
         fenceLen = 0;
@@ -893,12 +1036,12 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     // Callout header
     const calloutMatch = CALLOUT_HEAD_RE.exec(text);
     if (calloutMatch) {
-      const type = calloutMatch[2].toUpperCase();
-      if (CALLOUT_TYPES.has(type)) {
-        activeCallout = type;
+      const type = calloutMatch[2];
+      {
+        activeCallout = calloutKind(type);
         decos.push(
           Decoration.line({
-            class: `nd-callout nd-callout-head nd-callout-${type.toLowerCase()}`,
+            class: `nd-callout nd-callout-head nd-callout-${activeCallout}`,
           }).range(line.from)
         );
         if (!isActiveLine) {
@@ -918,11 +1061,17 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       if (activeCallout) {
         decos.push(
           Decoration.line({
-            class: `nd-callout nd-callout-body nd-callout-${activeCallout.toLowerCase()}`,
+            class: `nd-callout nd-callout-body nd-callout-${activeCallout}`,
           }).range(line.from)
         );
       } else {
         decos.push(Decoration.line({ class: 'nd-blockquote-line' }).range(line.from));
+      }
+      const mark = QUOTE_RE.exec(text);
+      if (mark && !isActiveLine) {
+        const to = line.from + mark[0].length;
+        decos.push(Decoration.replace({}).range(line.from, to));
+        inlineReplaced.push({ from: line.from, to });
       }
     } else {
       activeCallout = null;
@@ -944,22 +1093,33 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     // Task checkboxes (clickable even on active line unless cursor is right inside `[ ]`)
     const taskMatch = TASK_RE.exec(text);
     if (taskMatch) {
-      const bracketFrom = line.from + taskMatch[1].length;
+      const markerFrom = line.from + taskMatch[1].length;
+      const bracketFrom = markerFrom + taskMatch[2].length;
       const bracketTo = bracketFrom + 3;
-      const checked = taskMatch[2].toLowerCase() === 'x';
-      if (checked) {
-        decos.push(Decoration.line({ class: 'nd-task-done' }).range(line.from));
+      const checked = taskMatch[3].toLowerCase() === 'x';
+      const textFrom = line.from + taskMatch[0].length;
+      if (checked && textFrom < line.to) {
+        decos.push(Decoration.mark({ class: 'nd-task-done' }).range(textFrom, line.to));
       }
       const cursorInBracket = state.selection.ranges.some(
         (r) => r.from >= bracketFrom && r.to <= bracketTo && r.empty
       );
       if (!cursorInBracket) {
+        // The list marker is hidden too, unless the cursor is on the line.
+        const from = isActiveLine ? bracketFrom : markerFrom;
         decos.push(
           Decoration.replace({
             widget: new TaskCheckboxWidget(checked, bracketFrom),
-          }).range(bracketFrom, bracketTo)
+          }).range(from, bracketTo)
         );
-        inlineReplaced.push({ from: bracketFrom, to: bracketTo });
+        inlineReplaced.push({ from, to: bracketTo });
+      }
+    } else if (!isActiveLine && !HR_RE.test(text)) {
+      const bullet = BULLET_RE.exec(text);
+      if (bullet) {
+        const from = line.from + bullet[1].length;
+        decos.push(Decoration.replace({ widget: BULLET }).range(from, from + 1));
+        inlineReplaced.push({ from, to: from + 1 });
       }
     }
 
@@ -1018,6 +1178,38 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
           }
         }
       }
+      if (node.name === 'Image' || node.name === 'Link') {
+        if (codeBlockLines.has(doc.lineAt(node.from).number)) return false;
+        if (overlapsRange(blockReplaced, node.from, node.to)) return false;
+        const url = node.node.getChild('URL');
+        const marks = node.node.getChildren('LinkMark');
+        if (!url || marks.length < 2 || overlapsRange(inlineReplaced, node.from, node.to)) return undefined;
+        let href = doc.sliceString(url.from, url.to).replace(/^<|>$/g, '');
+        const label = doc.sliceString(marks[0].to, marks[1].from);
+        const touched = selectionTouches(state, node.from, node.to);
+        if (node.name === 'Image') {
+          const src = touched ? null : imageUrl(href, getHtmlLiveCallbacks);
+          if (src) {
+            decos.push(Decoration.replace({ widget: new ImageWidget(src, label) }).range(node.from, node.to));
+            inlineReplaced.push({ from: node.from, to: node.to });
+            return false;
+          }
+          return undefined;
+        }
+        if (touched) return undefined;
+        try { href = decodeURIComponent(href); } catch (_err) { /* not encoded */ }
+        decos.push(Decoration.replace({}).range(marks[0].from, marks[0].to));
+        decos.push(Decoration.replace({}).range(marks[1].from, node.to));
+        inlineReplaced.push({ from: marks[0].from, to: marks[0].to }, { from: marks[1].from, to: node.to });
+        if (marks[0].to < marks[1].from) {
+          decos.push(
+            Decoration.mark({
+              class: 'nd-wikilink nd-link',
+              attributes: { 'data-wikilink': href, title: `Open: ${href}` },
+            }).range(marks[0].to, marks[1].from)
+          );
+        }
+      }
       return undefined;
     },
   });
@@ -1052,6 +1244,21 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       inlineReplaced.push({ from, to });
     }
 
+    // ==highlights==
+    HIGHLIGHT_RE.lastIndex = 0;
+    while ((m = HIGHLIGHT_RE.exec(text)) !== null) {
+      const from = line.from + m.index;
+      const to = from + m[0].length;
+      if (((text.slice(0, m.index).match(/`/g) || []).length) % 2 === 1) continue;
+      decos.push(Decoration.mark({ class: 'nd-highlight' }).range(from, to));
+      if (selectionTouches(state, from, to)) continue;
+      for (const [a, b] of [[from, from + 2], [to - 2, to]]) {
+        if (overlapsRange(inlineReplaced, a, b)) continue;
+        decos.push(Decoration.replace({}).range(a, b));
+        inlineReplaced.push({ from: a, to: b });
+      }
+    }
+
     // Wikilinks & embeds
     WIKILINK_RE.lastIndex = 0;
     while ((m = WIKILINK_RE.exec(text)) !== null) {
@@ -1067,9 +1274,12 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       const label = (m[3] && m[3].trim()) || target;
 
       if (!selectionTouches(state, from, to)) {
+        const inPlace = isEmbed && typeof getHtmlLiveCallbacks === 'function' && getHtmlLiveCallbacks().onEmbed;
         decos.push(
           Decoration.replace({
-            widget: new WikilinkPillWidget(target, label, isEmbed),
+            widget: inPlace
+              ? new EmbedWidget(target, label, getHtmlLiveCallbacks)
+              : new WikilinkPillWidget(target, label, isEmbed),
           }).range(from, to)
         );
         inlineReplaced.push({ from, to });
@@ -1111,7 +1321,9 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
       const enabled = tr.state.field(modeField);
       if (!enabled) return Decoration.none;
       const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect));
-      if (tr.docChanged || tr.selection || modeChanged) {
+      // Long notes are parsed in steps; links and marks appear when their part is done.
+      const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState);
+      if (tr.docChanged || tr.selection || modeChanged || parsed) {
         return buildLiveDecorations(tr.state, getHtmlLiveCallbacks);
       }
       return value;
@@ -1126,117 +1338,32 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
 // Floating Selection Bubble Toolbar
 // ---------------------------------------------------------------------------
 
-function toggleInlineWrap(view, openMark, closeMark = openMark) {
-  const { state } = view;
-  const sel = state.selection.main;
-  if (sel.empty) return;
-
-  const from = sel.from;
-  const to = sel.to;
-  const text = state.sliceDoc(from, to);
-  const oLen = openMark.length;
-  const cLen = closeMark.length;
-
-  // Unwrap if markers are inside the selection
-  if (text.length >= oLen + cLen && text.startsWith(openMark) && text.endsWith(closeMark)) {
-    const inner = text.slice(oLen, text.length - cLen);
-    view.dispatch({
-      changes: { from, to, insert: inner },
-      selection: { anchor: from, head: from + inner.length },
-    });
-    view.focus();
-    return;
-  }
-
-  // Unwrap if markers sit immediately outside the selection
-  const before = state.sliceDoc(Math.max(0, from - oLen), from);
-  const after = state.sliceDoc(to, Math.min(state.doc.length, to + cLen));
-  if (before === openMark && after === closeMark) {
-    view.dispatch({
-      changes: [
-        { from: from - oLen, to: from, insert: '' },
-        { from: to, to: to + cLen, insert: '' },
-      ],
-      selection: { anchor: from - oLen, head: to - oLen },
-    });
-    view.focus();
-    return;
-  }
-
-  // Otherwise wrap the selection
-  view.dispatch({
-    changes: { from, to, insert: `${openMark}${text}${closeMark}` },
-    selection: { anchor: from + oLen, head: from + oLen + text.length },
-  });
-  view.focus();
-}
-
-function insertLink(view) {
-  const { state } = view;
-  const sel = state.selection.main;
-  if (sel.empty) return;
-  const text = state.sliceDoc(sel.from, sel.to);
-  const placeholder = 'url';
-  const insert = `[${text}](${placeholder})`;
-  const urlStart = sel.from + text.length + 3;
-  view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert },
-    selection: { anchor: urlStart, head: urlStart + placeholder.length },
-  });
-  view.focus();
-}
-
-function cycleHeading(view) {
-  const { state } = view;
-  const sel = state.selection.main;
-  const line = state.doc.lineAt(sel.from);
-  const m = /^(#{1,6})\s+/.exec(line.text);
-  let nextPrefix = '# ';
-  let removeLen = 0;
-  if (m) {
-    removeLen = m[0].length;
-    const level = m[1].length;
-    if (level === 1) nextPrefix = '## ';
-    else if (level === 2) nextPrefix = '### ';
-    else nextPrefix = '';
-  }
-  const delta = nextPrefix.length - removeLen;
-  view.dispatch({
-    changes: { from: line.from, to: line.from + removeLen, insert: nextPrefix },
-    selection: {
-      anchor: Math.max(line.from, sel.from + delta),
-      head: Math.max(line.from, sel.to + delta),
-    },
-  });
-  view.focus();
-}
-
 const BUBBLE_ACTIONS = [
   {
     id: 'bold',
     label: 'B',
-    title: 'Bold (**text**)',
+    title: 'Bold (Ctrl+B)',
     cls: 'nd-bubble-bold',
     run: (view) => toggleInlineWrap(view, '**'),
   },
   {
     id: 'italic',
     label: 'I',
-    title: 'Italic (*text*)',
+    title: 'Italic (Ctrl+I)',
     cls: 'nd-bubble-italic',
     run: (view) => toggleInlineWrap(view, '*'),
   },
   {
     id: 'code',
     label: '</>',
-    title: 'Inline code (`code`)',
+    title: 'Code (Ctrl+`)',
     cls: 'nd-bubble-code',
     run: (view) => toggleInlineWrap(view, '`'),
   },
   {
     id: 'link',
     label: 'Link',
-    title: 'Link ([text](url))',
+    title: 'Link (Ctrl+K)',
     cls: 'nd-bubble-link',
     svg: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 9.2a3 3 0 0 0 4.24 0l2.12-2.12a3 3 0 0 0-4.24-4.24L7.7 4.06"/><path d="M9.2 6.8a3 3 0 0 0-4.24 0L2.84 8.92a3 3 0 0 0 4.24 4.24L8.3 11.94"/></svg>',
     run: insertLink,
@@ -1244,7 +1371,7 @@ const BUBBLE_ACTIONS = [
   {
     id: 'math',
     label: '$',
-    title: 'Inline math ($expr$)',
+    title: 'Math ($…$)',
     cls: 'nd-bubble-math',
     run: (view) => toggleInlineWrap(view, '$'),
   },
@@ -1259,7 +1386,7 @@ const BUBBLE_ACTIONS = [
   {
     id: 'heading',
     label: 'H',
-    title: 'Toggle heading (# / ## / ###)',
+    title: 'Heading',
     cls: 'nd-bubble-heading',
     run: cycleHeading,
   },

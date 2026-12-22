@@ -1,31 +1,151 @@
 //! Markdown viewer (viewers.js `markdownView`) and editor entry point. OWNER: text-viewers agent.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{EmbedContent, HeadingItem};
+use notedeck_types::HeadingItem;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
 use super::disk::Disk;
 use super::text::editor_disk_api;
-use super::common::{dir_url, frame, next_token, preview_url};
+use super::common::{dir_url, frame, next_token, preview_url, show_load_error};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
+use super::note_links::{embed_html, flip_task, missing_links, open_link, save_pasted_image};
 use super::text_util::{
-    build_md_doc, drop_preview, listen_frame, markdown_css, on_load_once, post, read_text, render_md,
-    set_preview, set_timeout, word_stats, Debounce, FindWaiter, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
+    build_md_doc, drop_preview, listen_frame, markdown_css, md_wide, on_load_once, post, read_text, recall_line,
+    remember_line, render_md, set_md_wide, set_preview, set_timeout, word_stats, Debounce, FindWaiter,
+    FrameMsg, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
 };
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
-use crate::tauri::{list_link_targets, resolve_embed, resolve_link};
-use crate::util::{file_url, icon, storage_get, storage_set};
+use crate::state::{use_store, Store};
+use crate::tauri::list_link_targets;
+use crate::util::{icon, storage_get, storage_set, toast_err};
 
 /// Message `type: "theme"` with the app theme and the custom-theme preview colours.
 pub fn theme_msg(theme: &str, vars: Option<serde_json::Value>) -> serde_json::Value {
     serde_json::json!({ "type": "theme", "theme": theme, "vars": vars })
+}
+
+fn wide_title(on: bool) -> &'static str {
+    if on { "Use a comfortable line length" } else { "Use the full width" }
+}
+
+/// The rendered note, or a hint when there is nothing in it.
+fn body_or_empty(text: &str, html: String) -> String {
+    if text.trim().is_empty() {
+        r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. Press Ctrl+E to write in it.</p>"#.into()
+    } else {
+        html
+    }
+}
+
+/// Messages both the rendered view and the split preview answer the same way.
+fn note_msg(store: Store, root: u32, path: &str, pf: &Rc<RefCell<Option<HtmlIFrameElement>>>, token: &str, m: FrameMsg) {
+    let (path, pf, token) = (path.to_string(), pf.clone(), token.to_string());
+    match m.kind.as_str() {
+        "open-wiki" | "open-url" => open_link(store, root, path, m.target),
+        "open-path" => {
+            let t = js_sys::decode_uri_component(&m.target).map(String::from).unwrap_or(m.target);
+            open_link(store, root, path, t);
+        }
+        "links" => spawn_local(async move {
+            let missing = missing_links(store, root, &path, m.list).await;
+            if let Some(f) = pf.borrow().as_ref() {
+                post(f, &token, serde_json::json!({"type": "links", "missing": missing}));
+            }
+        }),
+        "embeds" => spawn_local(async move {
+            let mut items = serde_json::Map::new();
+            for t in m.list {
+                let html = embed_html(root, &t, false).await;
+                items.insert(t, html.into());
+            }
+            if let Some(f) = pf.borrow().as_ref() {
+                post(f, &token, serde_json::json!({"type": "embeds", "items": items}));
+            }
+        }),
+        _ => {}
+    }
+}
+
+/// Ticking tasks in the rendered note. Every change is made to the text the note was rendered
+/// from, and only written while the file still holds exactly that text.
+struct Tasks {
+    ctx: ViewerCtx,
+    store: Store,
+    path: Rc<RefCell<String>>,
+    pf: Rc<RefCell<Option<HtmlIFrameElement>>>,
+    token: String,
+    outline: Rc<RefCell<Vec<HeadingItem>>>,
+    text: RefCell<String>,
+    queue: RefCell<VecDeque<(usize, bool)>>,
+    busy: Cell<bool>,
+}
+
+impl Tasks {
+    fn toggle(self: Rc<Self>, line: usize, checked: bool) {
+        self.queue.borrow_mut().push_back((line, checked));
+        if self.busy.replace(true) {
+            return;
+        }
+        spawn_local(async move {
+            loop {
+                let next = self.queue.borrow_mut().pop_front();
+                let Some((line, checked)) = next else { break };
+                if let Err(e) = self.write(line, checked).await {
+                    self.queue.borrow_mut().clear();
+                    toast_err(e);
+                }
+            }
+            self.busy.set(false);
+            // Tell the shell about the new time stamp, or it would reload the page we just changed.
+            let (root, path) = (self.ctx.root, self.path.borrow().clone());
+            self.store.load_tree(root).await;
+            if self.store.is_current(root, &path) {
+                if let Some(n) = self.store.find_node(root, &path) {
+                    self.store.modified.set_value(n.modified);
+                }
+            }
+        });
+    }
+
+    async fn write(&self, line: usize, checked: bool) -> Result<(), String> {
+        let (root, path) = (self.ctx.root, self.path.borrow().clone());
+        let disk = Disk::new(root, String::new(), false);
+        let on_disk = disk.read_text(&path).await;
+        if on_disk.is_ok() && !disk.editable() {
+            return Err(NOT_UTF8.into());
+        }
+        let shown = self.text.borrow().clone();
+        let next = match &on_disk {
+            Ok(t) if *t == shown => flip_task(&shown, line, checked),
+            _ => None,
+        };
+        let (text, result) = match (next, on_disk) {
+            (Some(next), _) => match disk.write_text(&path, &next).await {
+                Ok(()) => (next, Ok(())),
+                Err(e) if e.starts_with(notedeck_types::CONFLICT_PREFIX) => (shown, Err("The note changed in the meantime. Tick the task once more.".to_string())),
+                Err(e) => (shown, Err(format!("Cannot save the task: {e}"))),
+            },
+            (None, Ok(t)) => (t, Err("The note changed in the meantime, so it was loaded again. Tick the task once more.".to_string())),
+            (None, Err(e)) => (shown, Err(format!("Cannot save the task: {e}"))),
+        };
+        *self.text.borrow_mut() = text.clone();
+        if let Ok(r) = render_md(&text).await {
+            if let Some(f) = self.pf.borrow().as_ref() {
+                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html)}));
+            }
+            (self.ctx.on_stats)(r.stats);
+            (self.ctx.on_outline)(r.outline.clone());
+            *self.outline.borrow_mut() = r.outline;
+        }
+        result
+    }
 }
 
 #[component]
@@ -38,6 +158,9 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
     let outline: Rc<RefCell<Vec<HeadingItem>>> = Rc::new(RefCell::new(Vec::new()));
     let waiter = Rc::new(FindWaiter::default());
     let guard: Rc<RefCell<Option<super::text_util::MsgGuard>>> = Rc::new(RefCell::new(None));
+    let store = use_store();
+    let wide = RwSignal::new(md_wide());
+    (ctx.keep_view)(Rc::new(|| None)); // `recall_line` below knows the place
 
     // Theme / custom-theme colours: push into the frame whenever they change.
     {
@@ -69,16 +192,16 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                     let text = read_text(ctx.root, &path.borrow().clone()).await?;
                     let css = markdown_css().await?;
                     let r = render_md(&text).await?;
-                    Ok::<_, String>((css, r))
+                    Ok::<_, String>((text, css, r))
                 }
                 .await;
                 if destroyed.get() {
                     return;
                 }
-                let (css, r) = match loaded {
+                let (text, css, r) = match loaded {
                     Ok(v) => v,
                     Err(e) => {
-                        (ctx.set_status)(format!("Cannot open: {e}"));
+                        show_load_error(&el, &e);
                         return;
                     }
                 };
@@ -88,14 +211,17 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
 
                 let theme = ctx.theme.get_untracked();
                 let base = dir_url(ctx.root, &path.borrow());
-                let doc = build_md_doc(&r.html, &css, &theme, &base, &token);
+                let doc = build_md_doc(&body_or_empty(&text, r.html), &css, &theme, &base, &token, !ctx.remote);
                 let f = frame(None, Some(&doc));
                 {
-                    let (f2, token, ctx2) = (f.clone(), token.clone(), ctx.clone());
+                    let (f2, token, ctx2, path2) = (f.clone(), token.clone(), ctx.clone(), path.clone());
                     on_load_once(&f, move || {
                         let t = ctx2.theme.get_untracked();
                         let v = ctx2.preview_vars.get_untracked();
                         post(&f2, &token, theme_msg(&t, v));
+                        if let Some(line) = recall_line(ctx2.root, &path2.borrow()) {
+                            post(&f2, &token, serde_json::json!({"type": "scroll-line", "line": line}));
+                        }
                     });
                 }
                 let _ = el.append_child(&f);
@@ -105,6 +231,18 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                 let g = {
                     let pf = pf.clone();
                     let (on_count, waiter) = (ctx.on_find_count.clone(), waiter.clone());
+                    let tasks = Rc::new(Tasks {
+                        ctx: ctx.clone(),
+                        store,
+                        path: path.clone(),
+                        pf: pf.clone(),
+                        token: token.clone(),
+                        outline: outline.clone(),
+                        text: RefCell::new(text),
+                        queue: RefCell::default(),
+                        busy: Cell::new(false),
+                    });
+                    let (path, tk, pf_msg, root) = (path.clone(), token.clone(), pf.clone(), ctx.root);
                     listen_frame(
                         move || pf.borrow().clone(),
                         token.clone(),
@@ -113,6 +251,12 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                                 let c = FindCount { current: m.current, total: m.total };
                                 on_count(c);
                                 waiter.deliver(c);
+                            } else if m.kind == "scroll" {
+                                remember_line(root, &path.borrow(), m.line);
+                            } else if m.kind == "toggle-task" {
+                                tasks.clone().toggle(m.line as usize, m.checked);
+                            } else {
+                                note_msg(store, root, &path.borrow(), &pf_msg, &tk, m);
                             }
                         },
                     )
@@ -183,58 +327,32 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
         });
     }
 
-    view! { <div class="nd-host" style="display: contents" node_ref=host></div> }
-}
-
-const SYNC_ICON: &str = r#"<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"#;
-
-fn parse_page_fragment(frag: Option<&str>) -> Option<u32> {
-    let f = frag?;
-    for part in f.split('&') {
-        if let Some(rest) = part.trim().strip_prefix("page=") {
-            if let Ok(n) = rest.parse::<u32>() {
-                if n > 0 {
-                    return Some(n);
-                }
+    let on_wide = {
+        move |_| {
+            let on = !wide.get_untracked();
+            wide.set(on);
+            set_md_wide(on);
+            if let Some(f) = pf.borrow().as_ref() {
+                post(f, &token, serde_json::json!({"type": "wide", "on": on}));
             }
         }
+    };
+    view! {
+        <div class="md-view">
+            <div class="nd-host" node_ref=host></div>
+            <button
+                class="icon-btn md-wide-btn"
+                class:active=move || wide.get()
+                aria-pressed=move || wide.get().to_string()
+                title=move || wide_title(wide.get())
+                inner_html=icon("width", "")
+                on:click=on_wide
+            ></button>
+        </div>
     }
-    None
 }
 
-/// Extract unique `![[target]]` / `![[target#fragment]]` embeds outside fenced code blocks.
-fn extract_embeds(src: &str) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut in_fence = false;
-    for line in src.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let mut rest = line;
-        while let Some(start) = rest.find("![[") {
-            let after = &rest[start + 3..];
-            let Some(end) = after.find("]]") else { break };
-            let raw = after[..end].split('|').next().unwrap_or("").trim();
-            if !raw.is_empty() {
-                let (target, frag) = match raw.split_once('#') {
-                    Some((t, f)) => (t.trim().to_string(), Some(f.trim().to_string()).filter(|s| !s.is_empty())),
-                    None => (raw.to_string(), None),
-                };
-                if !target.is_empty() && seen.insert((target.clone(), frag.clone())) {
-                    out.push((target, frag));
-                }
-            }
-            rest = &after[end + 2..];
-        }
-    }
-    out
-}
+pub const SYNC_ICON: &str = r#"<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MdMode {
@@ -284,7 +402,7 @@ struct MdEd {
     disk: Rc<Disk>,
     editor: RefCell<Option<EditorHandle>>,
     pv: RefCell<Option<HtmlElement>>,
-    pf: RefCell<Option<HtmlIFrameElement>>,
+    pf: Rc<RefCell<Option<HtmlIFrameElement>>>,
     frame_ready: Cell<bool>,
     pending_html: RefCell<Option<String>>,
     outline: RefCell<Vec<HeadingItem>>,
@@ -295,11 +413,9 @@ struct MdEd {
     mode: RwSignal<MdMode>,
     preview_debounce: Debounce,
     stats_debounce: Debounce,
-    autosave_debounce: Debounce,
     guard: RefCell<Option<MsgGuard>>,
     live_tokens: RefCell<HashSet<String>>,
-    embeds: RwSignal<Vec<EmbedContent>>,
-    embed_seq: Cell<u64>,
+    store: Store,
 }
 
 impl MdEd {
@@ -318,28 +434,6 @@ impl MdEd {
                 if seq == me.stats_seq.get() && !me.destroyed.get() {
                     (me.ctx.on_stats)(s);
                 }
-            }
-        });
-    }
-
-    fn refresh_embeds(self: &Rc<Self>, text: String) {
-        let items = extract_embeds(&text);
-        if items.is_empty() {
-            self.embeds.set(Vec::new());
-            return;
-        }
-        let seq = self.embed_seq.get() + 1;
-        self.embed_seq.set(seq);
-        let me = self.clone();
-        spawn_local(async move {
-            let mut resolved = Vec::new();
-            for (target, frag) in items.into_iter().take(12) {
-                if let Ok(ec) = resolve_embed(me.ctx.root, &target, frag.as_deref()).await {
-                    resolved.push(ec);
-                }
-            }
-            if seq == me.embed_seq.get() && !me.destroyed.get() {
-                me.embeds.set(resolved);
             }
         });
     }
@@ -380,7 +474,7 @@ impl MdEd {
             }
             self.frame_ready.set(false);
             let theme = self.ctx.theme.get_untracked();
-            let doc = build_md_doc(&body, &css, &theme, &base, &self.token);
+            let doc = build_md_doc(&body, &css, &theme, &base, &self.token, false);
             let pf = frame(None, Some(&doc));
             {
                 let me = self.clone();
@@ -392,6 +486,7 @@ impl MdEd {
                     if let Some(html) = me.pending_html.borrow_mut().take() {
                         me.post(serde_json::json!({"type": "html", "html": html}));
                     }
+                    me.sync_preview();
                 });
             }
             pv.replace_children_with_node_1(&pf);
@@ -400,6 +495,15 @@ impl MdEd {
             *self.pending_html.borrow_mut() = Some(body);
         } else {
             self.post(serde_json::json!({"type": "html", "html": body}));
+        }
+    }
+
+    /// Bring the split preview to the line at the top of the editor.
+    fn sync_preview(&self) {
+        if self.scroll_sync.get() && self.mode.get_untracked() == MdMode::Split {
+            if let Some(ed) = self.editor.borrow().as_ref() {
+                self.post(serde_json::json!({"type": "scroll-line", "line": ed.get_top_line()}));
+            }
         }
     }
 
@@ -412,8 +516,12 @@ impl MdEd {
         if m == MdMode::Split {
             let me = self.clone();
             spawn_local(async move {
-                me.update_preview(false).await;
+                me.clone().update_preview(false).await;
+                me.sync_preview();
             });
+        }
+        if let Some(ed) = self.editor.borrow().as_ref() {
+            ed.focus();
         }
     }
 
@@ -431,27 +539,10 @@ impl MdEd {
         Ok(true)
     }
 
-    fn apply_md_tool(self: &Rc<Self>, idx: usize) {
-        let Some(ed) = self.editor.borrow().clone() else { return };
-        let Some(t) = MD_TOOLS.get(idx) else { return };
-        let sel = ed.get_selection_text();
-        let insert = if let Some((a, b, ph)) = t.wrap {
-            let body = if sel.is_empty() { ph } else { sel.as_str() };
-            format!("{a}{body}{b}")
-        } else if let Some(line) = t.line {
-            format!("{line}{sel}")
-        } else {
-            return;
-        };
-        ed.replace_selection(&insert);
-        ed.focus();
-    }
-
     fn destroy(&self) {
         self.destroyed.set(true);
         self.preview_debounce.cancel();
         self.stats_debounce.cancel();
-        self.autosave_debounce.cancel();
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
         }
@@ -468,7 +559,7 @@ impl MdEd {
     }
 }
 
-fn drag_gutter(wrap: &HtmlElement, g: &HtmlElement, e: web_sys::PointerEvent) {
+pub fn drag_gutter(wrap: &HtmlElement, g: &HtmlElement, e: web_sys::PointerEvent) {
     let _ = g.set_pointer_capture(e.pointer_id());
     let rect = wrap.get_bounding_client_rect();
     let _ = wrap.class_list().add_1("dragging");
@@ -496,6 +587,8 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
     let pv_ref = NodeRef::<html::Div>::new();
     let gutter_ref = NodeRef::<html::Div>::new();
     let mode_sig = RwSignal::new(MdMode::from_storage());
+    let store = use_store();
+    let wide = RwSignal::new(md_wide());
     let sync_sig = RwSignal::new(storage_get("ndScrollSync").as_deref() != Some("0"));
 
     let st = Rc::new(MdEd {
@@ -506,7 +599,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         disk: Disk::new(ctx.root, String::new(), ctx.remote),
         editor: RefCell::new(None),
         pv: RefCell::new(None),
-        pf: RefCell::new(None),
+        pf: Rc::new(RefCell::new(None)),
         frame_ready: Cell::new(false),
         pending_html: RefCell::new(None),
         outline: RefCell::new(Vec::new()),
@@ -517,11 +610,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         mode: mode_sig,
         preview_debounce: Debounce::default(),
         stats_debounce: Debounce::default(),
-        autosave_debounce: Debounce::default(),
         guard: RefCell::new(None),
         live_tokens: RefCell::new(HashSet::new()),
-        embeds: RwSignal::new(Vec::new()),
-        embed_seq: Cell::new(0),
+        store,
     });
 
     // React to app theme / custom theme preview vars.
@@ -557,6 +648,14 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     move |m| {
                         if m.kind == "find-count" {
                             (st3.ctx.on_find_count)(FindCount { current: m.current, total: m.total });
+                        } else if m.kind == "scroll" {
+                            if st3.scroll_sync.get() && m.line >= 1.0 {
+                                if let Some(ed) = st3.editor.borrow().as_ref() {
+                                    ed.scroll_to_line(m.line);
+                                }
+                            }
+                        } else {
+                            note_msg(st3.store, st3.ctx.root, &st3.path.borrow(), &st3.pf, &st3.token, m);
                         }
                     },
                 )
@@ -568,7 +667,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 let text = match st.disk.read_text(&p).await {
                     Ok(t) => t,
                     Err(e) => {
-                        (ctx.set_status)(format!("Cannot open: {e}"));
+                        show_load_error(&el, &e);
                         return;
                     }
                 };
@@ -600,12 +699,11 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 }
 
                 let st_chg = st.clone();
-                let st_save = st.clone();
                 let st_mode = st.clone();
                 let st_link = st.clone();
-                let open_file = ctx.open_file.clone();
                 let root = ctx.root;
                 let cbs = EditorCallbacks {
+                    base_url: Some(dir_url(ctx.root, &p)),
                     on_change: Some(Rc::new(move |value: String| {
                         let dirty = value != *st_chg.original.borrow();
                         (st_chg.ctx.on_dirty)(dirty);
@@ -613,47 +711,38 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         let v_stats = value.clone();
                         st_chg.stats_debounce.call(160, move || me_s.refresh_stats(v_stats));
                         let me_p = st_chg.clone();
-                        let v_emb = value.clone();
                         st_chg.preview_debounce.call(180, move || {
-                            me_p.refresh_embeds(v_emb);
                             spawn_local(me_p.update_preview(false));
                         });
-                        if st_chg.ctx.autosave && dirty {
-                            let me_a = st_chg.clone();
-                            st_chg.autosave_debounce.call(900, move || {
-                                spawn_local(async move {
-                                    let _ = me_a.save().await;
-                                });
-                            });
-                        }
                     })),
-                    on_save: Some(Rc::new(move || {
-                        let me = st_save.clone();
-                        spawn_local(async move {
-                            if me.clone().save().await.is_err() {
-                                (me.ctx.request_save)();
-                            }
-                        });
-                    })),
+                    // Ctrl+S and autosave are the shell's: it calls `ViewerApi::save` and says so.
                     on_toggle_mode: Some(Rc::new(move || {
                         let next = st_mode.mode.get_untracked().next();
                         st_mode.set_mode(next);
                     })),
                     on_open_link: Some(Rc::new(move |target: String| {
-                        let from = st_link.path.borrow().clone();
-                        let open_file = open_file.clone();
-                        let set_status = st_link.ctx.set_status.clone();
-                        spawn_local(async move {
-                            match resolve_link(root, &from, &target).await {
-                                Ok(Some(resolved)) => {
-                                    let page = parse_page_fragment(resolved.fragment.as_deref());
-                                    open_file(resolved.path, page);
-                                }
-                                Ok(None) => set_status(format!("Link not found: {target}")),
-                                Err(e) => set_status(format!("Cannot resolve link: {e}")),
-                            }
-                        });
+                        open_link(store, root, st_link.path.borrow().clone(), target);
                     })),
+                    on_scroll: {
+                        let (st, el) = (st.clone(), el.clone());
+                        Some(Rc::new(move |line: f64| {
+                            if !el.is_connected() {
+                                return; // being removed, which scrolls to the top
+                            }
+                            remember_line(root, &st.path.borrow(), line);
+                            if st.scroll_sync.get() && st.mode.get_untracked() == MdMode::Split {
+                                st.post(serde_json::json!({"type": "scroll-line", "line": line}));
+                            }
+                        }))
+                    },
+                    on_embed: Some(Rc::new(move |t: String| Box::pin(async move { embed_html(root, &t, true).await }))),
+                    on_paste_image: {
+                        let st = st.clone();
+                        Some(Rc::new(move |ext: String, bytes: js_sys::Uint8Array| {
+                            let note = st.path.borrow().clone();
+                            Box::pin(async move { save_pasted_image(root, &note, &ext, &bytes).await })
+                        }))
+                    },
                     on_query_links: Some(Rc::new(move |query: String| {
                         Box::pin(async move {
                             list_link_targets(root, &query).await.unwrap_or_default()
@@ -702,7 +791,26 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     }
                 };
                 *st.editor.borrow_mut() = Some(ed.clone());
-                st.refresh_embeds(text);
+                // Back in the same mode at the same place: with the exact cursor. Else (the other
+                // mode was scrolled meanwhile) at the line on top there.
+                let line = recall_line(ctx.root, &st.path.borrow());
+                match &ctx.saved_view {
+                    Some(v) if v.get("top").and_then(|t| t.as_f64()) == line => ed.restore_view(v),
+                    _ => {
+                        if let Some(line) = line {
+                            ed.set_cursor_line(line.ceil());
+                            ed.scroll_to_line(line);
+                        }
+                    }
+                }
+                {
+                    let (st, ed, root) = (st.clone(), ed.clone(), ctx.root);
+                    (ctx.keep_view)(Rc::new(move || {
+                        let mut v = ed.view_state()?;
+                        v["top"] = serde_json::json!(recall_line(root, &st.path.borrow()));
+                        Some(v)
+                    }));
+                }
                 st.clone().update_preview(true).await;
                 if st.destroyed.get() {
                     return;
@@ -732,7 +840,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     let hit = st_ol.outline.borrow().get(idx).cloned();
                     if let Some(hit) = hit {
                         if let Some(e) = st_ol.editor.borrow().as_ref() {
-                            e.reveal_line((hit.line as u32).max(1));
+                            e.reveal_line(hit.line as u32 + 1);
                         }
                         if st_ol.mode.get_untracked() == MdMode::Split {
                             st_ol.post(serde_json::json!({"type": "scroll-heading", "target": hit.slug, "index": hit.index}));
@@ -742,6 +850,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 let st_sp = st.clone();
                 let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| {
                     *st_sp.path.borrow_mut() = p.clone();
+                    if let Some(e) = st_sp.editor.borrow().as_ref() {
+                        e.set_base_url(&dir_url(st_sp.ctx.root, &p));
+                    }
                     st_sp.post(serde_json::json!({"type": "base", "href": dir_url(st_sp.ctx.root, &p)}));
                 });
                 let ed_gt = ed.clone();
@@ -767,15 +878,24 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
 
     let tool_buttons = MD_TOOLS
         .iter()
-        .enumerate()
-        .map(|(i, t)| {
+        .map(|t| {
             let st = st.clone();
             view! {
-                <button class="icon-btn" title=t.title inner_html=icon(t.icon, "")
-                    on:click=move |_| st.apply_md_tool(i)></button>
+                {t.sep.then(|| view! { <span class="sep"></span> })}
+                <button class="icon-btn" title=t.title aria-label=t.title inner_html=icon(t.icon, "")
+                    on:click=move |_| {
+                        if let Some(ed) = st.editor.borrow().as_ref() {
+                            ed.format(t.cmd);
+                        }
+                    }></button>
             }
         })
         .collect_view();
+    let on_wide = move |_| {
+        let on = !wide.get_untracked();
+        wide.set(on);
+        set_md_wide(on);
+    };
 
     let (st_live, st_split, st_raw, st_sync) = (st.clone(), st.clone(), st.clone(), st.clone());
     let on_sync = move |_| {
@@ -788,6 +908,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
     view! {
         <div
             class="split md-editor-wrap"
+            class:wide=move || wide.get()
             class:mode-live=move || mode_sig.get() == MdMode::Live
             class:mode-raw=move || mode_sig.get() == MdMode::Raw
             class:mode-split=move || mode_sig.get() == MdMode::Split
@@ -795,28 +916,30 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         >
             <div class="split-edit">
                 <div class="edit-tools">
-                    <div class="nd-mode-toggle" role="tablist" aria-label="Editor mode">
+                    <div class="nd-mode-toggle" role="group" aria-label="Editor mode">
                         <button
                             class="nd-mode-btn"
                             class:active=move || mode_sig.get() == MdMode::Live
-                            title="Live Preview (Ctrl+E)"
+                            aria-pressed=move || (mode_sig.get() == MdMode::Live).to_string()
+                            title="Write in the formatted note (Ctrl+E switches)"
                             on:click=move |_| st_live.set_mode(MdMode::Live)
                         >"Live"</button>
                         <button
                             class="nd-mode-btn"
                             class:active=move || mode_sig.get() == MdMode::Split
-                            title="Split Preview (Ctrl+E)"
+                            aria-pressed=move || (mode_sig.get() == MdMode::Split).to_string()
+                            title="Markdown and result side by side (Ctrl+E switches)"
                             on:click=move |_| st_split.set_mode(MdMode::Split)
                         >"Split"</button>
                         <button
                             class="nd-mode-btn"
                             class:active=move || mode_sig.get() == MdMode::Raw
-                            title="Source (Ctrl+E)"
+                            aria-pressed=move || (mode_sig.get() == MdMode::Raw).to_string()
+                            title="Plain Markdown (Ctrl+E switches)"
                             on:click=move |_| st_raw.set_mode(MdMode::Raw)
                         >"Source"</button>
                     </div>
-                    <span class="nd-md-fmt-bar" hidden=move || mode_sig.get() != MdMode::Split>
-                        <span class="sep"></span>
+                    <span class="nd-md-fmt-bar" role="toolbar" aria-label="Formatting">
                         {tool_buttons}
                     </span>
                     <span class="grow"></span>
@@ -824,81 +947,21 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         class="icon-btn sync-btn"
                         class:active=move || sync_sig.get()
                         hidden=move || mode_sig.get() != MdMode::Split
-                        title="Sync scroll"
+                        title=move || if sync_sig.get() { "Scrolling moves both sides" } else { "Scroll both sides together" }
                         inner_html=SYNC_ICON
                         on:click=on_sync
                     ></button>
+                    <button
+                        class="icon-btn sync-btn"
+                        class:active=move || wide.get()
+                        aria-pressed=move || wide.get().to_string()
+                        hidden=move || mode_sig.get() != MdMode::Live
+                        title=move || wide_title(wide.get())
+                        inner_html=icon("width", "")
+                        on:click=on_wide
+                    ></button>
                 </div>
                 <div class="editor nd-cm-host" node_ref=host_ref></div>
-                {
-                    let embeds = st.embeds;
-                    let root = ctx.root;
-                    let open_file_sv: StoredValue<Rc<dyn Fn(String, Option<u32>)>, LocalStorage> =
-                        StoredValue::new_local(ctx.open_file.clone());
-                    move || {
-                        let list = embeds.get();
-                        if list.is_empty() {
-                            return None;
-                        }
-                        Some(view! {
-                            <div class="nd-embeds-strip">
-                                {list.into_iter().map(|ec| {
-                                    let tgt = ec.target.clone();
-                                    let hdr = match &ec.fragment {
-                                        Some(f) if !f.is_empty() => format!("{}#{f}", ec.target),
-                                        _ => ec.target.clone(),
-                                    };
-                                    let body = match ec.kind.as_str() {
-                                        "sheet" => {
-                                            let h = ec.html.unwrap_or_default();
-                                            view! { <div class="nd-embed-table" inner_html=h></div> }.into_any()
-                                        }
-                                        "latex" => {
-                                            let l = ec.latex.unwrap_or_default();
-                                            view! { <pre class="nd-embed-latex">{l}</pre> }.into_any()
-                                        }
-                                        "pdf" => {
-                                            let p = ec.page.map(|n| n.max(1) as u32);
-                                            let pl = ec.page.map(|n| format!("Page {n}")).unwrap_or_else(|| "Open PDF".into());
-                                            let q = ec.annot_quote.unwrap_or_default();
-                                            let c = ec.annot_comment.unwrap_or_default();
-                                            view! {
-                                                <button class="nd-embed-pdf" on:click=move |_| {
-                                                    let t = tgt.clone();
-                                                    open_file_sv.with_value(|f| f(t, p));
-                                                }>
-                                                    <strong>{pl}</strong>
-                                                    {(!q.is_empty()).then(|| view! { <span class="notes-annot-quote">{q}</span> })}
-                                                    {(!c.is_empty()).then(|| view! { <span class="muted small">{c}</span> })}
-                                                </button>
-                                            }.into_any()
-                                        }
-                                        "html" => {
-                                            let ip = ec.iframe_path.unwrap_or_else(|| ec.target.clone());
-                                            let src = file_url(root, &ip, "");
-                                            view! {
-                                                <iframe class="nd-embed-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" src=src></iframe>
-                                            }.into_any()
-                                        }
-                                        _ => {
-                                            let err = ec.error.unwrap_or_else(|| "Embed target not found".into());
-                                            view! { <div class="muted small">{err}</div> }.into_any()
-                                        }
-                                    };
-                                    view! {
-                                        <div class="nd-embed-card">
-                                            <div class="nd-embed-head">
-                                                <span class="fdb-badge">{ec.kind}</span>
-                                                <span class="nd-embed-title">{hdr}</span>
-                                            </div>
-                                            {body}
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        })
-                    }
-                }
             </div>
             <div class="split-gutter" node_ref=gutter_ref
                 on:pointerdown=move |e: web_sys::PointerEvent| {

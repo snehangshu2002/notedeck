@@ -58,6 +58,7 @@ export class EditorCore {
     if (!window.NoteDeckEditor || typeof window.NoteDeckEditor.create !== "function") {
       throw new Error("NoteDeckEditor bundle is not loaded");
     }
+    this.container = container;
     this.handle = window.NoteDeckEditor.create(container, opts || {});
   }
 
@@ -101,12 +102,77 @@ export class EditorCore {
     this.handle?.replaceSelection(String(text ?? ""));
   }
 
+  getTopLine() {
+    return this.handle ? this.handle.getTopLine() : 1;
+  }
+
+  scrollToLine(line) {
+    this.handle?.scrollToLine(line);
+  }
+
+  setCursorLine(line) {
+    this.handle?.setCursorLine(line);
+  }
+
+  format(name) {
+    this.handle?.format(name);
+  }
+
+  setBaseUrl(url) {
+    this.handle?.setBaseUrl(url);
+  }
+
   openSearch() {
     this.handle?.openSearch();
   }
 
   setDiagnostics(items) {
     this.handle?.setDiagnostics(Array.isArray(items) ? items : []);
+  }
+
+  /** CodeMirror's EditorView (as its `EditorView.findFromDOM` finds it), or null. */
+  get view() {
+    return this.container?.querySelector(".cm-content")?.cmTile?.root?.view ?? null;
+  }
+
+  /** Cursor and scroll position: the first visible line plus the offset into it. */
+  viewState() {
+    const v = this.view;
+    if (!v) return null;
+    const sel = v.state.selection.main;
+    const el = v.scrollDOM;
+    const max = el.scrollHeight - el.clientHeight;
+    const block = v.lineBlockAtHeight(el.scrollTop - v.documentPadding.top);
+    return {
+      anchor: sel.anchor,
+      head: sel.head,
+      line: block.from,
+      offset: el.scrollTop - block.top,
+      left: el.scrollLeft,
+      ratio: max > 0 ? Math.min(1, el.scrollTop / max) : 0,
+    };
+  }
+
+  /** `place`, if given, is where the other mode (view / edit) was, as a fraction of the text. */
+  restoreView(s) {
+    const v = this.view;
+    if (!v || !s) return;
+    const len = v.state.doc.length;
+    const at = (n) => Math.max(0, Math.min(len, n || 0));
+    if (typeof s.anchor === "number") v.dispatch({ selection: { anchor: at(s.anchor), head: at(s.head) } });
+    const moved = typeof s.place === "number" && Math.abs(s.place - (s.ratio ?? -1)) > 0.02;
+    if (!moved && typeof s.line !== "number") return;
+    const from = moved ? v.state.doc.line(Math.max(1, Math.round(s.place * v.state.doc.lines))).from : at(s.line);
+    const top = () => (moved ? 0 : s.offset || 0) + v.lineBlockAt(from).top;
+    v.dispatch({ effects: v.constructor.scrollIntoView(from, { y: "start" }) });
+    // Heights of lines not drawn yet are estimates: set the exact position once they are.
+    const exact = (n) => requestAnimationFrame(() => {
+      if (!this.handle) return;
+      v.scrollDOM.scrollTop = top();
+      v.scrollDOM.scrollLeft = moved ? 0 : s.left || 0;
+      if (n) exact(n - 1);
+    });
+    exact(2);
   }
 
   destroy() {

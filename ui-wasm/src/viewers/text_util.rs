@@ -10,7 +10,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{HtmlIFrameElement, HtmlTextAreaElement, MessageEvent};
+use web_sys::{HtmlIFrameElement, MessageEvent};
 
 use crate::viewers::common::IFRAME_BRIDGE_STYLE;
 use crate::viewers::FindCount;
@@ -91,6 +91,11 @@ pub struct FrameMsg {
     pub current: usize,
     pub total: usize,
     pub ratio: f64,
+    /// Source line of a Markdown note (fractional in `scroll` messages).
+    pub line: f64,
+    pub checked: bool,
+    pub target: String,
+    pub list: Vec<String>,
 }
 
 fn parse_msg(data: &JsValue, token: &str) -> Option<FrameMsg> {
@@ -110,6 +115,13 @@ fn parse_msg(data: &JsValue, token: &str) -> Option<FrameMsg> {
         current: num("current") as usize,
         total: num("total") as usize,
         ratio: num("ratio"),
+        line: num("line"),
+        checked: get("checked").and_then(|v| v.as_bool()).unwrap_or(false),
+        target: get("target").and_then(|v| v.as_string()).unwrap_or_default(),
+        list: get("list")
+            .and_then(|v| v.dyn_into::<js_sys::Array>().ok())
+            .map(|a| a.iter().take(400).filter_map(|v| v.as_string()).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -219,10 +231,12 @@ fn bridge_script_tag(src: &str, token: &str) -> String {
     format!(r#"<script src="{}" data-nd-token="{}"></script>"#, esc(src), esc(token))
 }
 
-/// viewers.js `buildMdDoc`.
-pub fn build_md_doc(body: &str, css: &str, theme: &str, base: &str, token: &str) -> String {
+/// viewers.js `buildMdDoc`. `tasks`: task checkboxes can be ticked.
+pub fn build_md_doc(body: &str, css: &str, theme: &str, base: &str, token: &str, tasks: bool) -> String {
+    let wide = if md_wide() { " data-nd-wide" } else { "" };
+    let tasks = if tasks { " data-nd-tasks" } else { "" };
     format!(
-        r#"<!DOCTYPE html><html data-theme="{}"><head><meta charset="utf-8"><base href="{}"><style id="nd-md-css">{}</style><style>{}</style></head><body>{}</body>{}</html>"#,
+        r#"<!DOCTYPE html><html data-nd-md{wide}{tasks} data-theme="{}"><head><meta charset="utf-8"><base href="{}"><style id="nd-md-css">{}</style><style>{}</style></head><body>{}</body>{}</html>"#,
         esc(theme),
         esc(base),
         css,
@@ -230,6 +244,31 @@ pub fn build_md_doc(body: &str, css: &str, theme: &str, base: &str, token: &str)
         body,
         bridge_script_tag(&app_bridge_url(), token)
     )
+}
+
+/// Markdown notes use the whole width instead of a comfortable line length.
+pub fn md_wide() -> bool {
+    crate::util::storage_get("ndMdWide").as_deref() == Some("1")
+}
+
+pub fn set_md_wide(on: bool) {
+    crate::util::storage_set("ndMdWide", if on { "1" } else { "0" });
+}
+
+thread_local! {
+    static LINES: RefCell<std::collections::HashMap<(u32, String), f64>> = RefCell::default();
+}
+
+/// Source line at the top of a note, kept for this session so that View and Edit (and coming
+/// back to the file) show the same place.
+pub fn remember_line(root: u32, path: &str, line: f64) {
+    if line >= 1.0 {
+        LINES.with(|l| l.borrow_mut().insert((root, path.to_string()), line));
+    }
+}
+
+pub fn recall_line(root: u32, path: &str) -> Option<f64> {
+    LINES.with(|l| l.borrow().get(&(root, path.to_string())).copied())
 }
 
 /// First `<head ...>` tag end (byte index after `>`), ASCII case-insensitive.
@@ -340,84 +379,26 @@ pub async fn word_stats(text: &str, markdown: bool) -> Result<WordStats, String>
     invoke("word_stats", &StatsArg { text, markdown }).await
 }
 
-// ------------------------------------------------------------------ textarea helpers
-
-/// UTF-16 code-unit slice of a string (textarea offsets are UTF-16).
-pub fn slice16(units: &[u16], a: usize, b: usize) -> String {
-    let a = a.min(units.len());
-    let b = b.min(units.len()).max(a);
-    String::from_utf16_lossy(&units[a..b])
-}
-
-pub fn len16(s: &str) -> u32 {
-    s.encode_utf16().count() as u32
-}
-
-/// Fire an `input` event so the viewer's own handler runs (the JS UI does the same).
-pub fn fire_input(ta: &HtmlTextAreaElement) {
-    if let Ok(ev) = web_sys::Event::new("input") {
-        let _ = ta.dispatch_event(&ev);
-    }
-}
-
-/// Tab key: two spaces at the caret / over the selection.
-pub fn insert_tab(ta: &HtmlTextAreaElement) {
-    let s = ta.selection_start().ok().flatten().unwrap_or(0);
-    let e = ta.selection_end().ok().flatten().unwrap_or(s);
-    let _ = ta.set_range_text_with_start_and_end("  ", s, e);
-    let _ = ta.set_selection_range(s + 2, s + 2);
-    fire_input(ta);
-}
-
-/// A markdown toolbar button (viewers.js `MD_TOOLS`).
+/// A button of the Markdown toolbar; `cmd` is a command of `editor/src/format.js`.
 pub struct Tool {
     pub icon: &'static str,
     pub title: &'static str,
-    pub key: Option<&'static str>,
-    pub wrap: Option<(&'static str, &'static str, &'static str)>,
-    pub line: Option<&'static str>,
+    pub cmd: &'static str,
+    /// Starts a new group.
+    pub sep: bool,
+}
+
+const fn tool(icon: &'static str, title: &'static str, cmd: &'static str, sep: bool) -> Tool {
+    Tool { icon, title, cmd, sep }
 }
 
 pub const MD_TOOLS: &[Tool] = &[
-    Tool { icon: "bold", title: "Bold (Ctrl+B)", key: Some("b"), wrap: Some(("**", "**", "bold text")), line: None },
-    Tool { icon: "italic", title: "Italic (Ctrl+I)", key: Some("i"), wrap: Some(("*", "*", "italic text")), line: None },
-    Tool { icon: "heading", title: "Heading", key: None, wrap: None, line: Some("## ") },
-    Tool { icon: "list", title: "Bullet list", key: None, wrap: None, line: Some("- ") },
-    Tool { icon: "check", title: "Task", key: None, wrap: None, line: Some("- [ ] ") },
-    Tool { icon: "quote", title: "Quote", key: None, wrap: None, line: Some("> ") },
-    Tool { icon: "code", title: "Code", key: None, wrap: Some(("`", "`", "code")), line: None },
-    Tool { icon: "link", title: "Link (Ctrl+K)", key: Some("k"), wrap: Some(("[", "](https://)", "link text")), line: None },
+    tool("bold", "Bold (Ctrl+B)", "bold", true),
+    tool("italic", "Italic (Ctrl+I)", "italic", false),
+    tool("code", "Code (Ctrl+`)", "code", false),
+    tool("link", "Link (Ctrl+K)", "link", false),
+    tool("heading", "Heading: press again for the next level", "heading", true),
+    tool("list", "Bullet list", "bullet", false),
+    tool("check", "Task list", "task", false),
+    tool("quote", "Quote", "quote", false),
 ];
-
-/// viewers.js `applyTool`.
-pub fn apply_tool(ta: &HtmlTextAreaElement, t: &Tool) {
-    let s = ta.selection_start().ok().flatten().unwrap_or(0);
-    let e = ta.selection_end().ok().flatten().unwrap_or(s);
-    let value = ta.value();
-    let units: Vec<u16> = value.encode_utf16().collect();
-    if let Some((a, b, ph)) = t.wrap {
-        let sel_text = slice16(&units, s as usize, e as usize);
-        let sel = if sel_text.is_empty() { ph.to_string() } else { sel_text };
-        let _ = ta.set_range_text_with_start_and_end(&format!("{a}{sel}{b}"), s, e);
-        let a_len = len16(a);
-        let _ = ta.set_selection_range(s + a_len, s + a_len + len16(&sel));
-    } else if let Some(line) = t.line {
-        let before = &units[..(s as usize).min(units.len())];
-        let ls = before.iter().rposition(|&c| c == b'\n' as u16).map_or(0, |p| p + 1) as u32;
-        let _ = ta.set_range_text_with_start_and_end(line, ls, ls);
-        let end = ls + len16(line);
-        let _ = ta.set_selection_range(end, end);
-    }
-    let _ = ta.focus();
-    fire_input(ta);
-}
-
-/// Computed `line-height` in px, or a fallback.
-pub fn line_height(ta: &HtmlTextAreaElement, fallback: f64) -> f64 {
-    web_sys::window()
-        .and_then(|w| w.get_computed_style(ta).ok().flatten())
-        .and_then(|cs| cs.get_property_value("line-height").ok())
-        .and_then(|v| v.trim_end_matches("px").parse::<f64>().ok())
-        .filter(|v| *v > 0.0)
-        .unwrap_or(fallback)
-}

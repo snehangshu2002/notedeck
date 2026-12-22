@@ -43,6 +43,18 @@ pub async fn invoke_bytes<A: Serialize>(cmd: &str, args: &A) -> Result<js_sys::U
     Ok(js_sys::Uint8Array::new(&v))
 }
 
+/// Write a file from raw bytes (`write_bytes` takes them as the request body).
+pub async fn write_bytes(root: u32, path: &str, bytes: &js_sys::Uint8Array) -> Result<(), String> {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["__TAURI__", "core"], js_name = invoke, catch)]
+        async fn invoke_body(cmd: &str, body: &js_sys::Uint8Array, options: &JsValue) -> Result<JsValue, JsValue>;
+    }
+    let path = String::from(js_sys::encode_uri_component(path));
+    let opts = to_js(&serde_json::json!({ "headers": { "root": root.to_string(), "path": path } }))?;
+    invoke_body("write_bytes", bytes, &opts).await.map(|_| ()).map_err(err_text)
+}
+
 /// Subscribe to a backend event; the handler gets the event's `payload`. The listener lives
 /// for the rest of the app (the closure is leaked on purpose, like the JS UI's listeners).
 pub async fn listen<F: FnMut(JsValue) + 'static>(event: &str, handler: F) -> Result<(), String> {

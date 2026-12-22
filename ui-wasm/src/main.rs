@@ -29,6 +29,7 @@ mod theme;
 mod toolbar;
 mod util;
 mod viewers;
+mod viewstate;
 
 use leptos::prelude::*;
 

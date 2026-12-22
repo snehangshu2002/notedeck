@@ -2,21 +2,108 @@
 //! libraries, new note/folder, import, rename, move, trash.
 
 use leptos::prelude::*;
-use notedeck_types::Root;
+use notedeck_types::{Node, Root};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use crate::dialogs::{confirm_box, modal, prompt_text, Btn, CtxItem, Field, ModalSpec};
+use crate::dialogs::{confirm_box, modal, modal_try, prompt_try, toast_action, Btn, CtxItem, Field, ModalSpec};
 use crate::state::{key, Current, Hist, Store, Target};
 use crate::tauri::{invoke, invoke_unit};
 use crate::util::{base_name, parent_path, spawn, storage_get, storage_set, toast, toast_err};
 use crate::viewers::EDITABLE;
+
+/// Endings of files a LaTeX run leaves next to the `.tex` file it compiled.
+const BUILD_EXTS: &[&str] = &[
+    "aux", "log", "toc", "lof", "lot", "loa", "lol", "out", "fls", "fdb_latexmk", "synctex.gz", "synctex", "synctex(busy)",
+    "bbl", "blg", "bcf", "run.xml", "nav", "snm", "vrb", "idx", "ilg", "ind", "glo", "gls", "glg", "acn", "acr", "alg", "ist",
+    "xdv", "dvi", "thm", "maf", "mtc",
+];
+
+/// `chapter.aux` → `chapter`, for the endings above. Such a file is only build output when
+/// `chapter.tex` is there too: any other `.log` or `.out` is the user's own.
+fn build_stem(name: &str) -> Option<&str> {
+    let lower = name.to_ascii_lowercase();
+    BUILD_EXTS
+        .iter()
+        .find(|e| lower.strip_suffix(**e).is_some_and(|s| s.len() > 1 && s.ends_with('.')))
+        .map(|e| &name[..name.len() - e.len() - 1])
+}
+
+/// `nodes` without LaTeX build files, in every folder.
+pub fn without_build_files(nodes: Vec<Node>) -> Vec<Node> {
+    let sources: std::collections::HashSet<String> =
+        nodes.iter().filter(|n| n.kind == "latex").filter_map(|n| n.name.rsplit_once('.').map(|(s, _)| s.to_string())).collect();
+    nodes
+        .into_iter()
+        .filter(|n| n.is_dir || !build_stem(&n.name).is_some_and(|s| sources.contains(s)))
+        .map(|mut n| {
+            n.children = n.children.map(without_build_files);
+            n
+        })
+        .collect()
+}
+
+/// `base`, or `base 2`, `base 3` … if one of `taken` (lower-cased names, without extension)
+/// is already called that.
+fn free_name(base: &str, taken: &[String]) -> String {
+    let free = |n: &str| !taken.contains(&n.to_lowercase());
+    if free(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| free(n)).unwrap_or_default()
+}
+
+fn copy_text(text: &str, done: &str) {
+    let ok = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
+        .and_then(|cb| crate::util::js_call(&cb, "writeText", &[text.into()]))
+        .is_some();
+    if ok {
+        toast(done, "info");
+    } else {
+        toast("The clipboard is not available", "error");
+    }
+}
 
 fn same_target(cur: &Option<Current>, t: &Target) -> bool {
     matches!(cur, Some(Current::Entry { root, path, .. }) if *root == t.root && *path == t.path)
 }
 
 impl Store {
+    pub fn set_show_build(self, on: bool) {
+        self.show_build.set(on);
+        storage_set("ndShowBuild", if on { "1" } else { "0" });
+    }
+
+    /// A LaTeX build file that the file lists leave out.
+    pub fn is_hidden_build_file(self, root: u32, path: &str) -> bool {
+        if self.show_build.get_untracked() {
+            return false;
+        }
+        let dir = parent_path(path);
+        let Some(stem) = build_stem(base_name(path)) else { return false };
+        ["tex", "ltx", "latex"].iter().any(|e| {
+            let src = format!("{stem}.{e}");
+            self.find_node(root, &if dir.is_empty() { src } else { format!("{dir}/{src}") }).is_some()
+        })
+    }
+
+    /// "Library / folder" for display.
+    pub fn place_name(self, root: u32, dir: &str) -> String {
+        let lib = self.root_name(root);
+        if dir.is_empty() { lib } else { format!("{lib} / {}", dir.replace('/', " / ")) }
+    }
+
+    /// Absolute path of an entry of a library on this computer.
+    fn abs_path(self, root: u32, path: &str) -> Option<String> {
+        let base = self.config.with_untracked(|c| c.roots.iter().find(|r| r.id == root).map(|r| r.path.clone()))?;
+        if path.is_empty() {
+            return Some(base);
+        }
+        let sep = if base.contains('\\') { "\\" } else { "/" };
+        Some(format!("{}{sep}{}", base.trim_end_matches(['/', '\\']), path.replace('/', sep)))
+    }
+
     // ============================================================== context menu
 
     pub fn entry_menu(self, x: f64, y: f64, t: Target, from_toolbar: bool) {
@@ -24,8 +111,9 @@ impl Store {
         let is_root = t.path.is_empty();
         if !from_toolbar {
             let tt = t.clone();
-            items.push(CtxItem::new("Open", if t.is_dir { "folderOpen" } else { "eye" }, move || {
+            items.push(CtxItem::new("Open in new tab", if t.is_dir { "folderOpen" } else { "eye" }, move || {
                 self.reveal_in_tree(tt.root, &tt.path);
+                self.pin_tab(tt.root, &tt.path);
                 let tt = tt.clone();
                 spawn(async move { self.open_entry(tt.root, &tt.path, None).await });
             }));
@@ -34,6 +122,7 @@ impl Store {
             let tt = t.clone();
             items.push(
                 CtxItem::new("Edit", "edit", move || {
+                    self.pin_tab(tt.root, &tt.path);
                     let tt = tt.clone();
                     spawn(async move { self.open_entry(tt.root, &tt.path, Some(true)).await });
                 })
@@ -97,10 +186,19 @@ impl Store {
                 });
             }));
         }
+        {
+            let p = p.clone();
+            items.push(CtxItem::new("Copy path", "copy", move || {
+                if let Some(abs) = self.abs_path(r, &p) {
+                    copy_text(&abs, "Path copied");
+                }
+            }));
+        }
         if !is_root {
             {
                 let p = p.clone();
-                items.push(CtxItem::new("Toggle favorite", "star", move || {
+                let fav = self.overview.with_untracked(|o| o.favorites.iter().any(|e| e.root == r && e.path == p));
+                items.push(CtxItem::new(if fav { "Remove from favorites" } else { "Add to favorites" }, "star", move || {
                     let p = p.clone();
                     spawn(async move {
                         if let Ok(on) = invoke::<_, bool>("toggle_favorite", &json!({"root": r, "path": p})).await {
@@ -122,42 +220,44 @@ impl Store {
                 }).hint("F2"));
             }
             let is_dir = t.is_dir;
-            items.push(CtxItem::new("Move to trash", "trash", move || {
+            if !is_dir && !self.is_remote_root(r) {
+                let p = p.clone();
+                items.push(CtxItem::new("Duplicate", "copy", move || {
+                    let p = p.clone();
+                    spawn(async move { self.duplicate_entry(r, &p).await });
+                }));
+            }
+            items.push(CtxItem::new("Move to trash\u{2026}", "trash", move || {
                 let p = p.clone();
                 spawn(async move { self.trash_entry(r, &p, is_dir).await });
-            }).danger());
+            }).hint("Del").danger());
         } else {
             items.push(CtxItem::sep());
-            let is_remote = self.config.with_untracked(|c| c.roots.iter().any(|x| x.id == r && x.path.starts_with("ssh://")));
-            if is_remote {
+            if self.is_remote_root(r) {
                 items.push(CtxItem::new("Enter SSH password\u{2026}", "server", move || {
                     spawn(async move { self.ask_ssh_password(r, None).await });
                 }));
             }
             items.push(CtxItem::new("Rename library\u{2026}", "edit", move || {
-                spawn(async move {
-                    let Some(n) = prompt_text("Rename library", "Display name", &self.root_name(r)).await else { return };
-                    if n.is_empty() {
-                        return;
-                    }
-                    if let Err(e) = invoke_unit("rename_root", &json!({"id": r, "name": n})).await {
-                        toast_err(e);
-                        return;
-                    }
-                    self.refresh_all().await;
-                });
+                spawn(async move { self.rename_root(r).await });
             }));
             items.push(CtxItem::new("Rebuild search index", "refresh", move || {
                 spawn(async move {
-                    let _ = invoke_unit("reindex", &json!({"root": r})).await;
-                    toast("Re-indexing in the background\u{2026}", "info");
+                    match invoke_unit("reindex", &json!({"root": r})).await {
+                        Ok(()) => toast("Rebuilding the search index in the background\u{2026}", "info"),
+                        Err(e) => toast_err(e),
+                    }
                 });
             }));
-            items.push(CtxItem::new("Remove from NoteDeck", "x", move || {
+            items.push(CtxItem::new("Remove from NoteDeck\u{2026}", "x", move || {
                 spawn(async move { self.remove_root(r).await });
             }).danger());
         }
         crate::util::context_menu(x, y, items);
+    }
+
+    fn is_remote_root(self, id: u32) -> bool {
+        self.config.with_untracked(|c| c.roots.iter().any(|x| x.id == id && x.path.starts_with("ssh://")))
     }
 
     // ============================================================== libraries
@@ -191,7 +291,6 @@ impl Store {
         let mut file = None;
         let mut res = invoke::<_, Root>("add_remote_root", &json!({"spec": loc, "password": password})).await;
         if matches!(&res, Err(e) if e.contains("is not a folder")) {
-            // A file: open its folder as the library, then the file.
             if let Some((dir, name)) = loc.trim_end_matches('/').rsplit_once('/') {
                 let dir = if dir.ends_with(':') || dir.ends_with("//") || dir.is_empty() { format!("{dir}/") } else { dir.to_string() };
                 file = Some(name.to_string());
@@ -245,17 +344,17 @@ impl Store {
         };
         spec.fields = vec![Field::password("password", "Password")];
         spec.buttons = vec![Btn::cancel(), Btn::primary("Connect", "ok")];
-        let Some(res) = modal(spec).await else { return };
-        let password = res.text("password");
-        if password.is_empty() {
-            return;
-        }
-        match invoke_unit("remote_set_password", &json!({"root": root, "password": password})).await {
-            Ok(()) => {
-                toast(format!("Connected to \u{201c}{name}\u{201d}"), "info");
-                self.load_tree(root).await;
+        let done = modal_try(spec, move |r| async move {
+            let password = r.text("password");
+            if password.is_empty() {
+                return Err("Enter the password".into());
             }
-            Err(e) => toast_err(e),
+            invoke_unit("remote_set_password", &json!({"root": root, "password": password})).await
+        })
+        .await;
+        if done.is_some() {
+            toast(format!("Connected to \u{201c}{name}\u{201d}"), "info");
+            self.load_tree(root).await;
         }
     }
 
@@ -265,6 +364,7 @@ impl Store {
             Ok((r, rel_path)) => {
                 self.refresh_all().await;
                 self.reveal_in_tree(r.id, &rel_path);
+                self.pin_tab(r.id, &rel_path);
                 self.open_entry(r.id, &rel_path, None).await;
             }
             Err(e) => toast_err(e),
@@ -307,17 +407,36 @@ impl Store {
         let len = self.history.with_untracked(|h| h.len() as i32);
         self.hist_idx.update(|i| *i = (*i).min(len - 1));
         self.persist_tabs();
-        if matches!(self.current.get_untracked(), Some(Current::Entry { root, .. }) if root == id) {
+        let affected = matches!(self.current.get_untracked(), Some(Current::Entry { root, .. }) if root == id);
+        if affected {
             self.current.set(None);
         }
         self.refresh_all().await;
-        self.show_home();
+        if affected || self.config.with_untracked(|c| c.roots.is_empty()) {
+            self.show_home();
+        }
     }
 
     // ============================================================== create / import
 
+    /// Lower-cased names (without extension) in folder `dir`.
+    fn names_in(self, root: u32, dir: &str) -> Vec<String> {
+        self.find_node(root, dir)
+            .and_then(|n| n.children)
+            .unwrap_or_default()
+            .iter()
+            .map(|n| if n.is_dir { n.name.as_str() } else { n.name.rsplit_once('.').map_or(n.name.as_str(), |(s, _)| s) }.to_lowercase())
+            .collect()
+    }
+
     pub async fn new_note(self, root: u32, parent: &str) {
+        let name = free_name("Untitled", &self.names_in(root, parent));
+        self.new_note_named(root, parent, &name).await;
+    }
+
+    pub async fn new_note_named(self, root: u32, parent: &str, name: &str) {
         let mut spec = ModalSpec::new("New note");
+        spec.message = format!("In {}", crate::util::esc(&self.place_name(root, parent)));
         let kinds = [
             ("md", "Markdown (.md)"),
             ("html", "HTML page (.html)"),
@@ -329,7 +448,7 @@ impl Store {
             ("ipynb", "Jupyter notebook (.ipynb)"),
         ];
         spec.fields = vec![
-            Field::text("name", "Name", "Untitled"),
+            Field::text("name", "Name", name),
             Field::select(
                 "kind",
                 "Type",
@@ -338,31 +457,61 @@ impl Store {
             ),
         ];
         spec.buttons = vec![Btn::cancel(), Btn::primary("Create", "ok")];
-        let Some(r) = modal(spec).await else { return };
-        let name = r.text("name");
-        if name.trim().is_empty() {
-            return;
-        }
-        storage_set("noteKind", &r.text("kind"));
-        match invoke::<_, String>("create_note", &json!({"root": root, "parent": parent, "name": name, "kind": r.text("kind")})).await {
-            Ok(path) => {
-                self.load_tree(root).await;
-                self.reveal_in_tree(root, &path);
-                self.open_entry(root, &path, Some(true)).await;
+        let dir = parent.to_string();
+        let path = modal_try(spec, move |r| {
+            let dir = dir.clone();
+            async move {
+                let (name, kind) = (r.text("name").trim().to_string(), r.text("kind"));
+                if name.is_empty() {
+                    return Err("Enter a name".into());
+                }
+                let path = invoke::<_, String>("create_note", &json!({"root": root, "parent": dir, "name": name, "kind": kind})).await?;
+                storage_set("noteKind", &kind);
+                Ok(path)
             }
-            Err(e) => toast_err(e),
+        })
+        .await;
+        if let Some(path) = path {
+            self.load_tree(root).await;
+            self.pin_tab(root, &path);
+            self.open_entry(root, &path, Some(true)).await;
         }
     }
 
     pub async fn new_folder(self, root: u32, parent: &str) {
-        let Some(name) = prompt_text("New folder", "Folder name", "New folder").await else { return };
-        if name.is_empty() {
+        let name = free_name("New folder", &self.names_in(root, parent));
+        let field = Field::text("v", "Name", &name).hint(&format!("In {}", self.place_name(root, parent)));
+        let dir = parent.to_string();
+        let path = prompt_try("New folder", field, "Create", move |name| {
+            let dir = dir.clone();
+            async move {
+                if name.is_empty() {
+                    return Err("Enter a name".into());
+                }
+                invoke::<_, String>("create_folder", &json!({"root": root, "parent": dir, "name": name})).await
+            }
+        })
+        .await;
+        if let Some(path) = path {
+            self.load_tree(root).await;
+            self.reveal_in_tree(root, &path);
+            self.scroll_tree_to(root, &path);
+        }
+    }
+
+    async fn duplicate_entry(self, root: u32, path: &str) {
+        let Some(abs) = self.abs_path(root, path) else { return };
+        if self.is_current(root, path) && self.dirty.get_untracked() && !self.save(true).await {
             return;
         }
-        match invoke::<_, String>("create_folder", &json!({"root": root, "parent": parent, "name": name})).await {
-            Ok(path) => {
+        let args = json!({"root": root, "destDir": parent_path(path), "files": [abs], "mode": "copy"});
+        match invoke::<_, Vec<String>>("import_files", &args).await {
+            Ok(added) => {
                 self.load_tree(root).await;
-                self.reveal_in_tree(root, &format!("{path}/x"));
+                if let Some(p) = added.first() {
+                    self.scroll_tree_to(root, p);
+                    toast(format!("Created \u{201c}{}\u{201d}", base_name(p)), "info");
+                }
             }
             Err(e) => toast_err(e),
         }
@@ -381,7 +530,7 @@ impl Store {
                 self.load_tree(root).await;
                 self.reveal_in_tree(root, &if dir.is_empty() { String::new() } else { format!("{dir}/x") });
                 let n = added.len();
-                let into = if dir.is_empty() { self.root_name(root) } else { dir.to_string() };
+                let into = self.place_name(root, dir);
                 toast(format!("Imported {n} item{} into {into}", if n == 1 { "" } else { "s" }), "info");
             }
             Err(e) => toast_err(e),
@@ -480,21 +629,34 @@ impl Store {
     }
 
     pub async fn rename_entry(self, root: u32, path: &str) {
-        let Some(name) = prompt_text("Rename", "New name", base_name(path)).await else { return };
-        if name.is_empty() || name == base_name(path) {
-            return;
+        let is_dir = self.find_node(root, path).is_some_and(|n| n.is_dir);
+        let mut field = Field::text("v", "Name", base_name(path));
+        if !is_dir {
+            field = field.file_name();
         }
-        // Links inside the open file may be rewritten too: save it first.
-        if self.dirty.get_untracked() && !self.save(true).await {
-            return;
-        }
-        self.flush_notes_save().await;
         let old_kind = match self.current.get_untracked() {
             Some(Current::Entry { root: r, path: p, kind, .. }) if r == root && p == path => Some(kind),
             _ => None,
         };
-        match invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": path, "newName": name})).await {
-            Ok(res) => {
+        // Links inside the open file may be rewritten too: save it first.
+        if self.dirty.get_untracked() && !self.save(true).await {
+            return;
+        }
+        let from = path.to_string();
+        let title = if is_dir { "Rename folder" } else { "Rename file" };
+        let res = prompt_try(title, field, "Rename", move |name| {
+            let from = from.clone();
+            async move {
+                if name.is_empty() {
+                    return Err("Enter a name".into());
+                }
+                self.flush_notes_save().await;
+                invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await
+            }
+        })
+        .await;
+        match res.filter(|r| r.path != path) {
+            Some(res) => {
                 let np = res.path;
                 self.remap_expanded(root, path, &np);
                 let moved = self.remap_paths(root, path, root, &np);
@@ -530,14 +692,18 @@ impl Store {
                 self.load_overview().await;
                 if res.updated_links > 0 {
                     let s = if res.updated_links == 1 { "" } else { "s" };
-                    toast(format!("Updated links in {} file{s}", res.updated_links), "info");
+                    toast(format!("Renamed. Links updated in {} file{s}", res.updated_links), "info");
                 }
             }
-            Err(e) => toast_err(e),
+            None => {}
         }
     }
 
     pub async fn move_entry(self, root: u32, path: &str, dest_dir: &str) {
+        self.move_entry_undoable(root, path, dest_dir, true).await;
+    }
+
+    async fn move_entry_undoable(self, root: u32, path: &str, dest_dir: &str, undoable: bool) {
         // Links inside the open file may be rewritten too: save it first.
         if self.dirty.get_untracked() && !self.save(true).await {
             return;
@@ -551,15 +717,23 @@ impl Store {
                 self.expanded.update(|e| {
                     e.insert(key(root, dest_dir));
                 });
-                self.reveal_in_tree(root, &np);
                 self.load_tree(root).await;
                 self.load_overview().await;
-                let into = if dest_dir.is_empty() { self.root_name(root) } else { dest_dir.to_string() };
+                self.scroll_tree_to(root, &np);
+                let mut msg = format!("Moved to {}", self.place_name(root, dest_dir));
                 if res.updated_links > 0 {
                     let s = if res.updated_links == 1 { "" } else { "s" };
-                    toast(format!("Moved to {into} · Updated links in {} file{s}", res.updated_links), "info");
+                    msg.push_str(&format!(". Links updated in {} file{s}", res.updated_links));
+                }
+                // Moving it back restores everything, unless it had to be renamed on the way.
+                if undoable && np != path && base_name(&np) == base_name(path) {
+                    let back = parent_path(path).to_string();
+                    toast_action(msg, "Undo", move || {
+                        let (np, back) = (np.clone(), back.clone());
+                        spawn(async move { Box::pin(self.move_entry_undoable(root, &np, &back, false)).await });
+                    });
                 } else {
-                    toast(format!("Moved to {into}"), "info");
+                    toast(msg, "info");
                 }
             }
             Err(e) => toast_err(e),
@@ -608,7 +782,7 @@ impl Store {
             if is_dir { " and everything inside it" } else { "" },
             if ssh { "the folder .notedeck/trash on the server" } else { "the system trash" }
         );
-        if !confirm_box("Move to trash?", &msg, "Move to trash", true).await {
+        if !confirm_box(if is_dir { "Move folder to trash?" } else { "Move file to trash?" }, &msg, "Move to trash", true).await {
             return;
         }
         self.flush_notes_save().await;
@@ -627,9 +801,14 @@ impl Store {
         self.load_tree(root).await;
         self.load_overview().await;
         if affected {
-            self.open_entry(root, parent_path(path), None).await;
+            // Go on with another open tab, else with the folder the file was in.
+            let next = self.tabs.with_untracked(|t| t.last().cloned());
+            match next {
+                Some(t) => self.open_entry(t.root, &t.path, None).await,
+                None => self.open_entry(root, parent_path(path), None).await,
+            }
         }
-        toast("Moved to trash", "info");
+        toast(format!("\u{201c}{}\u{201d} moved to the trash", base_name(path)), "info");
     }
 }
 

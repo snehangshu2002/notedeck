@@ -84,6 +84,10 @@ async function rangeSource(lib, url, onChanged) {
   return { range, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: true };
 }
 
+// RenderingStates.FINISHED in pdf.js
+const RENDERED = 3;
+const NO_CALLBACKS = { onDoc() {}, onPage() {}, onScale() {}, onFind() {} };
+
 // FindState.PENDING in pdf.js
 const FIND_PENDING = 3;
 
@@ -93,7 +97,20 @@ const FIND_PENDING = 3;
  * `reload(bytes)` renders the new document behind the current one and swaps when it is
  * drawn, keeping zoom and scroll position (used by the LaTeX preview). `reloadUrl(url)` reads
  * the file in ranges and frees the current document first, so two are never in memory.
+ * `park()` takes the viewer off the page with its document drawn, `adopt()` puts it into another
+ * element: the LaTeX preview outlives the editor of one file that way. `cb.onView(json)`
+ * (optional) reports where the reader is; `setView(json)` opens the next document there.
  */
+/** [key, place] of the PDFs read last, oldest first. */
+function readPlaces() {
+  try {
+    const v = JSON.parse(localStorage.getItem("ndPdfPlaces"));
+    return Array.isArray(v) ? v.filter((e) => Array.isArray(e) && e[1]?.page > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
 export class PdfCore {
   constructor(area, cb) {
     this.area = area;
@@ -102,6 +119,117 @@ export class PdfCore {
     this.reloadSeq = 0;
     this.destroyed = false;
     this.highlights = [];
+    this.width = area.clientWidth;
+    this.resized = new ResizeObserver(() => this.onResize());
+    this.resized.observe(area);
+  }
+
+  /** "Fit width" and "Fit page" follow the pane when it changes size. */
+  onResize() {
+    const w = this.area?.clientWidth;
+    if (!w || w === this.width) return;
+    this.width = w;
+    clearTimeout(this.fitTimer);
+    this.fitTimer = setTimeout(() => this.refit(), 60);
+  }
+
+  refit(view = this.captureView()) {
+    const v = this.cur?.pdfViewer.currentScaleValue;
+    if (!v || Number(v) > 0) return;
+    this.cur.pdfViewer.currentScaleValue = v;
+    this.restoreView(this.cur, view);
+  }
+
+  /** Where the reader is, in terms that survive another pane width: page and place on it. */
+  captureView(b = this.cur) {
+    if (!b?.doc) return null;
+    const c = b.container;
+    const view = { scale: String(b.pdfViewer.currentScaleValue || "page-width"), top: c.scrollTop, left: c.scrollLeft, width: c.clientWidth, page: 1, y: 0 };
+    for (const el of b.pdfViewer.viewer.children) {
+      if (el.offsetTop + el.offsetHeight > c.scrollTop) {
+        view.page = +el.dataset.pageNumber || 1;
+        view.y = (c.scrollTop - el.offsetTop) / (el.offsetHeight || 1);
+        break;
+      }
+    }
+    return view;
+  }
+
+  restoreView(b, view) {
+    if (!view) return;
+    const c = b.container;
+    if (view.width === c.clientWidth) {
+      c.scrollTop = view.top;
+      c.scrollLeft = view.left;
+      return;
+    }
+    const el = b.pdfViewer.viewer.children[Math.min(view.page, b.pdfViewer.viewer.children.length) - 1];
+    if (el) c.scrollTop = el.offsetTop + view.y * el.offsetHeight;
+  }
+
+  /** The next document opens at this place (from `cb.onView`) instead of where the current one is. */
+  setView(json) {
+    try { this.nextView = JSON.parse(json); } catch { this.nextView = null; }
+  }
+
+  viewChanged() {
+    if (!this.cb.onView) return;
+    clearTimeout(this.viewTimer);
+    this.viewTimer = setTimeout(() => {
+      const v = this.area && this.captureView();
+      if (v?.width) this.cb.onView?.(JSON.stringify(v));
+    }, 300);
+  }
+
+  /** Off the page, but with its document and drawn pages. A reload under way is dropped. */
+  park() {
+    this.reloadSeq++;
+    clearTimeout(this.fitTimer);
+    clearTimeout(this.viewTimer);
+    this.resized.disconnect();
+    this.view = this.captureView();
+    this.cur?.container.remove();
+    this.cb = NO_CALLBACKS;
+    this.area = null;
+  }
+
+  adopt(area, cb) {
+    this.area = area;
+    this.cb = cb;
+    this.width = area.clientWidth;
+    this.resized.observe(area);
+    const b = this.cur;
+    if (!b) return;
+    area.appendChild(b.container);
+    if (this.view?.width !== b.container.clientWidth) this.refit(this.view);
+    this.restoreView(b, this.view);
+    cb.onDoc(b.doc.numPages);
+    cb.onPage(b.pdfViewer.currentPageNumber || 1);
+    this.tellScale(b);
+  }
+
+  tellScale(b) {
+    const v = String(b.pdfViewer.currentScaleValue);
+    this.cb.onScale(Number(v) > 0 ? "" : v, b.pdfViewer.currentScale);
+  }
+
+  /** Close the document and leave the pane empty. */
+  clear() {
+    this.reloadSeq++;
+    if (this.cur) this.disposeBundle(this.cur);
+    this.cur = null;
+    this.view = null;
+  }
+
+  /** Resolves when the pages on screen are drawn (or after `ms`). */
+  async visibleDrawn(b, ms) {
+    const end = performance.now() + ms;
+    const done = () => {
+      const c = b.container;
+      const seen = [...b.pdfViewer.viewer.children].filter((el) => el.offsetTop < c.scrollTop + c.clientHeight && el.offsetTop + el.offsetHeight > c.scrollTop);
+      return seen.length && seen.every((el) => b.pdfViewer.getPageView(el.dataset.pageNumber - 1)?.renderingState === RENDERED);
+    };
+    while (!done() && performance.now() < end) await new Promise((r) => setTimeout(r, 15));
   }
 
   makeBundle(V) {
@@ -112,19 +240,29 @@ export class PdfCore {
     const findController = new V.PDFFindController({ eventBus, linkService });
     const pdfViewer = new V.PDFViewer({ container, eventBus, linkService, findController, removePageBorders: false, maxCanvasPixels: MAX_CANVAS_PIXELS });
     linkService.setViewer(pdfViewer);
-    const b = { container, eventBus, linkService, findController, pdfViewer, task: null, doc: null, scaleValue: null, scroll: null, ready: null };
+    const b = { container, eventBus, linkService, findController, pdfViewer, task: null, doc: null, view: null, ready: null };
+    container.addEventListener("scroll", () => { if (this.cur === b) this.viewChanged(); }, { passive: true });
     eventBus.on("pagesinit", () => {
-      pdfViewer.currentScaleValue = b.scaleValue || "page-width";
-      if (b.scroll) {
-        container.scrollTop = b.scroll.top;
-        container.scrollLeft = b.scroll.left;
+      pdfViewer.currentScaleValue = b.view?.scale || b.place?.scale || "page-width";
+      if (b.view || !b.place) {
+        this.restoreView(b, b.view);
+      } else {
+        const { page, left, top } = b.place;
+        const n = Math.min(pdfViewer.pagesCount, page);
+        pdfViewer.scrollPageIntoView({ pageNumber: n, destArray: [null, { name: "XYZ" }, left, n === page ? top : null, null], allowNegativeOffset: true });
       }
       this.paintHighlights();
       b.ready?.();
     });
     eventBus.on("pagerendered", () => { if (this.cur === b) this.paintHighlights(); });
     eventBus.on("pagechanging", (e) => { if (this.cur === b) this.cb.onPage(e.pageNumber); });
-    eventBus.on("scalechanging", (e) => { if (this.cur === b) this.cb.onScale(e.presetValue || "", e.scale); });
+    eventBus.on("scalechanging", (e) => { if (this.cur === b) { this.cb.onScale(e.presetValue || "", e.scale); this.viewChanged(); } });
+    eventBus.on("updateviewarea", ({ location }) => {
+      if (this.cur !== b || !this.placeKey || !location) return;
+      this.place = { page: location.pageNumber, left: location.left, top: location.top, scale: pdfViewer.currentScaleValue };
+      clearTimeout(this.placeTimer);
+      this.placeTimer = setTimeout(() => this.savePlace(), 400);
+    });
     eventBus.on("updatefindmatchescount", ({ matchesCount }) => {
       if (this.cur !== b) return;
       this.cb.onFind(matchesCount.current || 0, matchesCount.total || 0);
@@ -154,6 +292,17 @@ export class PdfCore {
     // WebKit keeps a removed canvas's bitmap until the next GC; an empty canvas has none.
     for (const c of canvases) c.width = c.height = 0;
     b.container.remove();
+  }
+
+  /** Open documents where `key` was left last time (page, position, zoom), and keep that up to date. */
+  rememberPlace(key) { this.placeKey = key; }
+
+  savePlace() {
+    clearTimeout(this.placeTimer);
+    if (!this.placeKey || !this.place) return;
+    const all = readPlaces().filter(([k]) => k !== this.placeKey);
+    all.push([this.placeKey, this.place]);
+    try { localStorage.setItem("ndPdfPlaces", JSON.stringify(all.slice(-200))); } catch { /* full */ }
   }
 
   /** Resolves with the page count, or 0 when a newer reload (or destroy) superseded this one. */
@@ -186,34 +335,39 @@ export class PdfCore {
     const seq = ++this.reloadSeq;
     const b = this.makeBundle(V);
     b.container.style.visibility = "hidden";
-    if (this.cur) {
-      b.scaleValue = this.cur.pdfViewer.currentScaleValue;
-      b.scroll = { top: this.cur.container.scrollTop, left: this.cur.container.scrollLeft };
-      this.view = { scaleValue: b.scaleValue, scroll: b.scroll };
-      if (disposeFirst) {
-        const old = this.cur;
-        this.cur = null;
-        this.disposeBundle(old);
-      }
-    } else if (this.view) {
-      Object.assign(b, this.view); // a reload that failed left no document to copy from
+    const goTo = this.nextView;
+    this.nextView = null;
+    if (this.cur) this.view = this.captureView();
+    b.view = goTo || this.view; // without a current document: a reload that failed left its view
+    if (this.cur && disposeFirst) {
+      const old = this.cur;
+      this.cur = null;
+      this.disposeBundle(old);
     }
+    if (!b.view && this.placeKey) b.place = readPlaces().find(([k]) => k === this.placeKey)?.[1];
     const ready = new Promise((r) => { b.ready = r; });
-    const drawn = new Promise((r) => b.eventBus.on("pagerendered", r));
     try {
       await this.openDoc(lib, b, await getSource(lib, b));
       await ready;
-      await Promise.race([drawn, new Promise((r) => setTimeout(r, 600))]);
+      await this.visibleDrawn(b, 900);
     } catch (e) {
       this.disposeBundle(b);
       throw e;
     }
     if (this.destroyed || seq !== this.reloadSeq) { this.disposeBundle(b); return 0; }
     const old = this.cur;
+    if (old && !goTo) {
+      // The reader may have scrolled or zoomed while the new document was drawn.
+      const now = this.captureView(old);
+      if (now.scale !== b.pdfViewer.currentScaleValue) b.pdfViewer.currentScaleValue = now.scale;
+      this.restoreView(b, now);
+    }
     this.cur = b;
     b.container.style.visibility = "";
+    this.viewChanged();
     this.cb.onDoc(b.doc.numPages);
     this.cb.onPage(b.pdfViewer.currentPageNumber || 1);
+    this.tellScale(b);
     if (old) this.disposeBundle(old);
     return b.doc.numPages;
   }
@@ -395,7 +549,11 @@ export class PdfCore {
   }
 
   destroy() {
+    this.savePlace();
     this.destroyed = true;
+    this.resized.disconnect();
+    clearTimeout(this.fitTimer);
+    clearTimeout(this.viewTimer);
     if (this.cur) this.disposeBundle(this.cur);
     this.cur = null;
   }

@@ -140,7 +140,6 @@ pub struct Store {
 
     // status bar
     pub words: RwSignal<Option<WordStats>>,
-    pub saved_hint: RwSignal<String>,
 
     // find / outline
     pub find_open: RwSignal<bool>,
@@ -176,6 +175,38 @@ pub struct Store {
     pub search_query: RwSignal<String>,
     pub search_timer: StoredValue<Timer, LocalStorage>,
     pub persist_timer: StoredValue<Timer, LocalStorage>,
+
+    // --- shell: tabs, missing files, shortcuts help, focus mode, saved state
+    /// `key()` of the preview tabs (italic): at most one file and one folder, replaced by the
+    /// next one opened. Editing, double-click or an explicit "open" makes a tab permanent.
+    pub preview_tabs: RwSignal<HashSet<String>>,
+    /// Make this entry's tab permanent as soon as it opens (double-click, Ctrl+click).
+    pub pin_wish: StoredValue<Option<String>>,
+    /// Closed tabs with their position, newest last (Ctrl+Shift+T).
+    pub closed_tabs: RwSignal<Vec<(usize, Target)>>,
+    /// The entry behind `MainView::Missing`, and where it seems to have been renamed to.
+    pub missing: RwSignal<Option<(Target, Option<String>)>>,
+    pub shortcuts_open: RwSignal<bool>,
+    /// Focus mode: only the toolbar and the document are shown.
+    pub zen: RwSignal<bool>,
+    pub tags_open: RwSignal<bool>,
+    pub save_failed: RwSignal<bool>,
+    /// Time of day of the last save of the open file ("" = not saved since it was opened).
+    pub saved_at: RwSignal<String>,
+    /// `Date.now()` of that save: tells our own writes from changes made by other programs.
+    pub saved_ms: StoredValue<f64>,
+    /// When the open entry was opened (`Date.now()`).
+    pub opened_ms: StoredValue<f64>,
+    /// The last file status line written to the status bar.
+    pub file_status: StoredValue<String>,
+    // --- sidebar area: file tree, folder view, search palette
+    /// Show LaTeX build files (.aux, .log …) in the file lists.
+    pub show_build: RwSignal<bool>,
+    pub tree_filter_open: RwSignal<bool>,
+    pub tree_filter: RwSignal<String>,
+    pub folder_mode: RwSignal<crate::folder_views::FolderMode>,
+    /// The search in the palette is still running.
+    pub search_busy: RwSignal<bool>,
 }
 
 /// Not the older "paperDim": that one was easy to switch on by accident and stuck, so
@@ -229,10 +260,9 @@ impl Store {
             history: RwSignal::new(Vec::new()),
             hist_idx: RwSignal::new(-1),
             navigating: StoredValue::new(false),
-            folder_sort: RwSignal::new((SortCol::Name, true)),
+            folder_sort: RwSignal::new(crate::folder::sort_from_storage()),
             folder_filter: RwSignal::new(String::new()),
             words: RwSignal::new(None),
-            saved_hint: RwSignal::new(String::new()),
             find_open: RwSignal::new(false),
             find_query: RwSignal::new(String::new()),
             find_count: RwSignal::new(None),
@@ -258,6 +288,23 @@ impl Store {
             search_query: RwSignal::new(String::new()),
             search_timer: StoredValue::new_local(Timer::new()),
             persist_timer: StoredValue::new_local(Timer::new()),
+            preview_tabs: RwSignal::new(HashSet::new()),
+            pin_wish: StoredValue::new(None),
+            closed_tabs: RwSignal::new(Vec::new()),
+            missing: RwSignal::new(None),
+            shortcuts_open: RwSignal::new(false),
+            zen: RwSignal::new(false),
+            tags_open: RwSignal::new(false),
+            save_failed: RwSignal::new(false),
+            saved_at: RwSignal::new(String::new()),
+            saved_ms: StoredValue::new(0.0),
+            opened_ms: StoredValue::new(0.0),
+            file_status: StoredValue::new(String::new()),
+            show_build: RwSignal::new(ls_flag("ndShowBuild")),
+            tree_filter_open: RwSignal::new(false),
+            tree_filter: RwSignal::new(String::new()),
+            folder_mode: RwSignal::new(crate::folder_views::FolderMode::from_storage()),
+            search_busy: RwSignal::new(false),
         }
     }
 
@@ -314,6 +361,25 @@ impl Store {
             None
         }
         self.trees.with_untracked(|t| t.get(&root).and_then(|nodes| walk(nodes, path)))
+    }
+
+    /// Whether an entry is in the loaded trees (reactive: tracks the trees).
+    pub fn has_entry(&self, root: u32, path: &str) -> bool {
+        fn walk(nodes: &[Node], path: &str) -> bool {
+            nodes.iter().any(|n| {
+                n.path == path
+                    || path.strip_prefix(n.path.as_str()).is_some_and(|r| r.starts_with('/'))
+                        && n.children.as_deref().is_some_and(|c| walk(c, path))
+            })
+        }
+        path.is_empty() && self.config.with(|c| c.roots.iter().any(|r| r.id == root))
+            || self.trees.with(|t| t.get(&root).is_some_and(|n| walk(n, path)))
+    }
+
+    /// The entry is gone from a library that did load. An SSH library that is not connected has
+    /// an empty tree, which says nothing about its files.
+    pub fn is_gone(&self, root: u32, path: &str) -> bool {
+        self.trees.with(|t| t.get(&root).is_some_and(|n| !n.is_empty())) && !self.has_entry(root, path)
     }
 
     /// The open entry as a tab/history target.

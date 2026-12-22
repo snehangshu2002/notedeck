@@ -13,8 +13,60 @@ use crate::state::{key, use_store, Current, SortCol, Store};
 use notedeck_types::Entry;
 use crate::tauri::invoke;
 use crate::util::{
-    closest, fmt_date, fmt_size, icon_view, kind_icon_static, kind_label, natural_cmp, parent_path, query, spawn,
+    closest, fmt_size, icon_view, js_call, js_obj, kind_icon_static, kind_label, natural_cmp, parent_path, query, spawn,
+    storage_get, storage_set,
 };
+use wasm_bindgen::{JsCast, JsValue};
+
+// ------------------------------------------------------------------ dates
+
+fn js_date(secs: i64) -> js_sys::Date {
+    js_sys::Date::new(&JsValue::from_f64(secs as f64 * 1000.0))
+}
+
+fn local(d: &js_sys::Date, method: &str, opts: &[(&str, &str)]) -> String {
+    js_call(d, method, &[js_sys::Array::new().into(), js_obj(opts)]).and_then(|v| v.as_string()).unwrap_or_default()
+}
+
+/// Whole days from `d` to today in local time (0 today, 1 yesterday).
+fn days_ago(d: &js_sys::Date) -> i64 {
+    let midnight = |x: &js_sys::Date| js_sys::Date::new_with_year_month_day(x.get_full_year(), x.get_month() as i32, x.get_date() as i32).get_time();
+    ((midnight(&js_sys::Date::new_0()) - midnight(d)) / 86_400_000.0).round() as i64
+}
+
+/// When a file changed: "Today 14:05", "Yesterday 09:30", then the date.
+pub fn fmt_when(secs: i64) -> String {
+    if secs <= 0 {
+        return "\u{2014}".into();
+    }
+    let d = js_date(secs);
+    let time = || local(&d, "toLocaleTimeString", &[("hour", "2-digit"), ("minute", "2-digit")]);
+    match days_ago(&d) {
+        0 => format!("Today {}", time()),
+        1 => format!("Yesterday {}", time()),
+        _ => local(&d, "toLocaleDateString", &[("year", "numeric"), ("month", "short"), ("day", "numeric")]),
+    }
+}
+
+/// Full date and time, for tooltips.
+pub fn fmt_full(secs: i64) -> String {
+    if secs <= 0 { String::new() } else { local(&js_date(secs), "toLocaleString", &[("dateStyle", "full"), ("timeStyle", "short")]) }
+}
+
+/// When a file was last opened, for lists of recent files.
+pub fn home_time(secs: i64) -> String {
+    if secs <= 0 {
+        return String::new();
+    }
+    let mins = ((js_sys::Date::now() / 1000.0) as i64 - secs).max(0) / 60;
+    match mins {
+        0 => "Just now".into(),
+        1..=59 => format!("{mins} min ago"),
+        _ => fmt_when(secs),
+    }
+}
+
+// ------------------------------------------------------------------ file lists
 
 /// One row of a file list.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +97,82 @@ impl FlEntry {
             show_path,
         }
     }
+}
+
+/// The sort order of the last session ("modified:0": by date, newest first).
+pub fn sort_from_storage() -> (SortCol, bool) {
+    let v = storage_get("ndFolderSort").unwrap_or_default();
+    let (col, asc) = v.split_once(':').unwrap_or(("name", "1"));
+    let col = match col {
+        "type" => SortCol::Type,
+        "size" => SortCol::Size,
+        "modified" => SortCol::Modified,
+        _ => SortCol::Name,
+    };
+    (col, asc != "0")
+}
+
+fn remember_sort((col, asc): (SortCol, bool)) {
+    let col = match col {
+        SortCol::Name => "name",
+        SortCol::Type => "type",
+        SortCol::Size => "size",
+        SortCol::Modified => "modified",
+    };
+    storage_set("ndFolderSort", &format!("{col}:{}", u8::from(asc)));
+}
+
+/// "1 item", "3 items".
+fn count_label(n: usize) -> String {
+    if n == 0 { "Empty".into() } else { format!("{n} file{}", if n == 1 { "" } else { "s" }) }
+}
+
+/// Arrow keys, Home and End move between the rows of a list; F2, Delete and the menu key act
+/// on the focused one; Backspace goes to the folder above.
+fn list_keydown(store: Store, ev: web_sys::KeyboardEvent) {
+    let e: &web_sys::Event = ev.as_ref();
+    let Some(row) = closest(e, ".fl-row") else { return };
+    if ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
+        return;
+    }
+    let focus = |el: Option<web_sys::Element>| {
+        if let Some(el) = el.filter(|e| e.class_list().contains("fl-row")).and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = el.focus();
+        }
+    };
+    let t = row_target(&row);
+    match ev.key().as_str() {
+        "ArrowDown" => focus(row.next_element_sibling()),
+        "ArrowUp" => focus(row.previous_element_sibling()),
+        "Home" => focus(query(".fl-row")),
+        "End" => focus(row.parent_element().and_then(|p| p.last_element_child())),
+        "Enter" | " " => open_target(store, t),
+        "F2" => spawn(async move { store.rename_entry(t.root, &t.path).await }),
+        "Delete" => spawn(async move { store.trash_entry(t.root, &t.path, t.is_dir).await }),
+        "Backspace" => {
+            if let Some(Current::Entry { root, path, is_dir: true, .. }) = store.current.get_untracked() {
+                if !path.is_empty() {
+                    spawn(async move { store.open_entry(root, parent_path(&path), None).await });
+                }
+            }
+        }
+        "ContextMenu" => {
+            let b = row.get_bounding_client_rect();
+            store.entry_menu(b.left() + 40.0, b.bottom(), t, false);
+        }
+        _ => return,
+    }
+    ev.prevent_default();
+}
+
+fn open_target(store: Store, t: crate::state::Target) {
+    if t.is_dir {
+        store.expanded.update(|x| {
+            x.insert(key(t.root, &t.path));
+        });
+        store.save_expanded();
+    }
+    spawn(async move { store.open_entry(t.root, &t.path, None).await });
 }
 
 fn sort_entries(mut v: Vec<FlEntry>, col: SortCol, asc: bool) -> Vec<FlEntry> {
@@ -79,7 +207,8 @@ pub fn FileList(
     entries: Signal<Vec<FlEntry>>,
     title: String,
     #[prop(optional)] subtitle: String,
-    #[prop(optional)] mode: Option<RwSignal<FolderMode>>,
+    /// Whether to offer the table, board and gallery views (folders).
+    #[prop(optional)] modes: bool,
 ) -> impl IntoView {
     let store = use_store();
     let rows = move || {
@@ -89,31 +218,32 @@ pub fn FileList(
         let filtered: Vec<FlEntry> = if q.is_empty() {
             all
         } else {
-            all.into_iter().filter(|n| n.name.to_lowercase().contains(&q) || n.path.to_lowercase().contains(&q)).collect()
+            all.into_iter().filter(|n| n.name.to_lowercase().contains(&q) || (n.show_path && n.path.to_lowercase().contains(&q))).collect()
         };
         let sorted = sort_entries(filtered, col, asc);
         if sorted.is_empty() {
             let f = store.folder_filter.get();
-            return view! { <div class="fl-empty">{format!("No items match \u{201c}{f}\u{201d}.")}</div> }.into_any();
+            let msg = if f.trim().is_empty() { "Nothing here yet.".to_string() } else { format!("No items match \u{201c}{}\u{201d}.", f.trim()) };
+            return view! { <div class="fl-empty">{msg}</div> }.into_any();
         }
         sorted
             .into_iter()
             .map(|n| {
-                let size = if n.is_dir { format!("{} items", n.items) } else { fmt_size(n.size) };
-                let sub = n.show_path.then(|| format!("{} / {}", store.root_name(n.root), parent_path(&n.path)));
+                let size = if n.is_dir { count_label(n.items) } else { fmt_size(n.size) };
+                let sub = n.show_path.then(|| store.place_name(n.root, parent_path(&n.path)));
                 view! {
-                    <div class="fl-row" data-root=n.root data-path=n.path.clone() data-dir=if n.is_dir { "1" } else { "0" } data-kind=n.kind.clone()>
+                    <div class="fl-row" tabindex="0" role="button" title=n.name.clone() data-root=n.root data-path=n.path.clone() data-dir=if n.is_dir { "1" } else { "0" } data-kind=n.kind.clone()>
                         <span class="fl-name">{kind_icon_static(&n.kind)}<span>{n.name.clone()}</span>{sub.map(|s| view! { <small>{s}</small> })}</span>
-                        <span class="muted">{kind_label(&n.kind)}</span>
-                        <span class="muted">{size}</span>
-                        <span class="muted">{fmt_date(n.modified)}</span>
+                        <span class="muted fl-type">{kind_label(&n.kind)}</span>
+                        <span class="muted fl-size">{size}</span>
+                        <span class="muted fl-date" title=fmt_full(n.modified)>{fmt_when(n.modified)}</span>
                     </div>
                 }
             })
             .collect_view()
             .into_any()
     };
-    let col_btn = move |id: SortCol, label: &'static str| {
+    let col_btn = move |id: SortCol, label: &'static str, cls: &'static str| {
         let on_click = move |_| {
             store.folder_sort.update(|(c, asc)| {
                 if *c == id {
@@ -123,9 +253,10 @@ pub fn FileList(
                     *asc = !matches!(id, SortCol::Modified | SortCol::Size);
                 }
             });
+            remember_sort(store.folder_sort.get_untracked());
         };
         view! {
-            <button class="sort-col" class:active=move || store.folder_sort.get().0 == id on:click=on_click>
+            <button class=format!("sort-col {cls}") title=format!("Sort by {}", label.to_lowercase()) class:active=move || store.folder_sort.get().0 == id on:click=on_click>
                 <span>{label}</span>
                 {move || (store.folder_sort.get().0 == id).then(|| icon_view(if store.folder_sort.get().1 { "sortAsc" } else { "sortDesc" }, "sort-arrow"))}
             </button>
@@ -137,15 +268,7 @@ pub fn FileList(
             return;
         }
         let Some(row) = closest(&e, ".fl-row") else { return };
-        let t = row_target(&row);
-        store.reveal_in_tree(t.root, &t.path);
-        if t.is_dir {
-            store.expanded.update(|x| {
-                x.insert(key(t.root, &t.path));
-            });
-            store.save_expanded();
-        }
-        spawn(async move { store.open_entry(t.root, &t.path, None).await });
+        open_target(store, row_target(&row));
     };
     let ctx = move |ev: web_sys::MouseEvent| {
         let e: web_sys::Event = ev.clone().into();
@@ -159,13 +282,24 @@ pub fn FileList(
             <div class="folder-header">
                 <div class="fdb-title-row">
                     <h1>{title}</h1>
-                    {mode.map(|m| view! { <FolderModeBar mode=m/> })}
+                    {modes.then(|| view! { <FolderModeBar/> })}
                     {(!subtitle.is_empty()).then(|| view! { <p class="folder-sub">{subtitle.clone()}</p> })}
                 </div>
                 <div class="folder-filter">
                     {icon_view("search", "")}
                     <input id="folder-filter-input" placeholder="Filter" spellcheck="false" autocomplete="off"
                         prop:value=move || store.folder_filter.get()
+                        aria-label="Filter this list"
+                        on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+                            "Escape" => store.folder_filter.set(String::new()),
+                            "ArrowDown" => {
+                                ev.prevent_default();
+                                if let Some(el) = query(".fl-row").and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+                                    let _ = el.focus();
+                                }
+                            }
+                            _ => {}
+                        }
                         on:input=move |ev| store.folder_filter.set(event_target_value(&ev))/>
                     <button class="folder-filter-clear" id="folder-filter-clear" title="Clear filter"
                         hidden=move || store.folder_filter.with(|f| f.is_empty())
@@ -177,12 +311,12 @@ pub fn FileList(
                         }>{icon_view("x", "")}</button>
                 </div>
             </div>
-            <div class="file-list" on:click=click on:contextmenu=ctx on:pointerdown=move |ev| drag_pointerdown(store, ev)>
+            <div class="file-list" on:click=click on:keydown=move |ev| list_keydown(store, ev) on:contextmenu=ctx on:pointerdown=move |ev| drag_pointerdown(store, ev)>
                 <div class="fl-head">
-                    {col_btn(SortCol::Name, "Name")}
-                    {col_btn(SortCol::Type, "Type")}
-                    {col_btn(SortCol::Size, "Size")}
-                    {col_btn(SortCol::Modified, "Modified")}
+                    {col_btn(SortCol::Name, "Name", "fl-name-col")}
+                    {col_btn(SortCol::Type, "Type", "fl-type")}
+                    {col_btn(SortCol::Size, "Size", "fl-size")}
+                    {col_btn(SortCol::Modified, "Modified", "fl-date")}
                 </div>
                 {rows}
             </div>
@@ -196,9 +330,15 @@ pub fn FolderView() -> impl IntoView {
     let store = use_store();
     let node = Memo::new(move |_| {
         store.trees.track();
-        store.config.track();
+        store.config.with(|c| c.roots.clone());
+        let hide = !store.show_build.get();
         match store.current.get() {
-            Some(Current::Entry { root, path, is_dir: true, .. }) => store.find_node(root, &path).map(|n| (root, n)),
+            Some(Current::Entry { root, path, is_dir: true, .. }) => store.find_node(root, &path).map(|mut n| {
+                if hide {
+                    n.children = n.children.map(crate::actions::without_build_files);
+                }
+                (root, n)
+            }),
             _ => None,
         }
     });
@@ -209,25 +349,19 @@ pub fn FolderView() -> impl IntoView {
             store.set_folder_status(root, &path);
         }
     });
-    let mode = RwSignal::new(FolderMode::from_storage());
+    let mode = store.folder_mode;
     move || match node.get() {
         None => view! { <div class="empty-state"></div> }.into_any(),
         Some((root, n)) => {
-            if mode.get() != FolderMode::Files {
-                return view! {
-                    <FolderDbView root=root folder_path=n.path.clone() folder_name=n.name.clone() mode=mode/>
-                }
-                .into_any();
-            }
             let kids = n.children.clone().unwrap_or_default();
-            let (path, p2) = (n.path.clone(), n.path.clone());
+            let path = n.path.clone();
             if kids.is_empty() {
                 let (p3, p4) = (path.clone(), path);
                 view! {
                     <div class="empty-state">
                         <div class="big-icon">{icon_view("folderOpen", "")}</div>
                         <h2>{format!("{} is empty", n.name)}</h2>
-                        <p class="muted">"Create a note, or drag files here from your file manager."</p>
+                        <p class="muted">"Create a note here, or drag files in from your file manager."</p>
                         <div class="row-btns">
                             <button class="btn primary" on:click=move |_| { let p = p3.clone(); spawn(async move { store.new_note(root, &p).await }) }>{icon_view("plus", "")}" New note"</button>
                             <button class="btn" on:click=move |_| { let p = p4.clone(); spawn(async move { store.import_dialog(root, &p).await }) }>{icon_view("import", "")}" Import files"</button>
@@ -235,10 +369,11 @@ pub fn FolderView() -> impl IntoView {
                     </div>
                 }
                 .into_any()
+            } else if mode.get() != FolderMode::Files {
+                view! { <FolderDbView root=root folder_path=path folder_name=n.name.clone()/> }.into_any()
             } else {
-                let _ = p2;
                 let entries: Vec<FlEntry> = kids.iter().map(|k| FlEntry::from_node(root, k, false)).collect();
-                view! { <FileList entries=Signal::derive(move || entries.clone()) title=n.name.clone() mode=mode/> }.into_any()
+                view! { <FileList entries=Signal::derive(move || entries.clone()) title=n.name.clone() modes=true/> }.into_any()
             }
         }
     }
@@ -276,55 +411,137 @@ pub fn TagView(tag: String) -> impl IntoView {
     }
 }
 
+/// One line of the home screen: a file, its folder, and when it was opened.
+fn home_row(store: Store, e: Entry) -> impl IntoView {
+    let place = store.place_name(e.root, parent_path(&e.path));
+    let when = home_time(e.opened);
+    let title = format!("{} / {}", store.root_name(e.root), e.path);
+    let (root, path) = (e.root, e.path.clone());
+    view! {
+        <button class="home-row" title=title data-root=e.root data-path=e.path.clone() on:click=move |_| {
+            let p = path.clone();
+            spawn(async move { store.open_entry(root, &p, None).await });
+        }>
+            {kind_icon_static(&e.kind)}
+            <span class="home-name">{e.name.clone()}</span>
+            <span class="home-place">{place}</span>
+            <span class="home-when">{when}</span>
+        </button>
+    }
+}
+
+/// Recent files on the home screen.
+const HOME_RECENT: usize = 8;
+
 #[component]
 pub fn Home() -> impl IntoView {
     let store = use_store();
+    let no_library = Memo::new(move |_| store.config.with(|c| c.roots.is_empty()));
+    let menu = move |ev: web_sys::MouseEvent, items: Vec<Entry>| {
+        let e: web_sys::Event = ev.clone().into();
+        let Some(row) = closest(&e, ".home-row") else { return };
+        let t = row_target(&row);
+        if let Some(e) = items.into_iter().find(|e| e.root == t.root && e.path == t.path) {
+            ev.prevent_default();
+            let t = crate::state::Target { is_dir: e.kind == "folder", kind: e.kind, ..t };
+            store.entry_menu(ev.client_x() as f64, ev.client_y() as f64, t, false);
+        }
+    };
     move || {
-        if store.config.with(|c| c.roots.is_empty()) {
-            view! {
+        if no_library.get() {
+            return view! {
                 <div class="empty-state welcome">
                     <img src="icon.png" class="welcome-logo" alt=""/>
                     <h1>"Welcome to NoteDeck"</h1>
-                    <p class="muted">"Pick the folder where you keep your notes. Its subfolders become your categories, and NoteDeck renders HTML, Markdown, PDF, Word, Excel, PowerPoint and code files locally."</p>
+                    <p class="muted">"Pick the folder where you keep your notes. NoteDeck shows its files and subfolders and opens Markdown, LaTeX, PDF, Word, Excel, PowerPoint, notebooks, HTML and code. Everything stays on your computer."</p>
                     <button class="btn primary big" id="welcome-add" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}" Choose your notes folder"</button>
-                    <button class="btn" id="welcome-ssh" on:click=move |_| store.show_ssh_panel()>{icon_view("server", "")}" Open a folder over SSH\u{2026}"</button>
-                    <p class="muted small">"Tip: you can also drag a folder onto this window."</p>
+                    <div class="row-btns">
+                        <button class="btn small" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}" Open a file\u{2026}"</button>
+                        <button class="btn small" on:click=move |_| store.show_ssh_panel()>{icon_view("server", "")}" Open over SSH\u{2026}"</button>
+                    </div>
+                    <p class="muted small">"You can also drag a folder onto this window."</p>
                 </div>
             }
-            .into_any()
-        } else {
-            let recent: Vec<Entry> = store.overview.with(|o| o.recent.iter().take(6).cloned().collect());
-            view! {
-                <div class="empty-state">
-                    <img src="icon.png" class="welcome-logo" alt=""/>
-                    <h2>"Select a note from the sidebar"</h2>
-                    <p class="muted">"or press "<kbd>"Ctrl K"</kbd>" to search everything."</p>
-                    {(!recent.is_empty()).then(|| view! {
-                        <div class="recent-cards">
-                            {recent.into_iter().map(|e| {
-                                let (root, path) = (e.root, e.path.clone());
-                                view! {
-                                    <button class="recent-card" data-root=e.root data-path=e.path.clone() on:click=move |_| {
-                                        store.reveal_in_tree(root, &path);
-                                        let p = path.clone();
-                                        spawn(async move { store.open_entry(root, &p, None).await });
-                                    }>{kind_icon_static(&e.kind)}<span>{e.name.clone()}</span></button>
-                                }
-                            }).collect_view()}
-                        </div>
-                    })}
-                </div>
-            }
-            .into_any()
+            .into_any();
         }
+        let recent = move || store.overview.with(|o| o.recent.iter().take(HOME_RECENT).cloned().collect::<Vec<Entry>>());
+        let favorites = move || store.overview.with(|o| o.favorites.clone());
+        view! {
+            <div class="home">
+                <div class="home-actions">
+                    <button class="btn primary" on:click=move |_| {
+                        if let Some((root, dir)) = store.drop_target() {
+                            spawn(async move { store.new_note(root, &dir).await });
+                        }
+                    }>{icon_view("plus", "")}"New note"</button>
+                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"<kbd>"Ctrl K"</kbd></button>
+                    <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}"Open file\u{2026}"</button>
+                    <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}"Add library\u{2026}"</button>
+                </div>
+                <section on:contextmenu=move |ev| menu(ev, store.overview.with_untracked(|o| o.recent.clone()))>
+                    <h2>"Continue where you left off"</h2>
+                    {move || {
+                        let list = recent();
+                        if list.is_empty() {
+                            view! { <p class="muted">"Files you open appear here. Pick one in the sidebar to start."</p> }.into_any()
+                        } else {
+                            list.into_iter().map(|e| home_row(store, e)).collect_view().into_any()
+                        }
+                    }}
+                </section>
+                {move || (!favorites().is_empty()).then(|| view! {
+                    <section on:contextmenu=move |ev| menu(ev, store.overview.with_untracked(|o| o.favorites.clone()))>
+                        <h2>"Favorites"</h2>
+                        {favorites().into_iter().map(|e| home_row(store, e)).collect_view()}
+                    </section>
+                })}
+            </div>
+        }
+        .into_any()
     }
 }
 
+/// The open file (or a tab's file) no longer exists.
 #[component]
 pub fn Missing() -> impl IntoView {
-    view! {
-        <div class="empty-state"><h2>"This file was moved or deleted"</h2><p class="muted">"It no longer exists in the library."</p></div>
+    let store = use_store();
+    move || {
+        let Some((t, moved)) = store.missing.get() else { return ().into_any() };
+        let name = crate::util::base_name(&t.path).to_string();
+        let gone = untrack(|| store.is_gone(t.root, &t.path));
+        let (title, text) = if gone {
+            (format!("\u{201c}{name}\u{201d} was moved or deleted"), "It is no longer in the library. If it comes back, it opens here again.".to_string())
+        } else {
+            (format!("\u{201c}{name}\u{201d} is not available"), format!("The library \u{201c}{}\u{201d} is not connected.", store.root_name(t.root)))
+        };
+        let close = {
+            let t = t.clone();
+            move |_| {
+                let i = store.tabs.with_untracked(|v| v.iter().position(|x| x.root == t.root && x.path == t.path));
+                spawn(async move {
+                    match i {
+                        Some(i) => store.close_tab(i).await,
+                        None => store.show_home(),
+                    }
+                });
+            }
+        };
+        let root = t.root;
+        view! {
+            <div class="empty-state">
+                <div class="big-icon">{icon_view("file", "")}</div>
+                <h2>{title}</h2>
+                <p class="muted">{text}</p>
+                <div class="row-btns">
+                    {moved.map(|p| {
+                        let (label, old) = (format!(" Open {p}"), t.path.clone());
+                        view! { <button class="btn primary" id="missing-open" on:click=move |_| store.follow_moved(root, &old, &p)>{icon_view("arrowRight", "")}{label}</button> }
+                    })}
+                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}" Search"</button>
+                    <button class="btn" id="missing-close" on:click=close>"Close tab"</button>
+                </div>
+            </div>
+        }
+        .into_any()
     }
 }
-
-pub fn _unused(_: Store) {}

@@ -14,7 +14,7 @@ use web_sys::HtmlIFrameElement;
 use super::text_util::{
     drop_preview, inject_into_html, listen_frame, post, read_text, set_preview, FindWaiter, Local, MsgGuard,
 };
-use super::common::{dir_url, frame, next_token, note_bridge_url, preview_url};
+use super::common::{dir_url, frame, next_token, note_bridge_url, preview_url, show_load_error};
 use super::split::SplitEditor;
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 
@@ -43,7 +43,7 @@ pub fn HtmlView(ctx: ViewerCtx) -> impl IntoView {
                     return;
                 }
                 if let Err(e) = staged {
-                    (ctx.set_status)(format!("Cannot open: {e}"));
+                    show_load_error(&el, &e);
                     return;
                 }
                 let f = frame(Some(&preview_url(&token, 0)), None);
@@ -125,5 +125,5 @@ pub fn HtmlView(ctx: ViewerCtx) -> impl IntoView {
 
 #[component]
 pub fn HtmlEditor(ctx: ViewerCtx) -> impl IntoView {
-    view! { <SplitEditor ctx=ctx is_md=false/> }
+    view! { <SplitEditor ctx=ctx/> }
 }

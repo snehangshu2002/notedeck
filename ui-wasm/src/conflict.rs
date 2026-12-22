@@ -70,7 +70,7 @@ impl Store {
             spec.buttons.push(Btn::primary("Save mine as a copy", "copy"));
             let Some(choice) = modal(spec).await else {
                 self.conflict_seen.set_value(Some(version));
-                self.saved_hint.set("Not saved: the file changed on disk".into());
+                self.save_failed.set(true);
                 return false;
             };
             let result = match choice.button.as_str() {
@@ -109,7 +109,7 @@ impl Store {
             match result {
                 Ok(msg) => {
                     self.conflict_seen.set_value(None);
-                    self.saved_hint.set(String::new());
+                    self.save_failed.set(false);
                     toast(msg, "info");
                     return true;
                 }

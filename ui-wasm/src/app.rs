@@ -17,7 +17,7 @@ use crate::state::{use_store, Current, MainView, Store};
 use crate::tabs::TabBar;
 use crate::toolbar::Toolbar;
 use crate::util::{body_class, locale_num, sleep, spawn};
-use crate::viewers::{Viewer, ViewerCtx};
+use crate::viewers::{Viewer, ViewerApi, ViewerCtx};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -26,9 +26,11 @@ pub fn App() -> impl IntoView {
     #[cfg(debug_assertions)]
     crate::debug::install(store);
     crate::keys::install(store);
+    crate::viewstate::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
+    Effect::new(move |_| body_class("zen", store.zen.get()));
     spawn_local(store.init());
 
     let words = move || {
@@ -54,16 +56,14 @@ pub fn App() -> impl IntoView {
                         <span class="status-text">{move || store.status.get()}</span>
                         <span id="status-words" class="status-words">{words}</span>
                     </span>
-                    <span class="status-right">
-                        <span id="status-note-saved" class="status-note-saved">{move || store.saved_hint.get()}</span>
-                        <span class="status-dirty">"Unsaved changes"</span>
-                    </span>
+                    <span class="status-right"><SaveState/></span>
                 </footer>
             </main>
             <NotesDrawer/>
         </div>
         <SearchOverlay/>
         <DropOverlay/>
+        <crate::keys::ShortcutsHelp/>
         <datalist id="tag-options">
             {move || store.overview.with(|o| o.tags.clone()).into_iter().map(|(t, _)| view! { <option value=t></option> }).collect_view()}
         </datalist>
@@ -71,28 +71,82 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// Whether what is on screen is on disk, in words. Only while editing.
+#[component]
+fn SaveState() -> impl IntoView {
+    let store = use_store();
+    move || {
+        store.main.track();
+        if !store.edit.get() && !store.dirty.get() || !matches!(store.main.get(), MainView::File(_)) {
+            return ().into_any();
+        }
+        let autosave = store.config.with(|c| c.autosave);
+        let at = store.saved_at.get();
+        let (class, text, title) = match (store.dirty.get(), store.save_failed.get()) {
+            (true, true) => ("status-save failed", "Not saved".to_string(), "The last save failed. Press Ctrl+S to try again."),
+            (true, false) if autosave => ("status-save", "Saving\u{2026}".into(), "Changes are saved automatically"),
+            (true, false) => ("status-save unsaved", "Unsaved changes".into(), "Press Ctrl+S to save. Autosave can be turned on in the settings."),
+            _ if at.is_empty() => ("status-save", "Saved".into(), "The file on disk is up to date"),
+            _ => ("status-save", format!("Saved at {at}"), "The file on disk is up to date"),
+        };
+        view! { <span id="status-save" class=class title=title role="status">{text}</span> }.into_any()
+    }
+}
+
 /// Build what a mounted viewer gets from the shell. Every callback is guarded by the mount's
 /// epoch, so a viewer that was replaced cannot touch the shell.
 fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -> ViewerCtx {
     let live = move || store.epoch_live(epoch);
+    let edit = store.edit.get_untracked();
+    let saved_view = crate::viewstate::begin(root, &path, edit);
+    let shell_state = saved_view.clone();
+    let restoring = std::cell::Cell::new(true);
     ViewerCtx {
         root,
         path,
         kind,
-        edit: store.edit.get_untracked(),
+        edit,
         theme: store.theme.into(),
         preview_vars: store.preview_vars.into(),
         has_libreoffice: store.has_libreoffice.get_untracked(),
         autosave: store.config.with_untracked(|c| c.autosave),
         remote: store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://"))),
-        register: Rc::new(move |api| {
+        saved_view,
+        keep_view: Rc::new(move |f| {
             if live() {
-                store.viewer.set_value(Some(api));
+                crate::viewstate::set_getter(f);
+            }
+        }),
+        register: Rc::new(move |mut api: ViewerApi| {
+            if !live() {
+                return;
+            }
+            // Being sent to a line or heading wins over restoring the last position.
+            if let Some(f) = api.goto_line.take() {
+                api.goto_line = Some(Rc::new(move |l| {
+                    crate::viewstate::cancel_restore();
+                    f(l);
+                }));
+            }
+            if let Some(f) = api.jump_to_heading.take() {
+                api.jump_to_heading = Some(Rc::new(move |i| {
+                    crate::viewstate::cancel_restore();
+                    f(i);
+                }));
+            }
+            store.viewer.set_value(Some(api));
+            if restoring.replace(false) {
+                store.restore_dom(Some(epoch), shell_state.clone());
             }
         }),
         on_dirty: Rc::new(move |d| {
-            if live() {
-                store.set_dirty(d);
+            if !live() {
+                return;
+            }
+            if d {
+                store.set_dirty(true);
+            } else {
+                store.mark_saved();
             }
         }),
         request_save: Rc::new(move || {
@@ -162,6 +216,9 @@ fn Main() -> impl IntoView {
                 Some(Current::Entry { root, path, kind, .. }) => {
                     store.viewer.set_value(None);
                     store.words.set(None);
+                    if let Some(v) = crate::util::by_id("viewer") {
+                        v.set_scroll_top(0); // the element is shared by all views
+                    }
                     let ctx = viewer_ctx(store, epoch, root, path, kind);
                     view! { <Viewer ctx=ctx/> }.into_any()
                 }
