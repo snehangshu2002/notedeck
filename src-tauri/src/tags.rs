@@ -10,6 +10,7 @@ use std::ops::Range;
 use comrak::nodes::{AstNode, NodeValue};
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
+use yaml_rust2::Yaml;
 
 use crate::indexer;
 
@@ -297,6 +298,10 @@ fn entries(text: &str, yaml: &Range<usize>) -> Result<Vec<Entry>, ()> {
     Parser::new_from_str(src).load(&mut values, false).map_err(|_| ())?;
     let mut out = Vec::new();
     for s in values.out {
+        // `2024`, `true` or `~` written bare is no tag to the indexer.
+        if s.style == TScalarStyle::Plain && !matches!(Yaml::from_str(&s.value), Yaml::String(_)) {
+            continue;
+        }
         let line_at: usize = src.split_inclusive('\n').take(s.line.saturating_sub(1)).map(str::len).sum();
         let line = &src[line_at..];
         let col = line.char_indices().nth(s.col).map_or(line.len(), |(i, _)| i);
@@ -335,12 +340,15 @@ fn entries(text: &str, yaml: &Range<usize>) -> Result<Vec<Entry>, ()> {
 }
 
 /// The bytes to delete so that entry `i` is gone without breaking the YAML around it.
-fn removal(text: &str, all: &[Entry], i: usize) -> Option<Range<usize>> {
+fn removal(text: &str, all: &[Entry], removed: &[bool], i: usize) -> Option<Range<usize>> {
     let e = &all[i];
     let neighbours = |j: usize| all.get(j).is_some_and(|o| o.source == e.source);
+    // An entry that stays before this one: then the separator before this one goes with it,
+    // else the one after it. So removals next to each other never overlap.
+    let kept_before = |same: &dyn Fn(&Entry) -> bool| (0..i).any(|j| !removed[j] && same(&all[j]));
     if !e.item {
         // One of several in a text: with the separator before it, or after it.
-        let has_before = i > 0 && neighbours(i - 1);
+        let has_before = kept_before(&|o| o.source == e.source);
         let has_after = neighbours(i + 1);
         let start = e.name.start - usize::from(text[..e.name.start].ends_with('#'));
         let sep = |c: char| c == ',' || c == ' ' || c == '\t';
@@ -360,11 +368,15 @@ fn removal(text: &str, all: &[Entry], i: usize) -> Option<Range<usize>> {
         return text[e.source.end..line_end].trim().is_empty().then_some(line_start..line_end);
     }
     let before = text[..e.source.start].trim_end();
-    if before.ends_with(',') {
-        return Some(before.len() - 1..e.source.end);
-    }
+    let comma_before = before.ends_with(',').then(|| before.len() - 1..e.source.end);
     let after = text[e.source.end..].trim_start();
-    after.strip_prefix(',').map(|rest| e.source.start..text.len() - rest.trim_start().len())
+    let comma_after = after.strip_prefix(',').map(|rest| e.source.start..text.len() - rest.trim_start().len());
+    // In the same list: nothing closes a list or starts a key in between.
+    if kept_before(&|o| !text[o.source.end..e.source.start].contains([']', ':'])) {
+        comma_before
+    } else {
+        comma_after.or(comma_before)
+    }
 }
 
 /// Every place in `text` where `old` (lower case) would become `new`. `Err` with the reason
@@ -382,9 +394,14 @@ pub fn find(text: &str, old: &str, new: &str) -> Result<Found, String> {
         let names: Vec<&str> = all.iter().map(|e| &text[e.name.clone()]).collect();
         // Tags the list has without any renaming.
         let mut have: BTreeSet<String> = names.iter().filter(|n| renamed(n, old, new).is_none()).map(|n| n.to_lowercase()).collect();
+        let removed: Vec<bool> = names.iter().map(|n| renamed(n, old, new).is_some_and(|to| !have.insert(to.to_lowercase()))).collect();
+        // What the indexer counts beyond what is written out comes from YAML aliases.
+        let counted = fm_tags.iter().filter(|t| renamed(t, old, new).is_some()).count();
+        let written = names.iter().filter(|n| renamed(n, old, new).is_some()).count();
+        found.left_alone += counted.saturating_sub(written);
         for (i, e) in all.iter().enumerate() {
             let Some(to) = renamed(names[i], old, new) else { continue };
-            let remove = (!have.insert(to.to_lowercase())).then(|| removal(text, &all, i)).flatten();
+            let remove = removed[i].then(|| removal(text, &all, &removed, i)).flatten();
             let edit = match remove {
                 Some(range) => (range, String::new()),
                 // YAML would read these as something other than text.
@@ -412,15 +429,15 @@ pub fn find(text: &str, old: &str, new: &str) -> Result<Found, String> {
     Ok(found)
 }
 
-/// Front matter tags and the other properties, to compare before and after.
-fn front(text: &str) -> (BTreeSet<String>, BTreeMap<String, String>) {
+/// The front matter's tags, one for each time the indexer counts it, and the other properties.
+fn front(text: &str) -> (Vec<String>, BTreeMap<String, String>) {
     let (props, tags, _) = indexer::parse_frontmatter(text);
     let others = props
         .into_iter()
         .filter(|p| !p.key.eq_ignore_ascii_case("tags") && !p.key.eq_ignore_ascii_case("tag"))
         .map(|p| (p.key, p.value))
         .collect();
-    (tags.into_iter().collect(), others)
+    (tags, others)
 }
 
 /// `text` with the occurrences at `ticked` renamed. The result is read back as the indexer
@@ -448,20 +465,27 @@ pub fn rewrite(text: &str, old: &str, new: &str, ticked: &[(usize, usize)]) -> R
 
     let (before_tags, before_props) = front(text);
     let (after_tags, after_props) = front(&out);
-    let expected: BTreeSet<String> = match yaml_range(text).map(|y| entries(text, &y)) {
-        Some(Ok(all)) => all
-            .iter()
-            .map(|e| {
+    let after_tags: BTreeSet<String> = after_tags.into_iter().collect();
+    // Tags that come from an alias are not written out, and may or may not change with it.
+    let mut aliased = before_tags.clone();
+    let mut expected = BTreeSet::new();
+    match yaml_range(text).map(|y| entries(text, &y)) {
+        Some(Ok(all)) => {
+            for e in &all {
                 let name = &text[e.name.clone()];
-                match ticked.contains(&(e.name.start, e.name.end)) {
+                if let Some(i) = aliased.iter().position(|t| *t == name.to_lowercase()) {
+                    aliased.remove(i);
+                }
+                expected.insert(match ticked.contains(&(e.name.start, e.name.end)) {
                     true => renamed(name, old, new).unwrap_or_default().to_lowercase(),
                     false => name.to_lowercase(),
-                }
-            })
-            .collect(),
-        _ => before_tags.clone(),
-    };
-    if before_props != after_props || after_tags != expected || yaml_range(text).is_some() != yaml_range(&out).is_some() {
+                });
+            }
+        }
+        _ => expected.extend(before_tags.iter().cloned()),
+    }
+    let only_wanted = after_tags.iter().all(|t| expected.contains(t) || aliased.contains(t));
+    if before_props != after_props || !expected.is_subset(&after_tags) || !only_wanted || yaml_range(text).is_some() != yaml_range(&out).is_some() {
         return Err("changing the tag would also change something else in its front matter".into());
     }
     Ok(out)
@@ -541,5 +565,30 @@ mod tests {
         assert_eq!(renamed("Work/Sub/X", "work", "job").as_deref(), Some("job/Sub/X"));
         assert_eq!(renamed("workshop", "work", "job"), None);
         assert_eq!(all("---\ntags: [work]\n---\n", "work", "true").unwrap(), "---\ntags: [\"true\"]\n---\n");
+    }
+
+    #[test]
+    fn items_that_are_not_text_do_not_stop_the_rename() {
+        check("---\ntags: [2024, work]\n---\n", "---\ntags: [2024, job]\n---\n");
+        check("---\ntags: [true, work, ~]\n---\n", "---\ntags: [true, job, ~]\n---\n");
+        check("---\ntags:\n  - 2024\n  - work\n  - job\n---\n", "---\ntags:\n  - 2024\n  - job\n---\n");
+    }
+
+    #[test]
+    fn several_removals_in_one_list() {
+        check("---\ntags: [work, work, job]\n---\n", "---\ntags: [job]\n---\n");
+        check("---\ntags: [job, work, work]\n---\n", "---\ntags: [job]\n---\n");
+        check("---\ntags: [work, work]\n---\n", "---\ntags: [job]\n---\n");
+        check("---\ntags: [a, work, work, job, b]\n---\n", "---\ntags: [a, job, b]\n---\n");
+        check("---\ntags: work work job\n---\n", "---\ntags: job\n---\n");
+        check("---\ntags: work, work\n---\n", "---\ntags: job\n---\n");
+    }
+
+    #[test]
+    fn an_aliased_tag_is_counted_as_left_alone() {
+        let text = "---\nx: &a work\ntags: [*a]\n---\n";
+        let found = find(text, "work", "job").unwrap();
+        assert_eq!((found.occurrences.len(), found.left_alone), (0, 1));
+        check("---\nx: &a work\ntags: [*a, work]\n---\n", "---\nx: &a work\ntags: [*a, job]\n---\n");
     }
 }
