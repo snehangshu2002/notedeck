@@ -161,7 +161,8 @@ JSON themes are built in.
 |---|---|
 | **Libraries** | Add one or more folders (`Ctrl+Shift+O`). Subfolders are your categories. *Open File* (`Ctrl+O`) opens a single file, adding its folder as a library if needed. |
 | **Markdown** | CodeMirror 6 editor with Live, Split and Source modes, a `/` menu for blocks, `[[` link completion, callouts, toggles, tables, task lists and `$math$`, a toolbar on selected text, outline and word count. The reading view is rendered in Rust (comrak + syntect), with footnotes and highlighted code. |
-| **Links** | `[[note]]`, `[[file\|label]]`, `[[note#section]]` to any file type. Backlinks panel, link graph, and links that are rewritten when you rename or move files. |
+| **Links** | `[[note]]`, `[[file\|label]]`, `[[note#section]]` to any file type. Backlinks panel, link graph, and links that are rewritten when you rename or move files: wikilinks, and relative Markdown links, pictures and reference definitions (not in SSH libraries). |
+| **Pictures** | Paste a picture, or drag picture files from your file manager onto a Markdown note or its companion note. They are saved in an `assets` folder next to the note, or beside it (*Settings, Editor*), and linked with a relative link. A file is never overwritten, and an identical picture is reused. PNG, JPEG, GIF, WebP, AVIF, BMP and SVG up to 25 MB. |
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
 | **`html-live` blocks** | A fenced block that runs as a small offline HTML/JavaScript widget in a sandbox. |
 | **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
@@ -291,6 +292,8 @@ src-tauri/src/
   db.rs         SQLite: full-text index (FTS5), tags, favorites, recent
   meta_sync.rs  meta.json and sidecar files: backup and restore
   links.rs      wikilinks, backlinks, graph, rewriting links on rename
+  mdlinks.rs    relative Markdown links and pictures: rewriting on rename
+  images.rs     storing pasted and dropped pictures
   embeds.rs     cross-format embeds
   views.rs      folder table / gallery data
   indexer.rs    text extraction (HTML, MD, PDF, DOCX, PPTX, XLSX, ODT, notebooks)

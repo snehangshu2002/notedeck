@@ -335,6 +335,27 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 7. Pictures: Paste and Drop
+
+### What it does
+- Pasting a picture, or dropping picture files from the file manager onto an open Markdown note (Live, Split or Source), saves them and inserts `![](...)` links. A paste goes to the cursor, a drop to the drop position (on the preview or toolbar: the cursor). Several pictures are one undo step.
+- *Settings, Editor* chooses an `assets` folder next to the note (the default) or beside the note. Existing files are never overwritten (`name (2).png`); a picture already in that folder is reused.
+- Companion notes take pictures too. Their links are relative to the folder of the file they belong to; a drop goes to the cursor.
+- A drop that mixes pictures with other files, a drop on the reading view, or anywhere else, imports into the library as before.
+- Renaming or moving a picture, a note or a folder keeps relative Markdown links working. Web addresses, absolute paths, `data:` links and code are left alone. SSH libraries don't have links updated.
+
+### How to test it
+1. Open a note in Live mode, copy a screenshot and press `Ctrl+V`.
+   - [ ] The picture appears, the file is in `assets/`, and it shows in the reading view.
+2. Drag two pictures with spaces in their names from the file manager onto a line of the note.
+   - [ ] The overlay says "Drop to insert into the note", both links are inserted there, and one `Ctrl+Z` removes both.
+3. Drag a picture and a text file together onto the note.
+   - [ ] Both are imported into the folder; the note does not change.
+4. Rename one of the pictures in the sidebar, then move the note into a subfolder.
+   - [ ] The links are updated and the pictures still show.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).
