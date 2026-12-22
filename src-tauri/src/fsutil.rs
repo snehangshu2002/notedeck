@@ -5,10 +5,14 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use notedeck_types::{DiffLine, CONFLICT_PREFIX};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Held from the version check to the rename, so two saves in this process (an editor's and a
+/// captured line's) can't both pass the check.
+static PUBLISH: Mutex<()> = Mutex::new(());
 
 /// Fingerprint of a file's bytes (FNV-1a 64 and the length). It is fixed, not per build,
 /// because co-editing peers on other computers compare the versions they saved.
@@ -96,6 +100,7 @@ pub fn save(target: &Path, bytes: &[u8], expected: Option<&str>) -> Result<Strin
         Err(e) => return Err(e.to_string()),
     };
     // Checked last, so the time between the check and the rename is as short as possible.
+    let _one = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = check() {
         let _ = fs::remove_file(&tmp);
         return Err(e);

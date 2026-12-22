@@ -2929,7 +2929,9 @@ name = "notedeck"
 version = "0.3.0"
 dependencies = [
  "calamine",
+ "chrono",
  "comrak",
+ "dirs 7.0.0",
  "flate2",
  "jupyter-protocol",
  "jupyter-zmq-client",

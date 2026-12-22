@@ -177,8 +177,9 @@ fn is_captured(block: &str) -> bool {
 }
 
 /// How often the whole lines of `block` occur in `text`.
-fn times(text: &str, block: &str) -> usize {
-    let (text, block) = (format!("\n{text}\n"), format!("\n{block}\n"));
+pub fn count_lines(text: &str, block: &str) -> usize {
+    let norm = |s: &str| format!("\n{}\n", s.replace("\r\n", "\n"));
+    let (text, block) = (norm(text), norm(block));
     (0..text.len()).filter(|&i| text.as_bytes()[i..].starts_with(block.as_bytes())).count()
 }
 
@@ -198,7 +199,7 @@ pub fn merge_capture(base: &str, theirs: &str, mine: &str) -> Option<String> {
         return None;
     }
     // Already there (a co-editor added it first).
-    if times(&mine, block) > times(&base, block) {
+    if count_lines(&mine, block) > count_lines(&base, block) {
         return Some(mine);
     }
     let mut out = mine;
