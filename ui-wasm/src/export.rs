@@ -6,7 +6,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use leptos::prelude::GetUntracked;
+use leptos::leptos_dom::helpers::TimeoutHandle;
+use leptos::prelude::{Effect, GetUntracked, With};
 use serde::Deserialize;
 use serde_json::json;
 use wasm_bindgen::closure::Closure;
@@ -28,8 +29,24 @@ const MAX_SVG: usize = 3 * 1024 * 1024;
 
 thread_local! {
     static PANDOC: Cell<bool> = const { Cell::new(false) };
-    /// The frame of the last print, kept until the next one: the dialog may still need it.
-    static PRINT: RefCell<Option<(HtmlIFrameElement, Option<String>)>> = const { RefCell::new(None) };
+    /// The frame being printed from; gone when printing is over (`end_print`).
+    static PRINT: RefCell<Option<Printing>> = const { RefCell::new(None) };
+}
+
+/// Longest a print frame stays when it never says it is done. The dialog itself blocks the
+/// page, so the time it is open hardly counts.
+const PRINT_MAX_MS: u64 = 3 * 60 * 1000;
+
+struct Printing {
+    frame: HtmlIFrameElement,
+    /// The frame's message token; also the staged page of an HTML note.
+    token: String,
+    /// Token of a Word document's pictures.
+    media: Option<String>,
+    /// What was open when the print started.
+    opened: Option<String>,
+    listener: Closure<dyn FnMut(MessageEvent)>,
+    timer: Option<TimeoutHandle>,
 }
 
 /// Look for Pandoc, so that menus know whether to offer Word export.
@@ -157,6 +174,17 @@ fn hidden_frame(sandbox: &str) -> Option<HtmlIFrameElement> {
     Some(f)
 }
 
+/// The type of a message that really comes from `frame` and carries its token.
+fn frame_message(e: &MessageEvent, frame: &HtmlIFrameElement, token: &str) -> Option<String> {
+    let (src, win) = (e.source()?, frame.content_window()?);
+    if wasm_bindgen::JsValue::from(src) != wasm_bindgen::JsValue::from(win) {
+        return None;
+    }
+    let data = e.data();
+    let get = |k: &str| js_sys::Reflect::get(&data, &k.into()).ok().and_then(|v| v.as_string());
+    (get("token").as_deref() == Some(token)).then(|| get("type")).flatten()
+}
+
 /// Math and diagrams of cleaned HTML, typeset in a frame of their own.
 async fn typeset(html: String) -> Result<String, String> {
     let css = markdown_css().await?;
@@ -172,15 +200,9 @@ async fn typeset(html: String) -> Result<String, String> {
     let listener = {
         let (frame, token, tx) = (frame.clone(), token.clone(), tx.clone());
         Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
-            let (Some(src), Some(win)) = (e.source(), frame.content_window()) else { return };
-            if wasm_bindgen::JsValue::from(src) != wasm_bindgen::JsValue::from(win) {
-                return;
-            }
-            let data = e.data();
-            let get = |k: &str| js_sys::Reflect::get(&data, &k.into()).ok().and_then(|v| v.as_string());
-            if get("token").as_deref() == Some(token.as_str()) && get("type").as_deref() == Some("rendered") {
+            if frame_message(&e, &frame, &token).as_deref() == Some("rendered") {
                 if let Some(tx) = tx.borrow_mut().take() {
-                    tx.send(get("html"));
+                    tx.send(js_sys::Reflect::get(&e.data(), &"html".into()).ok().and_then(|v| v.as_string()));
                 }
             }
         })
@@ -244,31 +266,89 @@ pub fn export(store: Store, root: u32, path: String, format: Format) {
 
 // ------------------------------------------------------------------ print
 
-fn show_print_frame(frame: HtmlIFrameElement, token: Option<String>) {
+/// Remove the print frame and what was staged for it. With `token`, only that print.
+fn end_print(token: Option<&str>) {
+    let Some(p) = PRINT.with(|p| {
+        let mut p = p.borrow_mut();
+        p.take_if(|p| token.is_none_or(|t| t == p.token))
+    }) else {
+        return;
+    };
+    if let Some(w) = web_sys::window() {
+        let _ = w.remove_event_listener_with_callback("message", p.listener.as_ref().unchecked_ref());
+    }
+    if let Some(t) = p.timer {
+        t.clear();
+    }
+    p.frame.remove();
+    drop_preview(&p.token);
+    if let Some(m) = p.media {
+        drop_preview(&m);
+    }
+    // This may run inside the listener, which must outlive its own call.
+    let listener = p.listener;
+    timeout(0, move || drop(listener));
+}
+
+fn opened(store: Store) -> Option<String> {
+    store.current.get_untracked().and_then(|c| c.key())
+}
+
+/// Opening something else ends a print that is still around: the scripts of an HTML note must
+/// not stay running out of sight. Call once, from the app component.
+pub fn watch_print(store: Store) {
+    Effect::new(move |_| {
+        let now = store.current.with(|c| c.as_ref().and_then(Current::key));
+        let stale = PRINT.with(|p| p.borrow().as_ref().filter(|p| p.opened != now).map(|p| p.token.clone()));
+        if let Some(token) = stale {
+            end_print(Some(&token));
+        }
+    });
+}
+
+/// Show the frame of a print, until it says `printed` or one of the fallbacks applies.
+fn start_print(store: Store, frame: HtmlIFrameElement, token: String, media: Option<String>) {
+    end_print(None);
+    let listener = {
+        let (frame, token) = (frame.clone(), token.clone());
+        Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
+            if frame_message(&e, &frame, &token).as_deref() == Some("printed") {
+                end_print(Some(&token));
+            }
+        })
+    };
+    if let Some(w) = web_sys::window() {
+        let _ = w.add_event_listener_with_callback("message", listener.as_ref().unchecked_ref());
+    }
     if let Some(body) = document().body() {
         let _ = body.append_child(&frame);
     }
-    let old = PRINT.with(|p| p.borrow_mut().replace((frame, token)));
-    if let Some((frame, token)) = old {
-        frame.remove();
-        if let Some(t) = token {
-            drop_preview(&t);
-        }
-    }
+    let timer = {
+        let token = token.clone();
+        timeout(PRINT_MAX_MS, move || end_print(Some(&token)))
+    };
+    let print = Printing { frame, token, media, opened: opened(store), listener, timer };
+    PRINT.with(|p| *p.borrow_mut() = Some(print));
 }
 
 /// A frame that opens the print dialog for `page`, which holds no scripts of a note.
-fn print_page(page: String) -> Result<(), String> {
-    let script = format!(r#"<script src="{}"></script>"#, esc(&app_url("print-frame.js")));
+fn print_page(store: Store, page: String, media: Option<String>) -> Result<(), String> {
+    let token = next_token();
+    let script = format!(r#"<script src="{}" data-nd-token="{}"></script>"#, esc(&app_url("print-frame.js")), esc(&token));
     let at = page.rfind("</body>").unwrap_or(page.len());
-    let frame = hidden_frame("allow-scripts allow-modals").ok_or("Cannot make a frame")?;
+    let Some(frame) = hidden_frame("allow-scripts allow-modals") else {
+        if let Some(m) = media {
+            drop_preview(&m);
+        }
+        return Err("Cannot make a frame".into());
+    };
     frame.set_srcdoc(&format!("{}{script}{}", &page[..at], &page[at..]));
-    show_print_frame(frame, None);
+    start_print(store, frame, token, media);
     Ok(())
 }
 
 /// An HTML note prints from a frame like the one it is read in: its own scripts and styles.
-async fn print_html(root: u32, path: &str) -> Result<(), String> {
+async fn print_html(store: Store, root: u32, path: &str) -> Result<(), String> {
     let raw = read_text(root, path).await?;
     let token = next_token();
     let doc = inject_into_html(&raw, &dir_url(root, path), &token, &note_bridge_url());
@@ -281,7 +361,7 @@ async fn print_html(root: u32, path: &str) -> Result<(), String> {
         });
     }
     frame.set_src(&preview_url(&token, 0));
-    show_print_frame(frame, Some(token));
+    start_print(store, frame, token, None);
     Ok(())
 }
 
@@ -291,7 +371,7 @@ struct Docx {
     token: String,
 }
 
-async fn print_docx(root: u32, path: &str) -> Result<(), String> {
+async fn print_docx(store: Store, root: u32, path: &str) -> Result<(), String> {
     let doc: Docx = invoke("render_docx", &json!({ "root": root, "path": path })).await?;
     let title = path.rsplit('/').next().unwrap_or(path);
     let page = format!(
@@ -305,14 +385,7 @@ h1, h2, h3, h4, h5, h6 {{ break-after: avoid; }} img, tr {{ break-inside: avoid;
         esc(&app_url("app.css")),
         doc.html
     );
-    let shown = print_page(page);
-    // The pictures are served under this token until the next print.
-    PRINT.with(|p| {
-        if let Some(frame) = p.borrow_mut().as_mut() {
-            frame.1 = Some(doc.token);
-        }
-    });
-    shown
+    print_page(store, page, Some(doc.token))
 }
 
 pub fn print(store: Store, root: u32, path: String) {
@@ -324,7 +397,7 @@ pub fn print(store: Store, root: u32, path: String) {
                     toast("Preparing to print\u{2026}", "info");
                     let (body, problems) = finished_body(root, &path, false).await?;
                     let page: String = invoke("export_document", &json!({ "path": path, "body": body })).await?;
-                    print_page(page)?;
+                    print_page(store, page, None)?;
                     if let Some(first) = problems.first() {
                         toast(format!("Printing without some parts: {first}"), "info");
                     }
@@ -332,9 +405,9 @@ pub fn print(store: Store, root: u32, path: String) {
                 }
                 Kind::Html => {
                     save_first(store, root, &path).await?;
-                    print_html(root, &path).await
+                    print_html(store, root, &path).await
                 }
-                Kind::Docx => print_docx(root, &path).await,
+                Kind::Docx => print_docx(store, root, &path).await,
                 Kind::Pdf => {
                     let text = "NoteDeck cannot print a PDF well itself. Open it in your PDF program and print it there?";
                     if confirm_box("Print PDF", text, "Open", false).await {

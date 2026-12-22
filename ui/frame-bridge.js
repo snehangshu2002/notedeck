@@ -589,7 +589,11 @@
       }
     } else if (d.type === "print") {
       // HTML notes are printed from a frame of their own (see the app's export module).
-      renderMath(function() { window.print(); });
+      // print() returns when the dialog is closed, also after Cancel (afterprint does not
+      // fire then in WebKitGTK). The app then removes this frame.
+      renderMath(function() {
+        try { window.print(); } finally { send({ type: "printed" }); }
+      });
     } else if (d.type === "find") {
       runFind(d.query, d.forward !== false, !!d.again, false);
     } else if (d.type === "clear-find") {
