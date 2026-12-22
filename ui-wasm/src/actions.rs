@@ -690,6 +690,7 @@ impl Store {
                     }
                 }
                 self.update_title();
+                self.reload_note().await;
                 self.load_overview().await;
                 if res.updated_links > 0 {
                     let s = if res.updated_links == 1 { "" } else { "s" };
@@ -709,6 +710,14 @@ impl Store {
                 .any(|e| name.to_ascii_lowercase().ends_with(e));
         if linkable && self.is_remote_root(root) {
             toast("In SSH libraries, links in notes are not updated", "info");
+        }
+    }
+
+    /// A rename or move may have rewritten links in companion notes: show what is stored now, or
+    /// the next keystroke would save the old text over it.
+    async fn reload_note(self) {
+        if !self.notes_dirty.get_value() {
+            self.sync_notes_drawer().await;
         }
     }
 
@@ -732,6 +741,7 @@ impl Store {
                     e.insert(key(root, dest_dir));
                 });
                 self.load_tree(root).await;
+                self.reload_note().await;
                 self.load_overview().await;
                 self.scroll_tree_to(root, &np);
                 let mut msg = format!("Moved to {}", self.place_name(root, dest_dir));
