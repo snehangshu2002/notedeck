@@ -135,6 +135,7 @@ fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -
                 }));
             }
             store.viewer.set_value(Some(api));
+            crate::recovery::new_viewer();
             if restoring.replace(false) {
                 store.restore_dom(Some(epoch), shell_state.clone());
             }
@@ -145,8 +146,10 @@ fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -
             }
             if d {
                 store.set_dirty(true);
+                store.draft_changed();
             } else {
                 store.mark_saved();
+                leptos::task::spawn_local(store.draft_clear());
             }
         }),
         request_save: Rc::new(move || {

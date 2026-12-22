@@ -54,12 +54,18 @@ impl Store {
         }
         let Some(target) = self.notes_target.get_untracked() else { return };
         self.notes_timer.with_value(|t| t.clear());
-        self.save_note_now(target, self.notes_body.get_untracked()).await;
+        let body = self.notes_body.get_untracked();
+        self.save_note_now(target.clone(), body.clone()).await;
+        if self.notes_dirty.get_value() {
+            self.draft_note_seal(&target, body).await; // the save failed
+        }
     }
 
     pub async fn save_note_now(self, target: (u32, String), body: String) {
+        let mark = self.draft_note_mark();
         match invoke::<_, bool>("save_file_note", &json!({"root": target.0, "path": target.1, "body": body})).await {
             Ok(has_note) => {
+                self.draft_note_saved(&target, &body, mark).await;
                 if self.notes_target.get_untracked().as_ref() == Some(&target) {
                     self.notes_dirty.set_value(false);
                     self.notes_status.set(if has_note { format!("Saved {}", time_hm()) } else { "Empty".into() });
@@ -174,6 +180,7 @@ pub fn NotesDrawer() -> impl IntoView {
         let v = event_target_value(&ev);
         store.notes_body.set(v.clone());
         store.notes_dirty.set_value(true);
+        store.draft_note_changed(target.clone(), v.clone());
         store.notes_status.set("Saving\u{2026}".into());
         store.notes_timer.with_value(|t| {
             t.set(600, move || {

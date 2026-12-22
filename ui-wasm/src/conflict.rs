@@ -163,6 +163,7 @@ impl Store {
             Some(reload) => reload().await?,
             None => self.rerender_view(),
         }
+        self.draft_discard().await;
         self.set_dirty(false);
         Ok(())
     }

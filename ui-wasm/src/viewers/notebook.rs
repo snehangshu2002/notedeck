@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{NbEnvStatus, NbEvent, NbKernelChoice, NbKernelStartResult, NbSetupEvent, NotebookFile};
+use notedeck_types::{DraftContent, NbEnvStatus, NbEvent, NbKernelChoice, NbKernelStartResult, NbSetupEvent, NotebookFile};
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -1834,6 +1834,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> 
         let set_path: Rc<dyn Fn(String)> = Rc::new(move |p| {
             *nb_path.path.borrow_mut() = p;
         });
+        let nb_draft = nb.clone();
         (ctx.register)(ViewerApi {
             can_edit: true,
             find: Some(find),
@@ -1845,6 +1846,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> 
             disk: Some(DiskApi {
                 disk: nb.disk.clone(),
                 mine: None,
+                draft: Some(Rc::new(move || Some(DraftContent::Notebook { notebook: nb_draft.serialize_notebook() }))),
                 reload: None,
                 can_remount: Rc::new(move || nb_idle.kernel_id.borrow().is_none()),
                 save_copy: Rc::new(move |to| Box::pin(nb_copy.clone().save_copy(to))),

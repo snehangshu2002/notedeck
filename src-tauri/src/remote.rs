@@ -239,6 +239,11 @@ impl RemoteLib {
         *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// A connection is open now (no network use).
+    pub fn connected(&self) -> bool {
+        self.conn.try_lock().is_ok_and(|c| c.is_some())
+    }
+
     /// Folder of fetched copies (`stage`), laid out like the library.
     pub fn files_dir(&self) -> PathBuf {
         self.files.clone()

@@ -122,6 +122,7 @@ impl Store {
             spec.buttons = vec![Btn::primary("OK", "ok")];
             modal(spec).await;
         }
+        self.recover_drafts().await;
 
         let last: Option<(u32, String)> = storage_get("last")
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -643,6 +644,9 @@ impl Store {
         let Some(r) = modal(spec).await else { return false };
         if r.button == "save" && !self.save(false).await {
             return false;
+        }
+        if r.button == "discard" {
+            self.draft_discard().await;
         }
         self.dirty.set(false);
         true

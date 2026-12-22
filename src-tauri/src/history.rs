@@ -130,7 +130,7 @@ fn db_err(e: rusqlite::Error) -> String {
 }
 
 /// History holds private notes: close it to other users.
-fn restrict(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn restrict(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -141,7 +141,7 @@ fn restrict(path: &Path, mode: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn private_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn private_dir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
     restrict(path, 0o700)
 }
@@ -966,6 +966,15 @@ impl Keeper {
     /// Keep `bytes` now, before something that must not happen if this fails.
     pub fn force(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
         self.force_as(rel, bytes, reason, Kind::Forced)
+    }
+
+    /// `force` for a file's companion note.
+    pub fn force_note(&self, rel: &str, old: &str, reason: &str) -> Result<(), String> {
+        let library = self.library.as_ref().map_err(Clone::clone)?;
+        if self.limits.too_big(old.len()) {
+            return Err(format!("{rel}: the note is larger than the whole history size limit"));
+        }
+        self.history.add(library, rel, NOTE, old.as_bytes(), reason, self.now, Kind::Forced).map(|_| ())
     }
 
     /// `force` for something that is retried on a timer (auto-sync's pull): the same content

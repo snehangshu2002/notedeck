@@ -8,6 +8,7 @@ use rusqlite::Connection;
 use tauri::{AppHandle, Manager};
 
 use crate::db;
+use crate::drafts::Drafts;
 use crate::fsutil;
 use crate::history::{History, Limits};
 use crate::remote::{self, RemoteLib, RemoteSpec};
@@ -25,6 +26,8 @@ pub struct AppState {
     data_dir: PathBuf,
     /// Earlier versions of the files of all libraries.
     pub history: Arc<History>,
+    /// Unsaved editor content, for crash recovery.
+    pub drafts: Arc<Drafts>,
     /// Something to tell the user once the window is up.
     pub notice: Mutex<Option<String>>,
     dbs: Mutex<HashMap<u32, Db>>,
@@ -53,6 +56,7 @@ impl AppState {
             config_path,
             cache_dir,
             history: Arc::new(History::new(data_dir.join("history"))),
+            drafts: Arc::new(Drafts::new(data_dir.join("drafts"))),
             data_dir,
             notice: Mutex::new(notice),
             dbs: Mutex::new(HashMap::new()),
@@ -70,6 +74,7 @@ impl AppState {
             config_path: dir.join("config.json"),
             cache_dir: dir.join("cache"),
             history: Arc::new(History::new(dir.join("data/history"))),
+            drafts: Arc::new(Drafts::new(dir.join("data/drafts"))),
             data_dir: dir.join("data"),
             notice: Mutex::new(None),
             dbs: Mutex::new(HashMap::new()),

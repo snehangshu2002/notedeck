@@ -582,6 +582,7 @@ impl Store {
             }
         });
         self.persist_tabs();
+        self.draft_moved(old_root, old_path, new_root, new_path);
         self.history.update(|h| {
             for item in h.iter_mut() {
                 if let Hist::Entry(t) = item {
@@ -786,6 +787,10 @@ impl Store {
             return;
         }
         self.flush_notes_save().await;
+        // Text that is not saved yet stays recoverable.
+        if matches!(self.current.get_untracked(), Some(Current::Entry { root: r, path: p, .. }) if r == root && (p == path || p.starts_with(&format!("{path}/")))) {
+            self.draft_seal().await;
+        }
         if let Err(e) = invoke_unit("trash_entry", &json!({"root": root, "path": path})).await {
             toast_err(e);
             return;

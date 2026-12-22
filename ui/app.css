@@ -3894,3 +3894,9 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .ssh-go:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; border-radius: var(--radius-sm); }
 .ssh-go .ic { flex: none; width: 14px; height: 14px; color: var(--fg-muted); }
 .ssh-go span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Crash recovery: the list of unsaved drafts */
+.modal-rows { display: flex; flex-direction: column; max-height: 46vh; margin-bottom: 14px; overflow: auto; border-top: 1px solid var(--border); }
+.draft-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.draft-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.draft-row small { display: block; color: var(--fg-muted); }

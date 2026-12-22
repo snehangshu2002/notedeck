@@ -112,6 +112,14 @@ impl Btn {
     }
 }
 
+/// One entry of a list with its own buttons; a button closes the dialog with its value.
+#[derive(Clone, Debug)]
+pub struct ModalRow {
+    pub label: String,
+    pub hint: String,
+    pub actions: Vec<Btn>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ModalSpec {
     pub title: String,
@@ -120,6 +128,7 @@ pub struct ModalSpec {
     pub fields: Vec<Field>,
     pub buttons: Vec<Btn>,
     pub choices: Vec<Choice>,
+    pub rows: Vec<ModalRow>,
     /// Heading above `choices`.
     pub choices_label: String,
     /// Wider dialog, for diffs.
@@ -135,6 +144,7 @@ impl ModalSpec {
             fields: vec![],
             buttons: vec![Btn::cancel(), Btn::primary("OK", "ok")],
             choices: vec![],
+            rows: vec![],
             choices_label: String::new(),
             wide: false,
             submit: None,
@@ -707,6 +717,24 @@ fn ModalView(state: ModalState) -> impl IntoView {
             </div>
         }
     });
+    let rows = (!spec.rows.is_empty()).then(|| {
+        view! {
+            <div class="modal-rows">
+                {spec.rows.iter().cloned().map(|row| view! {
+                    <div class="draft-row">
+                        <div>{row.label}<small>{row.hint}</small></div>
+                        {row.actions.into_iter().map(|b| {
+                            let b2 = b.clone();
+                            view! {
+                                <button type="button" class="btn" class:danger=b.danger data-value=b.value.clone()
+                                    on:click=move |_| finish_modal(Some(&b2))>{b.label.clone()}</button>
+                            }
+                        }).collect_view()}
+                    </div>
+                }).collect_view()}
+            </div>
+        }
+    });
     view! {
         <div class="modal-backdrop" on:mousedown=move |ev| {
             if ev.target() == ev.current_target() && untouched() { finish_modal(None); }
@@ -721,6 +749,7 @@ fn ModalView(state: ModalState) -> impl IntoView {
                 {fields}
                 {move || error.with(|e| !e.is_empty()).then(|| view! { <p class="modal-error" role="alert">{error.get()}</p> })}
                 {choices}
+                {rows}
                 <div class="modal-actions">{buttons}</div>
             </form>
         </div>

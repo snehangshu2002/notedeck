@@ -178,6 +178,7 @@ JSON themes are built in.
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
+| **Crash recovery** | Unsaved text, spreadsheet cells, notebooks and companion notes are set aside a few seconds after typing. After a crash, the next start offers to restore, compare or discard them; restoring keeps the replaced version in the version history. |
 | **SSH libraries** | Open a folder on another computer (`user@host:/path`, "Over SSH" in the sidebar) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
 | **Live co-editing** | In SSH libraries, everyone who opens the same Markdown, LaTeX or text file edits it together, with named cursors (from `git config user.name`). A small relay is copied to the server automatically (Linux x86_64/ARM64). |
 | **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (never automatic commits). Runs on the server for SSH libraries. |
@@ -224,6 +225,9 @@ Press `F1` in the app for this list.
 * **SSH libraries**: the notes stay on the server. Your tags, companion notes and highlights for
   them are kept on this computer, in `~/.local/share/dev.notedeck.app/remote/` (Linux) or
   `%APPDATA%\dev.notedeck.app\remote\` (Windows), and come back when you open the same address again.
+* **Unsaved drafts** (crash recovery): `drafts/` in `~/.local/share/dev.notedeck.app/` (Linux) or
+  `%APPDATA%\dev.notedeck.app\` (Windows), readable only by you, never in a library. Removed when
+  saved or discarded, or after 30 days once offered.
 * **Deleted files** go to the system trash (for SSH libraries, to `.notedeck/trash` on the server).
   Their tags, notes and highlights are kept, and come back if you restore the file.
 

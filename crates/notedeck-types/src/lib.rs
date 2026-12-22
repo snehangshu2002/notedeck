@@ -986,3 +986,43 @@ mod tests {
         assert_eq!(se.line, "Installing ipykernel...");
     }
 }
+
+// ---------------------------------------------------------------- unsaved drafts
+
+/// Unsaved work, as kept for crash recovery.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum DraftContent {
+    /// The whole text of a text editor or companion note.
+    Text { text: String },
+    /// The unsaved cells of a spreadsheet.
+    Sheet { edits: Vec<SheetEdit> },
+    Notebook { notebook: serde_json::Value },
+}
+
+/// One draft of an earlier run, as listed by `draft_list`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DraftInfo {
+    pub id: String,
+    /// The library's name, or its address if it is no longer a library here.
+    pub library: String,
+    pub path: String,
+    /// The draft is of the file's companion note.
+    pub note: bool,
+    /// When it was written, in seconds since 1970.
+    pub time: i64,
+    /// The draft file can't be read: `path` is where it is kept.
+    pub damaged: bool,
+}
+
+/// What `draft_restore` did.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "result", rename_all = "lowercase")]
+pub enum DraftOutcome {
+    /// The draft is on disk at `path` of library `root`; it can be removed once shown.
+    Done { root: u32, path: String },
+    /// The file changed since the draft was started, and nothing was written.
+    Changed { overwrite: bool, copy: bool },
+    /// Nothing was written and the draft is kept.
+    Kept { why: String },
+}

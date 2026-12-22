@@ -5,6 +5,7 @@ mod commands;
 mod confine;
 mod convert;
 mod db;
+mod drafts;
 mod embeds;
 mod fsutil;
 mod indexer;
@@ -108,6 +109,13 @@ fn main() {
         commands::write_text,
         commands::history_list,
         commands::history_keep_disk,
+        drafts::draft_write,
+        drafts::draft_clear,
+        drafts::draft_moved,
+        drafts::draft_list,
+        drafts::draft_diff,
+        drafts::draft_restore,
+        drafts::draft_remove,
         commands::file_version,
         commands::diff_with_disk,
         commands::copy_name,
@@ -227,6 +235,13 @@ fn main() {
         commands::write_text,
         commands::history_list,
         commands::history_keep_disk,
+        drafts::draft_write,
+        drafts::draft_clear,
+        drafts::draft_moved,
+        drafts::draft_list,
+        drafts::draft_diff,
+        drafts::draft_restore,
+        drafts::draft_remove,
         commands::file_version,
         commands::diff_with_disk,
         commands::copy_name,

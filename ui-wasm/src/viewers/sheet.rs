@@ -18,7 +18,7 @@ use std::rc::{Rc, Weak};
 use leptos::prelude::*;
 use leptos::__reexports::send_wrapper::SendWrapper;
 use leptos::task::spawn_local;
-use notedeck_types::{BookInfo, SheetCell, SheetEdit};
+use notedeck_types::{DraftContent, BookInfo, SheetCell, SheetEdit};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -922,6 +922,25 @@ impl Sh {
         cells.iter().map(|(si, r, c, v)| SheetEdit { sheet: sheets[*si].name.clone(), r: *r, c: *c, value: v.clone() }).collect()
     }
 
+    /// The unsaved cells, with what is typed but not committed yet, for crash recovery.
+    fn draft(&self) -> Option<DraftContent> {
+        let mut cells = self.edited_cells();
+        let in_cell = self.focused_draft();
+        let in_bar = || {
+            let focused = self.doc.active_element().is_some_and(|e| e.is_same_node(Some(self.formula_input.unchecked_ref())));
+            let (r, c) = self.active_cell.get().filter(|_| focused)?;
+            Some((r, c, self.formula_input.value()))
+        };
+        if let Some((r, c, val)) = in_cell.or_else(in_bar).filter(|_| self.writable) {
+            let si = self.active.get();
+            if val != self.cell_display(si, r, c).raw_edit {
+                cells.retain(|x| (x.0, x.1, x.2) != (si, r, c));
+                cells.push((si, r, c, val));
+            }
+        }
+        (!cells.is_empty()).then(|| DraftContent::Sheet { edits: self.as_edits(&cells) })
+    }
+
     /// The file as it is on disk now, with the unsaved cells, as a new file.
     async fn save_copy(self: Rc<Self>, to: String) -> Result<(), String> {
         let edits = self.as_edits(&self.edited_cells());
@@ -1302,6 +1321,7 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
     let save_sh = sh.clone();
     let path_sh = sh.clone();
     let copy_sh = sh.clone();
+    let draft_sh = sh.clone();
     (ctx.register)(ViewerApi {
         can_edit: writable,
         find: Some(Rc::new(move |q, forward, again| -> LocalFuture<FindCount> {
@@ -1323,6 +1343,7 @@ fn setup(ctx: &ViewerCtx, wrap: &HtmlElement, info: BookInfo, path: String) -> R
         disk: Some(DiskApi {
             disk: sh.disk.clone(),
             mine: None,
+            draft: Some(Rc::new(move || draft_sh.draft())),
             reload: None,
             can_remount: Rc::new(|| true),
             save_copy: Rc::new(move |to| Box::pin(copy_sh.clone().save_copy(to))),

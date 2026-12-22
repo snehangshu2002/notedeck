@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
 
-use notedeck_types::{TextFile, CONFLICT_PREFIX};
+use notedeck_types::{DraftContent, TextFile, CONFLICT_PREFIX};
 use serde_json::json;
 
 use super::LocalFuture;
@@ -146,6 +146,8 @@ pub struct DiskApi {
     pub disk: Rc<Disk>,
     /// The editor's text, when a line-by-line comparison makes sense.
     pub mine: Option<Rc<dyn Fn() -> String>>,
+    /// The unsaved content for crash recovery, where `mine` is not it. `None` inside: nothing.
+    pub draft: Option<Rc<dyn Fn() -> Option<DraftContent>>>,
     /// Load the stored text into the open editor. `None`: the viewer has to be mounted again.
     pub reload: Option<Rc<dyn Fn() -> LocalFuture<Result<(), String>>>>,
     /// Mounting the viewer again without asking loses nothing (a running kernel would be lost).
@@ -163,6 +165,7 @@ impl DiskApi {
         DiskApi {
             disk,
             mine: Some(mine),
+            draft: None,
             reload: Some(Rc::new(move || {
                 let (d, path, set, now) = (d.clone(), path.clone(), set.clone(), now.clone());
                 Box::pin(async move {

@@ -35,7 +35,7 @@ fn parent_rel(rel: &str) -> String {
     rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|err| format!("Background task failed: {err}"))?
@@ -507,19 +507,20 @@ pub async fn diff_with_disk(state: State<'_, AppState>, root: u32, path: String,
 #[tauri::command]
 pub async fn copy_name(state: State<'_, AppState>, root: u32, path: String) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || {
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
-        let name = format!("{stem} (my copy){ext}");
-        match &loc {
-            Loc::Remote(lib) => lib.unique_rel(dir, &name),
-            Loc::Local(root) => {
-                let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
-                to_rel(root, &free).ok_or_else(|| "Invalid path".into())
-            }
+    blocking(move || free_copy_name(&loc, &path)).await
+}
+
+pub(crate) fn free_copy_name(loc: &Loc, path: &str) -> R<String> {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
+    let name = format!("{stem} (my copy){ext}");
+    match loc {
+        Loc::Remote(lib) => lib.unique_rel(dir, &name),
+        Loc::Local(root) => {
+            let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
+            to_rel(root, &free).ok_or_else(|| "Invalid path".into())
         }
-    })
-    .await
+    }
 }
 
 /// A message about something that went wrong while starting (told once).
@@ -1179,7 +1180,7 @@ pub async fn write_sheet(
     .await
 }
 
-fn write_sheet_sync(loc: &Loc, keeper: &Keeper, path: &str, edits: &[SheetEdit], expected: &str, copy_to: Option<String>) -> R<String> {
+pub(crate) fn write_sheet_sync(loc: &Loc, keeper: &Keeper, path: &str, edits: &[SheetEdit], expected: &str, copy_to: Option<String>) -> R<String> {
     let stored = loc.read(path)?;
     let edited = sheets::apply_edits(Path::new(path), &stored, edits)?;
     // The user's cells in a new file next to it (after a conflict).
@@ -1718,7 +1719,7 @@ pub async fn save_file_note(
     .await
 }
 
-fn save_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root: &Path, path: &str, body: &str, adjacent: bool) -> R<bool> {
+pub(crate) fn save_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root: &Path, path: &str, body: &str, adjacent: bool) -> R<bool> {
     let (old, stored) = {
         let mut conn = lock(db);
         // The note is only in the database, so its old text comes from there.
@@ -2129,7 +2130,7 @@ pub async fn nb_write(
     .await
 }
 
-fn nb_write_sync(loc: &Loc, keeper: &Keeper, path: &str, notebook: &serde_json::Value, expected: &str) -> R<String> {
+pub(crate) fn nb_write_sync(loc: &Loc, keeper: &Keeper, path: &str, notebook: &serde_json::Value, expected: &str) -> R<String> {
     keeper.save(loc, path, notebook::to_text(notebook)?.as_bytes(), Some(expected))
 }
 

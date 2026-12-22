@@ -18,6 +18,7 @@ mod keys;
 mod nav;
 mod notes;
 mod presence;
+mod recovery;
 mod search;
 mod settings;
 mod sidebar;

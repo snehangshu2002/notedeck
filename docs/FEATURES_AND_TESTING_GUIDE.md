@@ -335,6 +335,21 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## Crash Recovery
+
+### What it does
+- Unsaved content is stored about 3 seconds after you stop typing, and at least every 10 seconds while you type.
+- The next start of the main window lists the drafts, with **Restore**, **Compare** and **Discard** for each, and **Decide later**.
+- Restore keeps the current file in the version history first. If the file changed meanwhile, you choose **Save as a copy** or **Restore anyway** (spreadsheet cells: copy only).
+
+### How to test it
+- [ ] Turn autosave off, type in a note, wait 5 seconds, then kill the app (`kill -9`). Start it: the draft is listed. **Compare** shows your lines; **Restore** puts them in the file.
+- [ ] Repeat, but change the file with another program before starting: nothing is overwritten without asking.
+- [ ] Repeat with a CSV cell, a notebook cell and a companion note.
+- [ ] Type, save (`Ctrl+S`), kill the app: no dialog at the next start.
+
+---
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).

@@ -330,6 +330,7 @@ pub fn install(store: Store) {
     aux.forget();
 
     guard_close(store);
+    crate::recovery::watch_typing(store);
 }
 
 /// While there is unsaved text, closing the window saves it first (or asks).
