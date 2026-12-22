@@ -20,7 +20,7 @@ thread_local! {
     static LISTENING: Cell<bool> = const { Cell::new(false) };
 }
 
-fn status() -> ArcRwSignal<Option<GoogleStatus>> {
+pub fn status() -> ArcRwSignal<Option<GoogleStatus>> {
     STATUS.with(Clone::clone)
 }
 
@@ -28,7 +28,7 @@ fn warning() -> ArcRwSignal<Option<String>> {
     WARNING.with(Clone::clone)
 }
 
-async fn reload() {
+pub async fn reload() {
     match invoke::<_, GoogleStatus>("google_status", &NoArgs {}).await {
         Ok(s) => status().set(Some(s)),
         Err(e) => toast_err(e),
@@ -69,18 +69,29 @@ fn call(command: &'static str, args: serde_json::Value, done: impl FnOnce() + 's
 }
 
 fn disconnect() {
-    remove(
-        "Disconnect from Google?",
-        "NoteDeck withdraws its access and deletes what it stored about your Google account. \
-         This can also sign out NoteDeck on your other computers. Your notes are not changed.",
-        "Disconnect",
-    );
+    spawn(async {
+        // The count of this moment.
+        reload().await;
+        let unsent = match status().with_untracked(|s| s.as_ref().map_or(0, |s| s.waiting)) {
+            0 => String::new(),
+            1 => "1 change is not sent to Google yet and will be lost. ".to_string(),
+            n => format!("{n} changes are not sent to Google yet and will be lost. "),
+        };
+        remove(
+            "Disconnect from Google?",
+            format!(
+                "{unsent}NoteDeck withdraws its access and deletes what it stored about your Google account. \
+                 This can also sign out NoteDeck on your other computers. Your notes are not changed."
+            ),
+            "Disconnect",
+        );
+    });
 }
 
 /// Delete the Google data after asking.
-fn remove(title: &'static str, ask: &'static str, ok: &'static str) {
+fn remove(title: &'static str, ask: String, ok: &'static str) {
     spawn(async move {
-        if !confirm_box(title, ask, ok, true).await {
+        if !confirm_box(title, &ask, ok, true).await {
             return;
         }
         match invoke::<_, GoogleDisconnected>("google_disconnect", &NoArgs {}).await {
@@ -127,7 +138,7 @@ pub fn GooglePage() -> impl IntoView {
                         <button class="btn" id="google-remove-data" on:click=move |_| remove(
                             "Remove Google data?",
                             "NoteDeck deletes what it stored about your Google account. Google may not be told, and an entry \
-                             may remain in your system keyring. Your notes are not changed.",
+                             may remain in your system keyring. Your notes are not changed.".to_string(),
                             "Remove",
                         )>"Remove Google data\u{2026}"</button>
                     </div>
@@ -206,6 +217,7 @@ fn connected(a: GoogleAccount, secret_saved: bool) -> impl IntoView {
         {a.session_only.then(|| view! {
             <p class="google-notice" id="google-session">"No system keyring could be used, so this sign-in is kept only until you close NoteDeck."</p>
         })}
+        {a.granted.tasks.then(|| view! { <crate::google_tasks::TasksSettings/> })}
         <div class="set-actions">
             {again.then(|| view! {
                 <button class="btn primary" id="google-reconnect" on:click=move |_| connect(wanted)>"Reconnect"</button>

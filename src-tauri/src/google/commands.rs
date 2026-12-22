@@ -2,7 +2,7 @@
 
 use notedeck_types::daily::NoteRef;
 use notedeck_types::google::{
-    Answer, GoogleTaskChange, GoogleTaskList, Question, SendResult, SendState, SyncStatus, TaskListInfo,
+    Answer, GoogleTask, GoogleTaskChange, GoogleTaskList, Question, SendResult, SendState, SyncStatus, TaskListInfo,
 };
 use notedeck_types::{TaskFilter, TaskItem, TaskRef};
 use tauri::{AppHandle, Manager};
@@ -174,6 +174,16 @@ pub async fn google_only_tasks(app: AppHandle, filter: TaskFilter) -> R<GoogleTa
     blocking(app, move |_, g| match stored(g)? {
         Some((store, sub)) => tasks_ops::google_only(&store, &sub, &filter),
         None => Ok(GoogleTaskList::default()),
+    })
+    .await
+}
+
+/// Google-only tasks with a due date in the range the calendar shows.
+#[tauri::command]
+pub async fn google_calendar_tasks(app: AppHandle, from: String, to: String) -> R<Vec<GoogleTask>> {
+    blocking(app, move |_, g| match stored(g)? {
+        Some((store, sub)) => tasks_ops::google_between(&store, &sub, &from, &to),
+        None => Ok(Vec::new()),
     })
     .await
 }

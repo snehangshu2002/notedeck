@@ -1017,6 +1017,30 @@ fn google_only_tasks_are_listed_and_edited_through_the_queue() {
 }
 
 #[test]
+fn google_only_tasks_are_found_by_date_for_the_calendar() {
+    let rig = Rig::new();
+    let (a, b) = {
+        let mut api = rig.api();
+        let a = api.add("L1", json!({ "title": "first", "due": "2026-06-01T00:00:00.000Z" }));
+        let b = api.add("L1", json!({ "title": "moved", "due": "2026-05-01T00:00:00.000Z" }));
+        api.add("L1", json!({ "title": "no date" }));
+        api.add("L1", json!({ "title": "later", "due": "2026-07-01T00:00:00.000Z" }));
+        (a, b)
+    };
+    rig.settle();
+    let between = || rig.run(|r| tasks_ops::google_between(&Store::existing(rig.google.dir()).unwrap().unwrap(), &r.sub, "2026-06-01", "2026-06-30")).unwrap();
+    assert_eq!(between().iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["first"]);
+    // A waiting date and tick are shown as wanted; a task being deleted is not shown.
+    rig.run(|r| {
+        r.edit_google(&b, &GoogleTaskChange::Due(Some("2026-06-30".into()))).unwrap();
+        r.edit_google(&b, &GoogleTaskChange::Checked(true)).unwrap();
+        r.edit_google(&a, &GoogleTaskChange::Delete).unwrap();
+    });
+    let found = between();
+    assert_eq!(found.iter().map(|t| (t.title.as_str(), t.checked, t.waiting)).collect::<Vec<_>>(), [("moved", true, true)]);
+}
+
+#[test]
 fn a_date_changed_on_both_sides_of_a_google_task_is_asked() {
     let rig = Rig::new();
     let a = rig.api().add("L1", json!({ "title": "t", "due": "2026-06-01T00:00:00.000Z" }));

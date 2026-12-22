@@ -4067,3 +4067,41 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .cal-move { flex: none; padding: 0 1px; font-size: 10px; opacity: 0; }
 .cal-task:hover .cal-move, .cal-move:focus-visible { opacity: 1; }
 .cal-more { font-size: 11px; color: var(--fg-muted); padding: 0 4px; }
+
+/* Google Tasks: the sync line, the marks, sending and the questions. */
+.g-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; font-size: 12px; color: var(--fg-muted); }
+.g-line .btn { color: var(--fg); }
+.g-line .g-questions { border-color: var(--warn); background: var(--warn-soft); }
+.g-error { color: var(--danger); overflow-wrap: anywhere; min-width: 0; user-select: text; }
+.g-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--accent); color: var(--accent); font-size: 9.5px; font-weight: 700; line-height: 1; }
+.task-row .g-mark { margin-top: 3px; }
+.task-act { flex: none; font-size: 12px; color: var(--fg-muted); padding: 2px 6px; background: none; border: 0; border-radius: var(--radius-sm); cursor: pointer; }
+.task-act:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
+.task-act:disabled { opacity: .45; cursor: default; }
+.task-text.plain { cursor: default; }
+.task-text.plain:hover { background: none; }
+/* "Send to Google" and "Stop syncing" show on the row in use, so the list stays quiet. */
+.task-row:not(.google) .task-act { opacity: 0; }
+.task-row:not(.google):hover .task-act, .task-row:not(.google):focus-within .task-act { opacity: 1; }
+.task-row:not(.google):hover .task-act:disabled, .task-row:not(.google):focus-within .task-act:disabled { opacity: .45; }
+.task-row.picked { background: var(--accent-soft); }
+.g-pick { accent-color: var(--accent); }
+.g-select { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--bg-sunken); font-size: 12px; }
+.g-select label { display: flex; align-items: center; gap: 6px; }
+.g-select input { margin: 0; accent-color: var(--accent); }
+.cal-task .g-mark { width: 12px; height: 12px; margin-top: 2px; font-size: 8px; }
+.cal-task.google .cal-text { color: var(--accent); }
+.cal-task.google.done .cal-text { color: var(--fg-muted); }
+.g-lists { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.g-lists label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.g-lists input { margin: 0; accent-color: var(--accent); }
+.q-title, .q-place, .q-text, .q-note { display: block; }
+.q-title { color: var(--fg); font-weight: 500; font-size: 14px; }
+.q-place { font-size: 11px; }
+.q-text { margin-top: 10px; }
+.q-note { margin-bottom: 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warn-soft); color: var(--fg); }
+.q-values { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.q-value { display: block; min-width: 0; max-height: 30vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--fg); overflow-wrap: anywhere; white-space: pre-wrap; }
+.q-value small { display: block; color: var(--fg-muted); font-size: 11px; }
+.modal-filter { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+.modal-choices .filtered { max-height: 46vh; overflow: auto; }

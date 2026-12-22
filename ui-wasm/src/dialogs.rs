@@ -131,6 +131,11 @@ pub struct ModalSpec {
     pub rows: Vec<ModalRow>,
     /// Heading above `choices`.
     pub choices_label: String,
+    /// Icon of each choice.
+    pub choice_icon: &'static str,
+    /// A field above `choices` that narrows them, with this text in it while empty. Enter
+    /// takes the first one left.
+    pub filter: Option<&'static str>,
     /// Wider dialog, for diffs.
     pub wide: bool,
     submit: Option<Submit>,
@@ -146,6 +151,8 @@ impl ModalSpec {
             choices: vec![],
             rows: vec![],
             choices_label: String::new(),
+            choice_icon: "folder",
+            filter: None,
             wide: false,
             submit: None,
         }
@@ -448,7 +455,7 @@ fn focus_first_field() {
             };
             let _ = inp.set_selection_range(0, end as u32);
         }
-    } else if let Some(p) = query(".modal .primary") {
+    } else if let Some(p) = query(".modal .primary").or_else(|| query(".modal-actions .btn")) {
         if let Ok(h) = p.dyn_into::<web_sys::HtmlElement>() {
             let _ = h.focus();
         }
@@ -761,17 +768,50 @@ fn ModalView(state: ModalState) -> impl IntoView {
         .collect_view();
     let msg = spec.message.clone();
     let choices = (!spec.choices.is_empty()).then(|| {
+        /// Choices listed at once when there is a field to narrow them.
+        const FILTERED: usize = 100;
+        let typed = RwSignal::new(String::new());
+        let filter = spec.filter;
+        let all = StoredValue::new(spec.choices.clone());
+        let shown = move || {
+            let words = typed.get().to_lowercase();
+            all.with_value(|all| {
+                all.iter()
+                    .filter(|c| {
+                        let text = format!("{} {}", c.label, c.hint).to_lowercase();
+                        words.split_whitespace().all(|w| text.contains(w))
+                    })
+                    .take(if filter.is_some() { FILTERED } else { usize::MAX })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        let pick = |value: String| finish_modal(Some(&Btn { value: Some(value), ..Default::default() }));
+        let icon = spec.choice_icon;
         view! {
             <div class="modal-choices">
                 {(!spec.choices_label.is_empty()).then(|| view! { <h3>{spec.choices_label.clone()}</h3> })}
-                {spec.choices.iter().cloned().map(|c| {
-                    let b = Btn { value: Some(c.value), ..Default::default() };
-                    view! {
-                        <button type="button" class="modal-choice" title=c.label.clone() disabled=move || busy.get() on:click=move |_| finish_modal(Some(&b))>
-                            {kind_icon_static("folder")}<span>{c.label.clone()}</span><small>{c.hint}</small>
-                        </button>
-                    }
-                }).collect_view()}
+                {filter.map(|hint| view! {
+                    <input type="text" class="modal-filter" aria-label=hint placeholder=hint autocomplete="off" spellcheck="false"
+                        on:input=move |ev| typed.set(event_target_value(&ev))
+                        on:keydown=move |ev| if ev.key() == "Enter" {
+                            ev.prevent_default();
+                            if let Some(first) = shown().into_iter().next() {
+                                pick(first.value);
+                            }
+                        }/>
+                })}
+                <div class:filtered=filter.is_some()>
+                    {move || shown().into_iter().map(|c| {
+                        let value = c.value;
+                        view! {
+                            <button type="button" class="modal-choice" title=c.label.clone() disabled=move || busy.get() on:click=move |_| pick(value.clone())>
+                                {kind_icon_static(icon)}<span>{c.label.clone()}</span><small>{c.hint}</small>
+                            </button>
+                        }
+                    }).collect_view()}
+                    {move || shown().is_empty().then(|| view! { <p class="muted">"Nothing found"</p> })}
+                </div>
             </div>
         }
     });

@@ -475,16 +475,12 @@ impl Round<'_> {
 
 // ------------------------------------------------------------------ reading (no gate: nothing is written)
 
-/// Google-only tasks by the same filters and buckets as note tasks. They are in no folder.
-pub fn google_only(s: &Store, sub: &str, filter: &TaskFilter) -> R<GoogleTaskList> {
-    let mut out = GoogleTaskList::default();
-    if filter.root.is_some() || !filter.folder.is_empty() {
-        return Ok(out);
-    }
+/// The Google-only tasks of the shown lists, as they are with the waiting changes.
+fn alone_tasks(s: &Store, sub: &str) -> R<Vec<GoogleTask>> {
     let lists: HashMap<String, String> = s.lists(sub)?.into_iter().filter(|l| l.shown).map(|l| (l.id, l.title)).collect();
     let linked: HashSet<String> = s.links(sub)?.into_iter().filter(|l| l.state != APPEND).map(|l| l.task_id).collect();
     let queue = s.queue(sub)?;
-    let tag = filter.tag.trim_start_matches('#').to_lowercase();
+    let mut out = Vec::new();
     for r in s.remotes(sub)? {
         let Some(list) = lists.get(&r.list_id) else { continue };
         if linked.contains(&r.id) {
@@ -502,8 +498,29 @@ pub fn google_only(s: &Store, sub: &str, filter: &TaskFilter) -> R<GoogleTaskLis
                 _ => {}
             }
         }
+        out.push(GoogleTask {
+            id: r.id,
+            list_id: r.list_id,
+            list: list.clone(),
+            title: v.title,
+            checked: v.done,
+            due: Some(v.due).filter(|d| !d.is_empty()),
+            waiting: !mine.is_empty(),
+        });
+    }
+    Ok(out)
+}
+
+/// Google-only tasks by the same filters and buckets as note tasks. They are in no folder.
+pub fn google_only(s: &Store, sub: &str, filter: &TaskFilter) -> R<GoogleTaskList> {
+    let mut out = GoogleTaskList::default();
+    if filter.root.is_some() || !filter.folder.is_empty() {
+        return Ok(out);
+    }
+    let tag = filter.tag.trim_start_matches('#').to_lowercase();
+    for t in alone_tasks(s, sub)? {
         if !tag.is_empty() {
-            let (_, tags) = indexer::extract_markdown_links_and_tags("", &v.title);
+            let (_, tags) = indexer::extract_markdown_links_and_tags("", &t.title);
             if !tags.iter().any(|t| {
                 let t = t.to_lowercase();
                 t == tag || t.strip_prefix(&tag).is_some_and(|rest| rest.starts_with('/'))
@@ -511,24 +528,24 @@ pub fn google_only(s: &Store, sub: &str, filter: &TaskFilter) -> R<GoogleTaskLis
                 continue;
             }
         }
-        let due = Some(v.due).filter(|d| !d.is_empty());
-        let bucket = Bucket::of(&Task { checked: v.done, due: due.clone(), ..Task::default() }, &filter.today);
+        let bucket = Bucket::of(&Task { checked: t.checked, due: t.due.clone(), ..Task::default() }, &filter.today);
         out.counts[bucket as usize] += 1;
         if bucket == filter.bucket {
-            out.tasks.push(GoogleTask {
-                id: r.id,
-                list_id: r.list_id,
-                list: list.clone(),
-                title: v.title,
-                checked: v.done,
-                due,
-                waiting: !mine.is_empty(),
-            });
+            out.tasks.push(t);
         }
     }
     // By date, undated last; the order of Google's lists otherwise.
     out.tasks.sort_by_key(|t| (t.due.is_none(), t.due.clone()));
     out.tasks.truncate(TASK_LIMIT);
+    Ok(out)
+}
+
+/// Google-only tasks due from `from` to `to`, for the calendar.
+pub fn google_between(s: &Store, sub: &str, from: &str, to: &str) -> R<Vec<GoogleTask>> {
+    let mut out = alone_tasks(s, sub)?;
+    out.retain(|t| t.due.as_deref().is_some_and(|d| d >= from && d <= to));
+    out.sort_by(|a, b| a.due.cmp(&b.due));
+    out.truncate(TASK_LIMIT);
     Ok(out)
 }
 

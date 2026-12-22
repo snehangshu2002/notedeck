@@ -18,6 +18,7 @@ mod folder;
 mod folder_views;
 mod git_panel;
 mod google;
+mod google_tasks;
 mod graph;
 mod image_drop;
 mod keys;
