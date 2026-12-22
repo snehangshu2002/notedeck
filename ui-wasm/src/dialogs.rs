@@ -11,7 +11,7 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::util::{document, icon_view, kind_icon_static, oneshot, query, request_frame, spawn, timeout, Sender, Timer};
+use crate::util::{document, icon_view, kind_icon_static, oneshot, query, request_frame, spawn, timeout, Sender};
 use crate::viewers::LocalFuture;
 
 // ------------------------------------------------------------------ types
@@ -227,11 +227,22 @@ struct MenuState {
 /// Label and effect of the button on a toast.
 type ToastAction = (String, Rc<dyn Fn()>);
 
+#[derive(Clone)]
+struct Toast {
+    id: u32,
+    text: String,
+    error: bool,
+    action: Option<ToastAction>,
+}
+
+/// Messages shown at once; the oldest goes first.
+const MAX_TOASTS: usize = 3;
+
 #[derive(Clone, Copy)]
 struct Ui {
-    toast_text: RwSignal<String>,
-    toast_class: RwSignal<String>,
-    toast_action: RwSignal<Option<ToastAction>, LocalStorage>,
+    toasts: RwSignal<Vec<Toast>, LocalStorage>,
+    /// The pointer or the focus is on the messages: none of them goes away.
+    toast_hold: RwSignal<bool>,
     modal: RwSignal<Option<ModalState>, LocalStorage>,
     menu: RwSignal<Option<MenuState>, LocalStorage>,
     /// Open section of the settings (`settings.rs`).
@@ -242,16 +253,15 @@ struct Ui {
 
 thread_local! {
     static UI: std::cell::OnceCell<Ui> = const { std::cell::OnceCell::new() };
-    static TOAST_TIMER: Timer = Timer::new();
+    static TOAST_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Create the signals. Call once from `main` before mounting.
 pub fn init() {
     UI.with(|c| {
         c.get_or_init(|| Ui {
-            toast_text: RwSignal::new(String::new()),
-            toast_class: RwSignal::new(String::new()),
-            toast_action: RwSignal::new_local(None),
+            toasts: RwSignal::new_local(Vec::new()),
+            toast_hold: RwSignal::new(false),
             modal: RwSignal::new_local(None),
             menu: RwSignal::new_local(None),
             settings: RwSignal::new(None),
@@ -285,21 +295,48 @@ pub fn toast_action(msg: impl AsRef<str>, label: &str, action: impl Fn() + 'stat
 }
 
 fn show_toast(msg: &str, kind: &str, action: Option<ToastAction>) {
-    let u = ui();
-    // Long messages and ones to act on need more time.
-    let ms = match (&action, kind) {
+    let error = kind == "error";
+    // Errors need time to be read and acted on, and may come while the user looks elsewhere.
+    let ms = match (&action, error) {
+        (_, true) => 20_000,
         (Some(_), _) => 8000,
-        (_, "error") => (4000 + 45 * msg.chars().count() as u64).min(12000),
         _ => (2200 + 20 * msg.chars().count() as u64).min(6000),
     };
-    u.toast_text.set(msg.to_string());
-    u.toast_action.set(action);
-    u.toast_class.set(format!("show {kind}"));
-    TOAST_TIMER.with(|t| t.set(ms, hide_toast));
+    let id = TOAST_ID.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    ui().toasts.update(|l| {
+        // The same message again takes the place of the first. Notes about what was done
+        // follow each other; an error stays next to them.
+        l.retain(|t| t.text != msg && (t.error || error));
+        l.push(Toast { id, text: msg.to_string(), error, action });
+        while l.len() > MAX_TOASTS {
+            l.remove(0);
+        }
+    });
+    toast_timer(id, ms);
 }
 
-fn hide_toast() {
-    ui().toast_class.set(String::new());
+fn toast_timer(id: u32, ms: u64) {
+    timeout(ms, move || {
+        if ui().toast_hold.get_untracked() {
+            toast_timer(id, 1500);
+        } else {
+            hide_toast(id);
+        }
+    });
+}
+
+fn hide_toast(id: u32) {
+    let u = ui();
+    if u.toasts.with_untracked(|l| l.iter().any(|t| t.id == id)) {
+        u.toasts.update(|l| l.retain(|t| t.id != id));
+        // A message removed under the pointer sends no "leave".
+        if u.toasts.with_untracked(Vec::is_empty) {
+            u.toast_hold.set(false);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ modal
@@ -624,12 +661,22 @@ pub fn Overlays() -> impl IntoView {
         <div id="modal-root">{move || u.modal.get().map(|m| view! { <ModalView state=m/> })}</div>
         <crate::settings::SettingsPanel/>
         <crate::versions::VersionsPanel/>
-        <div id="toast" role="status" class=move || u.toast_class.get()>
-            <span>{move || u.toast_text.get()}</span>
-            {move || u.toast_action.get().map(|(label, act)| view! {
-                <button class="toast-btn" on:click=move |_| { hide_toast(); act(); }>{label}</button>
-            })}
-            <button class="toast-x" title="Dismiss" aria-label="Dismiss" on:click=move |_| hide_toast()>{icon_view("x", "")}</button>
+        <div id="toasts" role="status"
+            on:pointerenter=move |_| u.toast_hold.set(true)
+            on:pointerleave=move |_| u.toast_hold.set(false)
+            on:focusin=move |_| u.toast_hold.set(true)
+            on:focusout=move |_| u.toast_hold.set(false)>
+            <For each=move || u.toasts.with(|l| l.iter().map(|t| t.id).collect::<Vec<_>>()) key=|id| *id let:id>
+                {u.toasts.with_untracked(|l| l.iter().find(|t| t.id == id).cloned()).map(|t| view! {
+                    <div class="toast" class:error=t.error role=t.error.then_some("alert")>
+                        <span>{t.text}</span>
+                        {t.action.map(|(label, act)| view! {
+                            <button class="toast-btn" on:click=move |_| { hide_toast(id); act(); }>{label}</button>
+                        })}
+                        <button class="toast-x" title="Dismiss" aria-label="Dismiss" on:click=move |_| hide_toast(id)>{icon_view("x", "")}</button>
+                    </div>
+                })}
+            </For>
         </div>
         {move || u.menu.get().map(|m| view! { <MenuView state=m/> })}
     }

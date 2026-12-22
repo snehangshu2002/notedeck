@@ -808,7 +808,7 @@ button.crumb:hover { background: var(--bg-hover); color: var(--fg); }
   overflow: auto;
   background: var(--bg);
 }
-.viewer.kind-html, .viewer.kind-markdown, .viewer.kind-pdf,
+.viewer.kind-html, .viewer.kind-markdown, .viewer.kind-pdf, .viewer.kind-image,
 .viewer.kind-docx, .viewer.kind-sheet, .viewer.kind-pptx, .viewer.kind-office {
   overflow: hidden;
   display: flex;
@@ -1270,8 +1270,15 @@ mark.nd-find-hit.nd-find-active,
     linear-gradient(45deg, var(--bg-sunken) 25%, transparent 25% 75%, var(--bg-sunken) 75%) 10px 10px / 20px 20px,
     var(--bg);
 }
-.image-view img { margin: auto; cursor: zoom-in; }
-.image-view.fit img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-out; }
+.image-view { cursor: grab; touch-action: none; }
+.image-view:focus-visible { outline-offset: -2px; }
+.image-view img { flex: none; margin: auto; user-select: none; cursor: grab; }
+.image-view img.fit { cursor: zoom-in; }
+.image-view img.pending { visibility: hidden; }
+.image-view.dragging, .image-view.dragging img { cursor: grabbing; }
+.image-failed { margin: auto; }
+.sub-toolbar .btn.active { background: var(--bg-selected); }
+.image-zoom { min-width: 54px; justify-content: center; font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------- pdf */
 .pdf-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -1364,13 +1371,49 @@ mark.nd-find-hit.nd-find-active,
   font: 12.5px/1.3 var(--mono);
   outline: none;
   transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  line-height: 22px;
 }
 .sheet-formula-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
   background: var(--bg-elev);
 }
-.sheet-scroll { flex: 1; overflow: auto; background: var(--bg); user-select: text; }
+.sheet-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--bg); user-select: none; outline: none; }
+.sheet-scroll.resizing, .sheet-scroll.resizing * { cursor: col-resize; }
+/* The text box over the cell being edited; invisible but focusable otherwise (for pasting). */
+.sheet-editor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+  overflow: hidden;
+}
+.sheet-editor.open {
+  box-sizing: border-box;
+  padding: 3px 7px;
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font: 13px/18px var(--sans);
+  white-space: pre;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.sheet-measure { position: absolute; top: 0; left: 0; visibility: hidden; width: max-content; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sheet-measure .formula { font-family: var(--mono); font-size: 12px; }
 .grid { border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .grid th, .grid td {
   border-right: 1px solid var(--border);
@@ -1408,17 +1451,12 @@ mark.nd-find-hit.nd-find-active,
 .grid td.sheet-num { text-align: right; font-variant-numeric: tabular-nums; }
 .grid td.formula { color: var(--fg-muted); font-family: var(--mono); font-size: 12px; }
 .grid td.in-range { background: var(--accent-soft); }
-.grid td.active,
-.grid td.selected,
-.grid td[contenteditable]:focus {
+.grid td.active {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   background: var(--accent-soft);
 }
-.grid td[contenteditable]:focus {
-  white-space: normal;
-}
-/* Virtualized grid (ui-wasm/src/viewers/sheet.rs): fixed row height and column width, spacer
+/* Virtualized grid (ui-wasm/src/viewers/sheet.rs): fixed row height, spacer
    rows/cells for what is not rendered. Keep the height in step with ROW_H / COL_W. */
 .grid.virtual { table-layout: fixed; }
 .grid.virtual th, .grid.virtual td {
@@ -1429,17 +1467,23 @@ mark.nd-find-hit.nd-find-active,
   padding: 0 8px;
   line-height: 25px;
 }
-.grid.virtual td[contenteditable]:focus { white-space: nowrap; text-overflow: clip; }
+.grid.virtual th { cursor: default; }
+.grid.virtual td { cursor: cell; }
+.grid.virtual th.in-sel { background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--bg-side); color: var(--accent); }
+.grid.virtual .col-grip { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; }
+.grid.virtual .col-grip.before { left: 0; right: auto; width: 4px; }
+.grid.virtual .col-grip:hover, .sheet-scroll.resizing .col-grip:hover { background: var(--accent); opacity: 0.5; }
 .grid.virtual .pad { padding: 0; border: 0; height: auto; background: none; }
 .grid.virtual thead th.pad { background: var(--bg-side); }
+.sheet-foot { display: flex; align-items: center; border-top: 1px solid var(--border); background: var(--bg-side); flex: none; }
+.sheet-stats { flex: none; padding: 0 12px; font-size: 12px; color: var(--fg-muted); white-space: pre; font-variant-numeric: tabular-nums; user-select: text; }
 .sheet-tabs {
   display: flex;
   gap: 0;
   padding: 0 8px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-side);
   overflow-x: auto;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .sheet-tabs button {
   border: 0;
@@ -1977,16 +2021,23 @@ button.sort-col.active { color: var(--fg); }
 .ctx-sub:focus-within > .ctx-flyout { display: block; }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 
-#toast {
+#toasts {
   position: fixed;
   left: 50%;
   bottom: 36px;
-  transform: translate(-50%, 14px);
-  opacity: 0;
-  pointer-events: none;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: min(640px, 80vw);
+  z-index: 100;
+}
+.toast {
   display: flex;
   align-items: center;
   gap: 10px;
+  max-width: 100%;
   padding: 7px 8px 7px 14px;
   border-radius: var(--radius);
   background: #1c1c1e;
@@ -1994,17 +2045,15 @@ button.sort-col.active { color: var(--fg); }
   border: 1px solid rgba(255, 255, 255, 0.12);
   font-size: 13px;
   box-shadow: var(--shadow);
-  transition: opacity 0.16s ease, transform 0.16s ease;
-  z-index: 100;
-  max-width: 80vw;
+  animation: toast-in 0.16s ease;
 }
-#toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-#toast > span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(14px); } }
+.toast > span { min-width: 0; max-height: 30vh; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; user-select: text; }
 .toast-btn { flex: none; height: 24px; padding: 0 8px; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: var(--radius-sm); background: none; color: inherit; font-weight: 500; cursor: pointer; }
 .toast-x { flex: none; display: inline-flex; padding: 3px; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; opacity: 0.7; cursor: pointer; }
 .toast-x .ic { width: 13px; height: 13px; }
 .toast-btn:hover, .toast-x:hover { background: rgba(255, 255, 255, 0.15); opacity: 1; }
-#toast.error { background: var(--danger); border-color: transparent; color: #fff; }
+.toast.error { background: var(--danger); border-color: transparent; color: #fff; }
 
 .drag-ghost {
   position: fixed;
@@ -2528,17 +2577,12 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .graph-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-side);
   flex: none;
-}
-.graph-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  margin-right: 4px;
 }
 .graph-select,
 .graph-filter {
@@ -2556,12 +2600,20 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
+.graph-select { max-width: 160px; }
 .graph-filter {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 90px;
   max-width: 280px;
 }
+.graph-toolbar .seg { flex: none; }
+.graph-toolbar .seg-btn:disabled { opacity: 0.45; cursor: default; }
 .graph-stats {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
@@ -2579,25 +2631,25 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   height: 100%;
   cursor: grab;
 }
-.graph-canvas:active {
-  cursor: grabbing;
-}
+.graph-canvas.over-file { cursor: pointer; }
+.graph-canvas.dragging { cursor: grabbing; }
+.graph-canvas:focus { outline: none; }
+.graph-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .graph-empty {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-  color: var(--fg-muted);
-  pointer-events: none;
+  overflow: auto;
+  background: var(--bg);
 }
+/* In a corner, so it never covers the files around the pointer. */
 .graph-tooltip {
   position: absolute;
+  top: 12px;
+  left: 12px;
   pointer-events: none;
   z-index: 10;
-  max-width: 260px;
+  width: max-content;
+  max-width: min(320px, calc(100% - 24px));
   padding: 6px 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -2605,6 +2657,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   box-shadow: var(--shadow);
   font-size: 12px;
 }
+.graph-tooltip.right { left: auto; right: 12px; }
 .graph-tt-title {
   font-weight: 600;
   color: var(--fg);
@@ -2621,44 +2674,36 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   font-size: 11px;
   margin-top: 2px;
 }
-.graph-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-sunken);
-  flex: none;
-}
-.graph-mode-btn {
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font: 500 11.5px/1 var(--sans);
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-.graph-mode-btn:hover { color: var(--fg); }
-.graph-mode-btn.active {
-  background: var(--bg-elev);
-  color: var(--accent);
-  box-shadow: var(--shadow-sm);
-}
 .graph-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 72px);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-side);
+  gap: 4px 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
   font-size: 11px;
   color: var(--fg-muted);
-  flex: none;
+  pointer-events: none;
+}
+.graph-legend[hidden], .graph-zoom[hidden] { display: none; }
+.graph-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
 }
 .graph-legend-item {
   display: inline-flex;
@@ -2671,6 +2716,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   border-radius: 999px;
   flex: none;
 }
+.graph-legend-dot.ring { border: 2px solid var(--accent); width: 10px; height: 10px; }
 
 /* ---------------------------------------------------------- Folder-as-a-Database views */
 .fdb-title-row {

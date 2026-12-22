@@ -242,6 +242,11 @@ export class PdfCore {
     linkService.setViewer(pdfViewer);
     const b = { container, eventBus, linkService, findController, pdfViewer, task: null, doc: null, view: null, ready: null };
     container.addEventListener("scroll", () => { if (this.cur === b) this.viewChanged(); }, { passive: true });
+    container.addEventListener("wheel", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      e.preventDefault();
+      if (this.cur === b) this.wheelZoom(b, e);
+    }, { passive: false });
     eventBus.on("pagesinit", () => {
       pdfViewer.currentScaleValue = b.view?.scale || b.place?.scale || "page-width";
       if (b.view || !b.place) {
@@ -376,6 +381,44 @@ export class PdfCore {
   setPage(n) { if (this.cur) this.cur.pdfViewer.currentPageNumber = Math.min(this.cur.doc.numPages, Math.max(1, n | 0 || 1)); }
   prev() { this.cur?.pdfViewer.previousPage(); }
   next() { this.cur?.pdfViewer.nextPage(); }
+
+  /** Ctrl+wheel (or a touchpad pinch): zoom by what was scrolled, once per frame. */
+  wheelZoom(b, e) {
+    const px = e.deltaMode ? e.deltaY * 40 : e.deltaY;
+    b.wheel = (b.wheel || 1) * Math.exp(Math.max(-0.22, Math.min(0.22, -px * 0.002)));
+    b.wheelAt = [e.clientX, e.clientY];
+    b.wheelFrame ||= requestAnimationFrame(() => {
+      b.wheelFrame = 0;
+      if (this.cur !== b) return;
+      const from = b.pdfViewer.currentScale;
+      const to = Math.max(0.1, Math.min(10, Math.round(from * b.wheel * 100) / 100));
+      // pdf.js keeps two decimals of the scale: small movements add up until one changes.
+      if (to === from) {
+        if (to <= 0.1 || to >= 10) b.wheel = 1;
+        return;
+      }
+      b.wheel = 1;
+      this.zoomAt(b, to / from, ...b.wheelAt);
+    });
+  }
+
+  /** Zoom keeping the place under a point of the window where it is. */
+  zoomAt(b, scaleFactor, x, y) {
+    const c = b.container;
+    const pages = [...b.pdfViewer.viewer.children];
+    const top = c.getBoundingClientRect().top;
+    const page = pages.find((el) => el.getBoundingClientRect().bottom > Math.max(y, top)) || pages.at(-1);
+    if (!page) return;
+    const r = page.getBoundingClientRect();
+    const fx = (x - r.left) / r.width;
+    const fy = (y - r.top) / r.height;
+    // The drawn pages are stretched at once and drawn sharply when the wheel stops.
+    b.pdfViewer.updateScale({ scaleFactor, drawingDelay: 250 });
+    const n = page.getBoundingClientRect();
+    c.scrollLeft += n.left + fx * n.width - x;
+    c.scrollTop += n.top + fy * n.height - y;
+  }
+
   zoomIn() { this.cur?.pdfViewer.increaseScale(); }
   zoomOut() { this.cur?.pdfViewer.decreaseScale(); }
   setScale(v) { if (this.cur) this.cur.pdfViewer.currentScaleValue = v; }

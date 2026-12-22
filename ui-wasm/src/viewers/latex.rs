@@ -26,12 +26,12 @@ use super::editor_bridge::{ensure_editor_loaded, EditorCallbacks, EditorConfig, 
 use super::latex_bar::{EditActions, Layout, OutlinePanel, OutsideNotice, TexBar};
 use super::latex_doc::Doc;
 use super::latex_keys::{target_at, LATEX_TOOLS};
-use super::latex_ui::{toast, Diag, ProblemsPanel};
+use super::latex_ui::{Diag, ProblemsPanel};
 use super::pdf::{pdf_api, PdfSurface};
 use super::text_util::NOT_UTF8;
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::{invoke, refresh_latex_tables};
-use crate::util::{storage_get, storage_set};
+use crate::util::{storage_get, storage_set, toast};
 
 /// ms after the last keystroke before a quick compile.
 const QUICK_DELAY: u64 = 900;

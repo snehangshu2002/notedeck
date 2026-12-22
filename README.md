@@ -174,9 +174,10 @@ JSON themes are built in.
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |
 | **LaTeX (.tex)** | Editor with live PDF preview, compiled by the bundled Tectonic or an installed pdflatex/xelatex/lualatex. SyncTeX, and tables filled from a spreadsheet range. |
 | **Jupyter notebooks (.ipynb)** | View, edit and run. Uses the project's virtual environment or an installed kernel, or sets up a managed Python with [uv](https://docs.astral.sh/uv/). |
-| **PDF** | pdf.js viewer with page navigation, zoom, find, text selection, highlights with comments, and a Night Paper mode for dark theme. |
+| **PDF** | pdf.js viewer with page navigation, zoom (also Ctrl+wheel, at the pointer), find, text selection, highlights with comments, and a Night Paper mode for dark theme. |
 | **Word (.docx)** | Rendered in Rust (headings, lists, tables, images, headers/footers, footnotes) with outline, word count and find. Read-only. |
-| **Spreadsheets (.xlsx .xls .ods .csv .tsv)** | Sheet grid with tabs and a formula bar. Edit xlsx/xlsm/csv/tsv (formulas are kept), view xls/ods. *Copy as LaTeX* gives a `booktabs` table. |
+| **Spreadsheets (.xlsx .xls .ods .csv .tsv)** | Sheet grid with tabs and a formula bar, spreadsheet keys, column widths you can drag, copy and paste, undo, and totals of the selection. Edit xlsx/xlsm/csv/tsv (formulas are kept), view xls/ods. *Copy as LaTeX* gives a `booktabs` table. |
+| **Images** | Fit to the window or zoom at the pointer (Ctrl+wheel), drag to move. |
 | **PowerPoint (.pptx)** | Scalable slides with find. Charts and SmartArt are not drawn; an optional *High-fidelity preview* uses LibreOffice. |
 | **.doc .odt .rtf .ppt .odp** | Converted to PDF with LibreOffice (if installed), then shown inside the app. |
 | **Organize** | New note/folder, import (button or drag files from your file manager), rename (F2), drag onto a folder to move, move to system trash. |
