@@ -1,6 +1,7 @@
 //! Folder-as-a-Database queries and lossless property updates (YAML frontmatter for `.md`,
 //! `meta.json` mirrored custom properties for non-`.md` files).
 
+use crate::history::Keeper;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -541,6 +542,7 @@ pub fn update_note_property(
     key: &str,
     value: &str,
     _adjacent_sidecars: bool,
+    keeper: Option<&Keeper>,
 ) -> Result<(), String> {
     let key = validate_prop_key(key)?;
     let abs = safe_join(root_path, path)?;
@@ -555,6 +557,9 @@ pub fn update_note_property(
         let updated = edit_markdown_frontmatter(&text, key, value);
         if updated != text {
             fsutil::save(&abs, updated.as_bytes(), Some(&version))?;
+            if let Some(keeper) = keeper {
+                keeper.replaced(path, text.as_bytes(), updated.as_bytes(), Some(&version));
+            }
         }
         let (props, fm_tags, md_body) = indexer::parse_frontmatter(&updated);
         db::replace_note_props(conn, path, &props).map_err(|e| e.to_string())?;
@@ -697,13 +702,13 @@ mod tests {
 
         let conn = db::open(&root).unwrap();
         // 1. Add property when frontmatter is absent.
-        update_note_property(&conn, &root, "note.md", "status", "draft", false).unwrap();
+        update_note_property(&conn, &root, "note.md", "status", "draft", false, None).unwrap();
         let s1 = fs::read_to_string(&note_path).unwrap();
         assert_eq!(s1, "---\r\nstatus: draft\r\n---\r\n# Title\r\n\r\nKeep body verbatim:  [[link]]  \r\n");
 
         // 2. Add a second property and update the first in place.
-        update_note_property(&conn, &root, "note.md", "priority", "2", false).unwrap();
-        update_note_property(&conn, &root, "note.md", "status", "in progress: review", false).unwrap();
+        update_note_property(&conn, &root, "note.md", "priority", "2", false, None).unwrap();
+        update_note_property(&conn, &root, "note.md", "status", "in progress: review", false, None).unwrap();
         let s2 = fs::read_to_string(&note_path).unwrap();
         assert!(s2.ends_with(body), "body must remain byte-for-byte identical");
         let props = db::get_note_props(&conn, "note.md").unwrap();
@@ -711,15 +716,15 @@ mod tests {
         assert!(props.iter().any(|p| p.key == "priority" && p.value == "2" && p.value_type == "number"));
 
         // 3. Delete keys cleanly; empty frontmatter wrapper is dropped.
-        update_note_property(&conn, &root, "note.md", "status", "", false).unwrap();
-        update_note_property(&conn, &root, "note.md", "priority", "   ", false).unwrap();
+        update_note_property(&conn, &root, "note.md", "status", "", false, None).unwrap();
+        update_note_property(&conn, &root, "note.md", "priority", "   ", false, None).unwrap();
         assert_eq!(fs::read_to_string(&note_path).unwrap(), body);
         assert!(db::get_note_props(&conn, "note.md").unwrap().is_empty());
 
         // 4. Reject invalid keys.
-        assert!(update_note_property(&conn, &root, "note.md", "", "x", false).is_err());
-        assert!(update_note_property(&conn, &root, "note.md", "bad:key", "x", false).is_err());
-        assert!(update_note_property(&conn, &root, "note.md", "bad\nkey", "x", false).is_err());
+        assert!(update_note_property(&conn, &root, "note.md", "", "x", false, None).is_err());
+        assert!(update_note_property(&conn, &root, "note.md", "bad:key", "x", false, None).is_err());
+        assert!(update_note_property(&conn, &root, "note.md", "bad\nkey", "x", false, None).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -732,8 +737,8 @@ mod tests {
 
         {
             let conn = db::open(&root).unwrap();
-            update_note_property(&conn, &root, "paper.pdf", "status", "reading", false).unwrap();
-            update_note_property(&conn, &root, "paper.pdf", "rating", "5", false).unwrap();
+            update_note_property(&conn, &root, "paper.pdf", "status", "reading", false, None).unwrap();
+            update_note_property(&conn, &root, "paper.pdf", "rating", "5", false, None).unwrap();
             assert_eq!(fs::read(root.join("paper.pdf")).unwrap(), raw_pdf);
         }
 
@@ -746,7 +751,7 @@ mod tests {
         assert!(props.iter().any(|p| p.key == "rating" && p.value == "5" && p.value_type == "number"));
 
         // Deleting a property updates meta.json too.
-        update_note_property(&conn, &root, "paper.pdf", "status", "", false).unwrap();
+        update_note_property(&conn, &root, "paper.pdf", "status", "", false, None).unwrap();
         let _ = fs::remove_file(root.join(db::META_DIR).join("index.db"));
         let conn2 = db::open(&root).unwrap();
         let props2 = db::get_note_props(&conn2, "paper.pdf").unwrap();
@@ -754,5 +759,22 @@ mod tests {
         assert_eq!(props2[0].key, "rating");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn changing_a_property_keeps_the_old_frontmatter() {
+        let root = crate::fsutil::tests::temp_dir("props-kept");
+        let old = "---\nstatus: a\n---\nbody\n";
+        fs::write(root.join("note.md"), old).unwrap();
+        fs::write(root.join("paper.pdf"), "x").unwrap();
+        let conn = db::open(&root).unwrap();
+        let kept = crate::history::testing::Kept::new(&root);
+        let set = |path: &str, value: &str| update_note_property(&conn, &root, path, "status", value, false, Some(&kept.keeper)).unwrap();
+        set("note.md", "a"); // nothing changes
+        set("paper.pdf", "b"); // the file isn't written
+        assert!(kept.of("note.md").is_empty() && kept.of("paper.pdf").is_empty());
+        set("note.md", "b");
+        assert_eq!(kept.of("note.md"), [old.as_bytes().to_vec()]);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

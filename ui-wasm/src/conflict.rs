@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::dialogs::{modal, toast, Btn, ModalSpec};
 use crate::state::{Current, Store};
-use crate::tauri::invoke;
+use crate::tauri::{invoke, invoke_unit};
 use crate::util::{base_name, esc};
 
 /// Longest comparison shown, in lines.
@@ -54,14 +54,17 @@ impl Store {
         let Some(viewer) = self.viewer.get_value() else { return false };
         let (Some(api), Some(save)) = (viewer.disk, viewer.save) else { return false };
         let mut diff: Option<String> = None;
+        // Why "Keep mine" could not go ahead, shown when the dialog comes back.
+        let mut refused: Option<String> = None;
         loop {
             let mut spec = ModalSpec::new("This file changed on disk");
             let what = if api.mine.is_some() { "your text" } else { "the changes you made here" };
             spec.message = format!(
                 "Another program or computer changed <b>{}</b> while you were editing it. Nothing has been overwritten.<br><br>\
                  <b>Keep mine</b> saves {what} over the new version. <b>Load theirs</b> drops {what}. \
-                 <b>Save mine as a copy</b> keeps both.{}",
+                 <b>Save mine as a copy</b> keeps both.{}{}",
                 esc(base_name(&path)),
+                refused.as_deref().map(|e| format!("<br><br><b>Nothing was changed.</b> {}", esc(e))).unwrap_or_default(),
                 diff.as_deref().unwrap_or("")
             );
             spec.buttons = vec![Btn::cancel()];
@@ -89,14 +92,39 @@ impl Store {
                     }
                 }
                 "mine" => {
-                    api.disk.accept(version.clone());
-                    match save().await {
-                        Ok(_) => Ok("Saved your version".to_string()),
+                    // What is on disk goes into the history first; without that, don't save.
+                    let args = json!({ "root": root, "path": path, "version": version });
+                    let saved = match invoke_unit("history_keep_disk", &args).await {
+                        Ok(()) => {
+                            let before = api.disk.version();
+                            api.disk.accept(version.clone());
+                            let saved = match save().await {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err("the editor did not save".to_string()),
+                                Err(e) => Err(e),
+                            };
+                            // Nothing was written over `version`, so the editor still builds on
+                            // the old one, and the next save asks again. (A version that changed
+                            // meanwhile is one that was saved, or that co-editing accepted.)
+                            if saved.is_err() && api.disk.version() == version {
+                                api.disk.accept(before);
+                            }
+                            saved
+                        }
+                        Err(e) if !e.starts_with(CONFLICT_PREFIX) => {
+                            refused = Some(e);
+                            continue;
+                        }
+                        Err(e) => Err(e),
+                    };
+                    match saved {
+                        Ok(()) => Ok("Saved your version".to_string()),
                         // It changed yet again: ask again, about what is there now.
                         Err(e) => match e.strip_prefix(CONFLICT_PREFIX) {
                             Some(now) => {
                                 version = now.to_string();
                                 diff = None;
+                                refused = None;
                                 continue;
                             }
                             None => Err(e),

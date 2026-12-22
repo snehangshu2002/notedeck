@@ -339,18 +339,25 @@ impl RemoteLib {
 
     /// Replace a file; with `expected`, only if it still has that version (`fsutil::save`).
     pub fn save(&self, rel: &str, data: &[u8], expected: Option<&str>) -> Result<String, String> {
+        self.save_replacing(rel, data, expected).map(|(version, _)| version)
+    }
+
+    /// `save` that also returns the content its check read (`None` without `expected`).
+    pub fn save_replacing(&self, rel: &str, data: &[u8], expected: Option<&str>) -> Result<(String, Option<Vec<u8>>), String> {
         if rel_parts(rel)?.is_empty() {
             return Err("Invalid path".into());
         }
         let p = self.abs(rel)?;
+        let mut old = None;
         if expected.is_some() {
-            if let Some(cur) = self.read_opt(rel)? {
-                fsutil::check_version(&cur, data, expected)?;
+            old = self.read_opt(rel)?;
+            if let Some(cur) = &old {
+                fsutil::check_version(cur, data, expected)?;
             }
         }
         self.with(|c| c.write(&p, data))?;
         self.forget_tree();
-        Ok(fsutil::version(data))
+        Ok((fsutil::version(data), old))
     }
 
     /// The file's bytes, or `None` when it doesn't exist.

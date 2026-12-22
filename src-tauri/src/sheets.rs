@@ -1,6 +1,7 @@
 //! Pure-Rust spreadsheet reading (calamine + RFC 4180 CSV/TSV)
 //! and patch-editing writes (umya-spreadsheet for .xlsx/.xlsm, RFC 4180 for .csv/.tsv).
 
+use crate::history::Keeper;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -903,7 +904,7 @@ mod tests {
         );
         fs::write(&tex_path, tex_src).unwrap();
 
-        let refreshed = refresh_latex_tables(&dir, "paper.tex").unwrap();
+        let refreshed = refresh_latex_tables(&dir, "paper.tex", None).unwrap();
         assert_eq!(refreshed.updated_count, 1);
         assert!(refreshed.content.contains("Intro.\n"));
         assert!(refreshed.content.contains("Outro.\n"));
@@ -911,10 +912,24 @@ mod tests {
         assert!(!refreshed.content.contains("old stale table"));
 
         // Running again with no changes reports 0 updates.
-        let again = refresh_latex_tables(&dir, "paper.tex").unwrap();
+        let again = refresh_latex_tables(&dir, "paper.tex", None).unwrap();
         assert_eq!(again.updated_count, 0);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refreshing_tables_keeps_the_old_tex() {
+        let dir = crate::fsutil::tests::temp_dir("tables-kept");
+        fs::write(dir.join("data.csv"), "a,b\n1,2\n").unwrap();
+        let old = "% notedeck:table data.csv\nstale\n% notedeck:end\n";
+        fs::write(dir.join("paper.tex"), old).unwrap();
+        let kept = crate::history::testing::Kept::new(&dir);
+        assert_eq!(refresh_latex_tables(&dir, "paper.tex", Some(&kept.keeper)).unwrap().updated_count, 1);
+        assert_eq!(kept.of("paper.tex"), [old.as_bytes().to_vec()]);
+        assert_eq!(refresh_latex_tables(&dir, "paper.tex", Some(&kept.keeper)).unwrap().updated_count, 0);
+        assert_eq!(kept.of("paper.tex").len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -1073,6 +1088,7 @@ pub fn sheet_range_to_latex(path: &Path, sheet: &str, range: &str) -> Result<Str
 pub fn refresh_latex_tables(
     root_path: &Path,
     tex_rel: &str,
+    keeper: Option<&Keeper>,
 ) -> Result<notedeck_types::LatexTableRefreshResult, String> {
     let tex_abs = crate::state::safe_join(root_path, tex_rel)?;
     let bytes = fs::read(&tex_abs).map_err(|e| e.to_string())?;
@@ -1150,6 +1166,9 @@ pub fn refresh_latex_tables(
 
     if updated_count > 0 {
         fsutil::save(&tex_abs, out.as_bytes(), Some(&version))?;
+        if let Some(keeper) = keeper {
+            keeper.replaced(tex_rel, text.as_bytes(), out.as_bytes(), Some(&version));
+        }
     }
     Ok(notedeck_types::LatexTableRefreshResult {
         updated_count,

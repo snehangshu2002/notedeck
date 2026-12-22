@@ -9,6 +9,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::history::Keeper;
+use rusqlite::Connection;
 use crate::library::{self, check_name, move_path, unique_path};
 use crate::state::{to_rel, AppState, Loc};
 use notedeck_types::{
@@ -422,6 +424,18 @@ pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R
     .await
 }
 
+/// The version history of a library, for a command that writes its files.
+fn keeper(state: &AppState, root: u32) -> R<Keeper> {
+    Ok(Keeper::new(&state.history, &state.root_string(root)?, state.history_limits(), db::now()))
+}
+
+/// Show what the history has to tell, if anything. Does not wait for the answer.
+fn tell_history(app: &AppHandle, keeper: &Keeper) {
+    if let Some(message) = keeper.take_notice() {
+        app.dialog().message(message).title("Version history").kind(MessageDialogKind::Warning).show(|_| {});
+    }
+}
+
 #[tauri::command]
 pub async fn write_text(
     app: AppHandle,
@@ -432,18 +446,22 @@ pub async fn write_text(
     expected: String,
 ) -> R<String> {
     let loc = state.loc(root)?;
-    let root_path = state.root_string(root)?;
-    let (history, limits) = (state.history.clone(), state.history_limits());
+    let keeper = keeper(&state, root)?;
     blocking(move || {
-        let (version, notice) =
-            history::save_text(&history, &loc, &root_path, &path, &content, Some(&expected), db::now(), limits)?;
-        if let Some(message) = notice {
-            // Does not wait for the answer: the save is done and must return.
-            app.dialog().message(message).title("Version history").kind(MessageDialogKind::Warning).show(|_| {});
-        }
-        Ok(version)
+        let saved = keeper.save_text(&loc, &path, &content, Some(&expected));
+        tell_history(&app, &keeper);
+        saved
     })
     .await
+}
+
+/// Before "Keep mine" saves over `version` of a file: keep that version in the history. An error
+/// means the save must not happen (`CONFLICT_PREFIX`: the file has changed again).
+#[tauri::command]
+pub async fn history_keep_disk(state: State<'_, AppState>, root: u32, path: String, version: String) -> R<()> {
+    let loc = state.loc(root)?;
+    let keeper = keeper(&state, root)?;
+    blocking(move || keeper.keep_disk(&loc, &path, &version)).await
 }
 
 /// Earlier versions of a file, newest first.
@@ -593,10 +611,16 @@ fn remote_renamed(state: &AppState, root: u32, old: &str, new: &str) -> R<Rename
 
 #[tauri::command]
 pub async fn rename_entry(app: AppHandle, root: u32, path: String, new_name: String) -> R<RenameResult> {
-    blocking(move || rename_entry_sync(&app.state::<AppState>(), root, path, new_name)).await
+    let keeper = keeper(&app.state::<AppState>(), root)?;
+    blocking(move || {
+        let renamed = rename_entry_sync(&app.state::<AppState>(), &keeper, root, path, new_name);
+        tell_history(&app, &keeper);
+        renamed
+    })
+    .await
 }
 
-fn rename_entry_sync(state: &AppState, root: u32, path: String, new_name: String) -> R<RenameResult> {
+fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, new_name: String) -> R<RenameResult> {
     let name = check_name(&new_name)?;
     if let Some(lib) = state.remote(root) {
         if path.trim_matches('/').is_empty() {
@@ -625,7 +649,7 @@ fn rename_entry_sync(state: &AppState, root: u32, path: String, new_name: String
     let db = state.db(root)?;
     let mut conn = lock(&db);
     db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
-    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir).unwrap_or(0);
+    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
     let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
     Ok(RenameResult {
         path: new_rel,
@@ -635,10 +659,16 @@ fn rename_entry_sync(state: &AppState, root: u32, path: String, new_name: String
 
 #[tauri::command]
 pub async fn move_entry(app: AppHandle, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
-    blocking(move || move_entry_sync(&app.state::<AppState>(), root, path, dest_dir)).await
+    let keeper = keeper(&app.state::<AppState>(), root)?;
+    blocking(move || {
+        let moved = move_entry_sync(&app.state::<AppState>(), &keeper, root, path, dest_dir);
+        tell_history(&app, &keeper);
+        moved
+    })
+    .await
 }
 
-fn move_entry_sync(state: &AppState, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
+fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
     if path.is_empty() {
         return Err("Cannot move library root".into());
     }
@@ -666,7 +696,7 @@ fn move_entry_sync(state: &AppState, root: u32, path: String, dest_dir: String) 
     let db = state.db(root)?;
     let mut conn = lock(&db);
     db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
-    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir).unwrap_or(0);
+    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
     let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
     Ok(RenameResult {
         path: new_rel,
@@ -1070,7 +1100,9 @@ pub async fn search_sheet(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn write_sheet(
+    app: AppHandle,
     state: State<'_, AppState>,
     cache: State<'_, Arc<sheets::SheetCache>>,
     root: u32,
@@ -1081,21 +1113,32 @@ pub async fn write_sheet(
 ) -> R<String> {
     let loc = state.loc(root)?;
     let cache = cache.inner().clone();
+    let keeper = keeper(&state, root)?;
     blocking_heavy(move || {
-        let stored = loc.read(&path)?;
-        let edited = sheets::apply_edits(Path::new(&path), &stored, &edits)?;
-        // The user's cells in a new file next to it (after a conflict).
-        if let Some(copy) = copy_to {
-            return loc.save(&copy, &edited, Some(""));
-        }
-        fsutil::check_version(&stored, &edited, Some(&expected))?;
-        let version = loc.save(&path, &edited, Some(&fsutil::version(&stored)))?;
-        if let Loc::Local(root) = &loc {
+        let in_place = copy_to.is_none();
+        let saved = write_sheet_sync(&loc, &keeper, &path, &edits, &expected, copy_to);
+        tell_history(&app, &keeper);
+        let version = saved?;
+        if let (true, Loc::Local(root)) = (in_place, &loc) {
             cache.invalidate(&crate::state::safe_join(root, &path)?);
         }
         Ok(version)
     })
     .await
+}
+
+fn write_sheet_sync(loc: &Loc, keeper: &Keeper, path: &str, edits: &[SheetEdit], expected: &str, copy_to: Option<String>) -> R<String> {
+    let stored = loc.read(path)?;
+    let edited = sheets::apply_edits(Path::new(path), &stored, edits)?;
+    // The user's cells in a new file next to it (after a conflict).
+    if let Some(copy) = copy_to {
+        return loc.save(&copy, &edited, Some(""));
+    }
+    fsutil::check_version(&stored, &edited, Some(expected))?;
+    let stored_version = fsutil::version(&stored);
+    let version = loc.save(path, &edited, Some(&stored_version))?;
+    keeper.replaced(path, &stored, &edited, Some(&stored_version));
+    Ok(version)
 }
 
 #[tauri::command]
@@ -1230,23 +1273,32 @@ pub async fn latex_target(state: State<'_, AppState>, jobs: State<'_, std::sync:
 /// Add `path` to the main file `main` with an `\input`, `\include` or `\subfile` line.
 /// Returns the new line's place.
 #[tauri::command]
-pub async fn latex_add_include(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, main: String, path: String) -> R<SourceLoc> {
+pub async fn latex_add_include(app: AppHandle, state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, main: String, path: String) -> R<SourceLoc> {
     let loc = state.loc(root)?;
     let jobs = jobs.inner().clone();
+    let keeper = keeper(&state, root)?;
     blocking(move || {
         let library_root = loc.work_root().canonicalize().map_err(e)?;
         let index = jobs.roots.index(&library_root, &main, texroot::Refresh::Changed);
         if index.reached(&main).contains(&path) {
             return Err(format!("{main} already includes this file"));
         }
-        let bytes = loc.read(&main)?;
-        let version = fsutil::version(&bytes);
-        let text = String::from_utf8(bytes).map_err(|_| format!("{main} is not UTF-8 text"))?;
-        let (new, line) = texroot::insert_include(&text, &index.include_line(&main, &path));
-        loc.save(&main, new.as_bytes(), Some(&version))?;
-        Ok(SourceLoc { path: main, line })
+        let added = add_include_sync(&loc, &keeper, &main, &index.include_line(&main, &path));
+        tell_history(&app, &keeper);
+        Ok(SourceLoc { line: added?, path: main })
     })
     .await
+}
+
+/// Put `include` into the file `main`; returns its line.
+fn add_include_sync(loc: &Loc, keeper: &Keeper, main: &str, include: &str) -> R<u32> {
+    let bytes = loc.read(main)?;
+    let version = fsutil::version(&bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{main} is not UTF-8 text"))?;
+    let (new, line) = texroot::insert_include(text, include);
+    loc.save(main, new.as_bytes(), Some(&version))?;
+    keeper.replaced(main, &bytes, new.as_bytes(), Some(&version));
+    Ok(line)
 }
 
 /// Fetch what a LaTeX document in an SSH library needs: every LaTeX source, to find the main
@@ -1596,6 +1648,7 @@ pub async fn get_file_note(state: State<'_, AppState>, root: u32, path: String) 
 
 #[tauri::command]
 pub async fn save_file_note(
+    app: AppHandle,
     state: State<'_, AppState>,
     root: u32,
     path: String,
@@ -1604,13 +1657,26 @@ pub async fn save_file_note(
     let root_path = state.meta_root(root)?;
     let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
     let db = state.db(root)?;
+    let keeper = keeper(&state, root)?;
     blocking(move || {
-        let mut conn = lock(&db);
-        let stored = db::save_file_note(&mut conn, &path, &body).map_err(e)?;
-        let _ = meta_sync::sync_file_sidecar(&root_path, &conn, &path, adjacent);
-        Ok(stored)
+        let stored = save_note_sync(&db, &keeper, &root_path, &path, &body, adjacent);
+        tell_history(&app, &keeper);
+        stored
     })
     .await
+}
+
+fn save_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root: &Path, path: &str, body: &str, adjacent: bool) -> R<bool> {
+    let (old, stored) = {
+        let mut conn = lock(db);
+        // The note is only in the database, so its old text comes from there.
+        let old = db::get_file_note(&conn, path).unwrap_or_default();
+        let stored = db::save_file_note(&mut conn, path, body).map_err(e)?;
+        let _ = meta_sync::sync_file_sidecar(meta_root, &conn, path, adjacent);
+        (old, stored)
+    };
+    keeper.note_replaced(path, &old, if stored { body } else { "" });
+    Ok(stored)
 }
 
 #[tauri::command]
@@ -1783,19 +1849,29 @@ pub async fn update_note_property(
     key: String,
     value: String,
 ) -> R<()> {
-    blocking(move || update_note_property_sync(&app.state::<AppState>(), root, path, key, value)).await
+    let keeper = keeper(&app.state::<AppState>(), root)?;
+    blocking(move || {
+        let updated = update_note_property_sync(&app.state::<AppState>(), &keeper, root, path, key, value);
+        tell_history(&app, &keeper);
+        updated
+    })
+    .await
 }
 
-fn update_note_property_sync(state: &AppState, root: u32, path: String, key: String, value: String) -> R<()> {
+fn update_note_property_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, key: String, value: String) -> R<()> {
     if let Some(lib) = state.remote(root) {
         // Edit the fetched copy, then send Markdown files (frontmatter) back.
         let local = lib.stage(&path)?;
-        let before = fsutil::version(&fs::read(&local).map_err(e)?);
+        let old = fs::read(&local).map_err(e)?;
+        let before = fsutil::version(&old);
         let db = state.db(root)?;
         let conn = lock(&db);
-        views::update_note_property(&conn, &lib.files_dir(), &path, &key, &value, false)?;
+        // No keeper here: this is the fetched copy, and the file is replaced by the save below.
+        views::update_note_property(&conn, &lib.files_dir(), &path, &key, &value, false, None)?;
         if library::kind_of(&local) == "markdown" {
-            lib.save(&path, &fs::read(&local).map_err(e)?, Some(&before))?;
+            let new = fs::read(&local).map_err(e)?;
+            lib.save(&path, &new, Some(&before))?;
+            keeper.replaced(&path, &old, &new, Some(&before));
         }
         return Ok(());
     }
@@ -1803,7 +1879,7 @@ fn update_note_property_sync(state: &AppState, root: u32, path: String, key: Str
     let adjacent = state.adjacent_sidecars();
     let db = state.db(root)?;
     let conn = lock(&db);
-    views::update_note_property(&conn, &root_path, &path, &key, &value, adjacent)
+    views::update_note_property(&conn, &root_path, &path, &key, &value, adjacent, Some(keeper))
 }
 
 #[tauri::command]
@@ -1939,22 +2015,29 @@ pub async fn sheet_range_to_latex(
 
 #[tauri::command]
 pub async fn refresh_latex_tables(
+    app: AppHandle,
     state: State<'_, AppState>,
     root: u32,
     path: String,
 ) -> R<LatexTableRefreshResult> {
+    let keeper = keeper(&state, root)?;
     match state.loc(root)? {
         Loc::Local(root_path) => {
             let _ = state.resolve(root, &path)?;
-            sheets::refresh_latex_tables(&root_path, &path)
+            let refreshed = sheets::refresh_latex_tables(&root_path, &path, Some(&keeper));
+            tell_history(&app, &keeper);
+            refreshed
         }
         Loc::Remote(lib) => blocking(move || {
             // Work on fetched copies of the whole library's spreadsheets, then send the .tex back.
             lib.stage_dir("", 64 * 1024 * 1024, 512 * 1024 * 1024)?;
-            let before = fsutil::version(&fs::read(lib.stage(&path)?).map_err(e)?);
-            let res = sheets::refresh_latex_tables(&lib.files_dir(), &path)?;
+            let old = fs::read(lib.stage(&path)?).map_err(e)?;
+            let before = fsutil::version(&old);
+            let res = sheets::refresh_latex_tables(&lib.files_dir(), &path, None)?;
             if res.updated_count > 0 {
                 lib.save(&path, res.content.as_bytes(), Some(&before))?;
+                keeper.replaced(&path, &old, res.content.as_bytes(), Some(&before));
+                tell_history(&app, &keeper);
             }
             Ok(res)
         })
@@ -1977,6 +2060,7 @@ pub async fn nb_read(state: State<'_, AppState>, root: u32, path: String) -> R<N
 
 #[tauri::command]
 pub async fn nb_write(
+    app: AppHandle,
     state: State<'_, AppState>,
     root: u32,
     path: String,
@@ -1984,7 +2068,17 @@ pub async fn nb_write(
     expected: String,
 ) -> R<String> {
     let loc = state.loc(root)?;
-    blocking(move || loc.save(&path, notebook::to_text(&notebook)?.as_bytes(), Some(&expected))).await
+    let keeper = keeper(&state, root)?;
+    blocking(move || {
+        let saved = nb_write_sync(&loc, &keeper, &path, &notebook, &expected);
+        tell_history(&app, &keeper);
+        saved
+    })
+    .await
+}
+
+fn nb_write_sync(loc: &Loc, keeper: &Keeper, path: &str, notebook: &serde_json::Value, expected: &str) -> R<String> {
+    keeper.save(loc, path, notebook::to_text(notebook)?.as_bytes(), Some(expected))
 }
 
 #[tauri::command]
@@ -2202,6 +2296,7 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::testing::Kept;
 
     #[test]
     fn an_upload_plan_has_hidden_files_and_names_what_it_cannot_send() {
@@ -2349,5 +2444,62 @@ mod tests {
         let (file_name, content) = build_note_file("Q&A", "txt");
         assert_eq!(file_name, "Q&A.txt");
         assert_eq!(content, "");
+    }
+
+    #[test]
+    fn sheet_notebook_and_include_writers_keep_what_they_replace() {
+        let dir = fsutil::tests::temp_dir("writers");
+        let loc = Loc::Local(dir.clone());
+        let kept = Kept::new(&dir);
+        let keeper = &kept.keeper;
+        let read = |f: &str| fs::read(dir.join(f)).unwrap();
+        let version = |f: &str| fsutil::version(&read(f));
+        let conflict = |err: String| assert!(err.starts_with(notedeck_types::CONFLICT_PREFIX), "{err}");
+
+        fs::write(dir.join("t.csv"), "a,b\n").unwrap();
+        let edits = [SheetEdit { sheet: String::new(), r: 0, c: 0, value: "z".into() }];
+        conflict(write_sheet_sync(&loc, keeper, "t.csv", &edits, "stale", None).unwrap_err());
+        write_sheet_sync(&loc, keeper, "t.csv", &edits, "stale", Some("copy.csv".into())).unwrap();
+        assert!(kept.of("t.csv").is_empty() && kept.of("copy.csv").is_empty(), "refused, and a new file");
+        write_sheet_sync(&loc, keeper, "t.csv", &edits, &version("t.csv"), None).unwrap();
+        assert_eq!(kept.of("t.csv"), [b"a,b\n".to_vec()]);
+        assert_eq!(read("t.csv"), b"z,b\n");
+
+        let old = r#"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#;
+        fs::write(dir.join("n.ipynb"), old).unwrap();
+        let next = serde_json::json!({"cells": [], "metadata": {"x": 1}, "nbformat": 4, "nbformat_minor": 5});
+        conflict(nb_write_sync(&loc, keeper, "n.ipynb", &next, "stale").unwrap_err());
+        assert!(kept.of("n.ipynb").is_empty());
+        nb_write_sync(&loc, keeper, "n.ipynb", &next, &version("n.ipynb")).unwrap();
+        assert_eq!(kept.of("n.ipynb"), [old.as_bytes().to_vec()]);
+        assert_eq!(read("n.ipynb"), notebook::to_text(&next).unwrap().into_bytes());
+
+        let tex = "\\begin{document}\n\\end{document}\n";
+        fs::write(dir.join("main.tex"), tex).unwrap();
+        add_include_sync(&loc, keeper, "main.tex", "\\input{a}").unwrap();
+        assert_eq!(kept.of("main.tex"), [tex.as_bytes().to_vec()]);
+        assert!(String::from_utf8(read("main.tex")).unwrap().contains("\\input{a}"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn companion_notes_keep_their_earlier_text_apart_from_the_file() {
+        let dir = fsutil::tests::temp_dir("note-writer");
+        fs::write(dir.join("a.pdf"), "x").unwrap();
+        let db = Mutex::new(db::open(&dir).unwrap());
+        let save = |kept: &Kept, body: &str| save_note_sync(&db, &kept.keeper, &dir, "a.pdf", body, false).unwrap();
+        let first = Kept::new(&dir);
+        assert!(save(&first, "one"));
+        assert!(first.note_of("a.pdf").is_empty(), "there was no note");
+        assert!(!save(&first, "  "), "emptied");
+        assert_eq!(first.note_of("a.pdf"), [b"one".to_vec()]);
+        assert!(first.of("a.pdf").is_empty());
+        // A history that can't be used never stops the note from being saved.
+        let broken = Kept::broken(&dir);
+        save(&broken, "two");
+        save(&broken, "three");
+        assert!(broken.keeper.take_notice().is_some());
+        assert_eq!(db::get_file_note(&lock(&db), "a.pdf").unwrap(), "three");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

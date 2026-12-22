@@ -1,10 +1,11 @@
 //! Backlinks, wikilink resolution, graph data, and atomic link rewriting on rename/move.
 
+use crate::history::{Keeper, Unkept};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use notedeck_types::{Backlink, GraphData, GraphEdge, GraphNode, ResolvedLink};
+use notedeck_types::{Backlink, CONFLICT_PREFIX, GraphData, GraphEdge, GraphNode, ResolvedLink};
 use rusqlite::{params, Connection};
 
 use crate::db;
@@ -566,13 +567,17 @@ fn rewrite_markdown_wikilinks(
 /// Rewrite incoming `[[old]]` / `![[old]]` references in Markdown files after a rename or move.
 /// Call **after** the filesystem rename and `db::rename_path(conn, old_rel, new_rel)` so paths
 /// in `files` and `links` match the live filesystem layout.
-/// Returns the number of `.md` files rewritten on disk.
+/// Returns the number of `.md` files rewritten on disk. These are files the user isn't looking
+/// at, so each is kept in the history first, and left alone if that fails. `keeper` collects the
+/// files left alone, or not writable, for the user. After a failure of the history store itself
+/// the remaining files are not tried: each attempt can wait for seconds, with `conn` locked.
 pub fn rewrite_links_on_rename(
     conn: &mut Connection,
     root_path: &Path,
     old_rel: &str,
     new_rel: &str,
     is_dir: bool,
+    keeper: Option<&Keeper>,
 ) -> Result<usize, String> {
     if old_rel == new_rel {
         return Ok(0);
@@ -645,16 +650,22 @@ pub fn rewrite_links_on_rename(
 
     let mut updated_count = 0usize;
     let mut rewritten_any = false;
+    let mut skipped_any = false;
+    let mut store_failed: Option<String> = None;
     for src_path in candidate_srcs {
         let Ok(abs) = safe_join(root_path, &src_path) else {
             continue;
         };
         let Ok(bytes) = fs::read(&abs) else {
+            skipped_any = true;
             continue;
         };
         let version = fsutil::version(&bytes);
         // Not UTF-8: rewriting it would damage it, so its links stay as they are.
-        let Ok(content) = fsutil::utf8(bytes) else { continue };
+        let Ok(content) = fsutil::utf8(bytes) else {
+            skipped_any = true;
+            continue;
+        };
         let old_src_path = new_to_old.get(&src_path).map(String::as_str).unwrap_or(&src_path);
         let (new_content, changed) = rewrite_markdown_wikilinks(
             &src_path,
@@ -670,8 +681,30 @@ pub fn rewrite_links_on_rename(
         if !changed {
             continue;
         }
-        if fsutil::save(&abs, new_content.as_bytes(), Some(&version)).is_err() {
-            continue; // one file that can't be written must not stop the others
+        if let Some(keeper) = keeper {
+            let unkept = store_failed.clone().or_else(|| {
+                let unkept = keeper.force(&src_path, content.as_bytes(), "links").err()?;
+                let store = matches!(unkept, Unkept::Store(_));
+                let reason = format!("The history can't keep the earlier content: {}", unkept.reason());
+                if store {
+                    store_failed = Some(reason.clone());
+                }
+                Some(reason)
+            });
+            if let Some(reason) = unkept {
+                keeper.links_not_updated(&src_path, &reason);
+                skipped_any = true;
+                continue;
+            }
+        }
+        // One file that can't be written must not stop the others.
+        if let Err(e) = fsutil::save(&abs, new_content.as_bytes(), Some(&version)) {
+            if let Some(keeper) = keeper {
+                let reason = if e.starts_with(CONFLICT_PREFIX) { "A file changed while it was being updated" } else { &e };
+                keeper.links_not_updated(&src_path, reason);
+            }
+            skipped_any = true;
+            continue;
         }
         updated_count += 1;
         rewritten_any = true;
@@ -689,7 +722,8 @@ pub fn rewrite_links_on_rename(
         }
     }
 
-    if rewritten_any || !moved_md.is_empty() {
+    // Also after a skip: the index must show the link that is still on disk as broken.
+    if rewritten_any || skipped_any || !moved_md.is_empty() {
         indexer::resolve_all_links(conn);
     }
 
@@ -850,7 +884,7 @@ mod tests {
 
         fs::rename(root.join("notes/old.md"), root.join("notes/new.md")).unwrap();
         db::rename_path(&mut conn, "notes/old.md", "notes/new.md").unwrap();
-        let updated = rewrite_links_on_rename(&mut conn, &root, "notes/old.md", "notes/new.md", false).unwrap();
+        let updated = rewrite_links_on_rename(&mut conn, &root, "notes/old.md", "notes/new.md", false, None).unwrap();
         assert_eq!(updated, 1);
 
         let after = fs::read_to_string(root.join("ref.md")).unwrap();
@@ -888,12 +922,165 @@ mod tests {
 
         fs::rename(root.join("olddir"), root.join("newdir")).unwrap();
         db::rename_path(&mut conn, "olddir", "newdir").unwrap();
-        let updated = rewrite_links_on_rename(&mut conn, &root, "olddir", "newdir", true).unwrap();
+        let updated = rewrite_links_on_rename(&mut conn, &root, "olddir", "newdir", true, None).unwrap();
         assert_eq!(updated, 1);
 
         let after = fs::read_to_string(root.join("index.md")).unwrap();
         assert_eq!(after, "Doc [[newdir/spec#Overview|Spec]] and ![[newdir/fig.png]].\n");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `ref.md` and `huge.md` link to `old.md`, which has been renamed to `new.md`.
+    fn renamed_library(tag: &str) -> (PathBuf, std::sync::Arc<std::sync::Mutex<Connection>>) {
+        let root = temp_dir(tag);
+        fs::write(root.join("old.md"), "# Old\n").unwrap();
+        fs::write(root.join("ref.md"), "See [[old]].\n").unwrap();
+        fs::write(root.join("huge.md"), format!("See [[old]].\n{}\n", "x".repeat(200))).unwrap();
+        let db = index_all(&root);
+        fs::rename(root.join("old.md"), root.join("new.md")).unwrap();
+        db::rename_path(&mut db.lock().unwrap(), "old.md", "new.md").unwrap();
+        (root, db)
+    }
+
+    #[test]
+    fn rewritten_files_are_kept_first() {
+        let (root, db) = renamed_library("kept");
+        let kept = crate::history::testing::Kept::new(&root);
+        let mut conn = db.lock().unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&kept.keeper)).unwrap(), 2);
+        assert_eq!(kept.of("ref.md"), [b"See [[old]].\n".to_vec()]);
+        assert_eq!(kept.reasons("ref.md"), ["links"]);
+        assert!(kept.keeper.take_notice().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_kept_is_not_rewritten() {
+        let (root, db) = renamed_library("unkept");
+        // `huge.md` alone is over the history's size limit.
+        let store = temp_dir("unkept-store");
+        let history = std::sync::Arc::new(crate::history::History::new(store.join("history")));
+        let limits = crate::history::Limits { days: 0, max_bytes: 100 };
+        let keeper = Keeper::new(&history, &root.to_string_lossy(), limits, 1_700_000_000);
+        let huge = fs::read(root.join("huge.md")).unwrap();
+        let mut conn = db.lock().unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&keeper)).unwrap(), 1);
+        assert_eq!(fs::read(root.join("huge.md")).unwrap(), huge);
+        assert_eq!(fs::read_to_string(root.join("ref.md")).unwrap(), "See [[new]].\n");
+        let told = keeper.take_notice().unwrap();
+        assert!(told.contains("Links in 1 file was not updated: huge.md."), "{told}");
+        assert!(told.contains("size limit"), "{told}");
+        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&store); // a background prune may still be at work
+    }
+
+    #[test]
+    fn a_broken_history_leaves_the_referring_files_untouched() {
+        let (root, db) = renamed_library("broken");
+        let kept = crate::history::testing::Kept::broken(&root);
+        let mut conn = db.lock().unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&kept.keeper)).unwrap(), 0);
+        assert_eq!(fs::read_to_string(root.join("ref.md")).unwrap(), "See [[old]].\n");
+        assert!(kept.keeper.take_notice().unwrap().contains("Links in 2 files were not updated: huge.md, ref.md."));
+        assert!(root.join("new.md").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_rename_reports_the_files_it_left_whatever_was_shown_before() {
+        let root = temp_dir("every-time");
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(format!("{name}.md")), "# Target\n").unwrap();
+            fs::write(root.join(format!("to-{name}.md")), format!("See [[{name}]].\n")).unwrap();
+        }
+        let db = index_all(&root);
+        let mut conn = db.lock().unwrap();
+        let mut rename = |name: &str, keeper: &Keeper| {
+            let (old, new) = (format!("{name}.md"), format!("{name}2.md"));
+            fs::rename(root.join(&old), root.join(&new)).unwrap();
+            db::rename_path(&mut conn, &old, &new).unwrap();
+            assert_eq!(rewrite_links_on_rename(&mut conn, &root, &old, &new, false, Some(keeper)).unwrap(), 0);
+        };
+        let kept = crate::history::testing::Kept::broken(&root);
+        kept.keeper.replaced("to-a.md", b"before", b"after", None);
+        assert!(kept.keeper.take_notice().unwrap().contains("saved"), "the once-a-session warning");
+        for name in ["a", "b"] {
+            let keeper = kept.next_command();
+            rename(name, &keeper);
+            let told = keeper.take_notice().unwrap();
+            assert!(told.contains(&format!("1 file was not updated: to-{name}.md.")) && !told.contains("saved"), "{told}");
+            assert!(keeper.take_notice().is_none());
+        }
+        // A command with both kinds of message shows both.
+        let other = crate::history::testing::Kept::broken(&root);
+        other.keeper.replaced("to-c.md", b"before", b"after", None);
+        rename("c", &other.keeper);
+        let told = other.keeper.take_notice().unwrap();
+        assert!(told.contains("saved") && told.contains("to-c.md."), "{told}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_links_message_leaves_the_session_warning_for_later() {
+        let root = temp_dir("flag");
+        let kept = crate::history::testing::Kept::broken(&root);
+        kept.keeper.links_not_updated("x.md", "why");
+        assert!(kept.keeper.take_notice().is_some());
+        kept.keeper.replaced("a.md", b"before", b"after", None);
+        assert!(kept.keeper.take_notice().unwrap().contains("saved"));
+        for n in 1..=5 {
+            kept.keeper.links_not_updated(&format!("{n}.md"), "why");
+        }
+        let told = kept.keeper.take_notice().unwrap();
+        assert!(told.contains("5 files were not updated: 1.md, 2.md, 3.md and 2 more."), "{told}");
+        assert_eq!(told.matches("why").count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failing_store_stops_the_attempts() {
+        let (root, db) = renamed_library("stop");
+        let kept = crate::history::testing::Kept::new(&root);
+        // Only the first file (`huge.md`) can't be stored; `ref.md` could be, if it were tried.
+        kept.refuse(&fs::read(root.join("huge.md")).unwrap());
+        let mut conn = db.lock().unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&kept.keeper)).unwrap(), 0);
+        assert!(kept.of("ref.md").is_empty());
+        assert!(kept.keeper.take_notice().unwrap().contains("2 files"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_written_is_reported_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, db) = renamed_library("read-only");
+        fs::set_permissions(root.join("ref.md"), fs::Permissions::from_mode(0o444)).unwrap();
+        let kept = crate::history::testing::Kept::new(&root);
+        let mut conn = db.lock().unwrap();
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&kept.keeper)).unwrap(), 1);
+        let told = kept.keeper.take_notice().unwrap();
+        assert!(told.contains("not updated: ref.md.") && told.contains("read-only"), "{told}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn links_to_a_renamed_image_are_resolved_again_after_a_skip() {
+        let root = temp_dir("image-skip");
+        fs::write(root.join("img.png"), b"\x89PNG").unwrap();
+        fs::write(root.join("ref.md"), "![[img.png]]\n").unwrap();
+        let db = index_all(&root);
+        fs::rename(root.join("img.png"), root.join("photo.png")).unwrap();
+        let mut conn = db.lock().unwrap();
+        db::rename_path(&mut conn, "img.png", "photo.png").unwrap();
+        let intact = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM links WHERE src_path = 'ref.md' AND dst_path = 'photo.png'", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(intact(&conn), 1, "the rename carried the destination along");
+        let kept = crate::history::testing::Kept::broken(&root);
+        assert_eq!(rewrite_links_on_rename(&mut conn, &root, "img.png", "photo.png", false, Some(&kept.keeper)).unwrap(), 0);
+        assert_eq!(intact(&conn), 0);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

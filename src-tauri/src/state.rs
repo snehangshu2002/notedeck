@@ -225,6 +225,19 @@ impl Loc {
         }
     }
 
+    /// `save` that also returns what was stored just before (`None`: no file, or it could not
+    /// be read), for the version history. An SSH file is read only once.
+    pub fn save_replacing(&self, rel: &str, data: &[u8], expected: Option<&str>) -> Result<(String, Option<Vec<u8>>), String> {
+        match self {
+            Loc::Local(root) => {
+                // Reading is for the history only: the save does its own check.
+                let old = fsutil::read_opt(&safe_join(root, rel)?).ok().flatten();
+                Ok((self.save(rel, data, expected)?, old))
+            }
+            Loc::Remote(r) => r.save_replacing(rel, data, expected),
+        }
+    }
+
     /// `save` for text, refusing to replace a file that isn't UTF-8: the editor only had an
     /// approximation of it.
     ///

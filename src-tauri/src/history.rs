@@ -3,7 +3,8 @@
 //!
 //! `index.db` says which file had which content when; the content is in `blobs/<aa>/<sha256>`,
 //! stored once however many versions have it. A version points to a file id, never to a path, so
-//! a rename or move only changes the `files` row.
+//! a rename or move only changes the `files` row. A companion note is not a file, but its history
+//! is kept the same way: under its file's path, in another `part`.
 //!
 //! Two app processes may use the store at once, so nothing about it is cached in memory:
 //! * A blob is written before the row that names it. A leftover blob is harmless.
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
-use notedeck_types::{Config, HistoryVersion};
+use notedeck_types::{Config, HistoryVersion, CONFLICT_PREFIX};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
@@ -35,6 +36,9 @@ const PRUNE_EVERY_SECS: i64 = 10 * 60;
 const ORPHAN_SECS: i64 = 60 * 60;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 const SCHEMA_VERSION: i64 = 1;
+/// `files.part`: the file itself, or its companion note.
+const FILE: &str = "";
+const NOTE: &str = "note";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
@@ -124,10 +128,14 @@ fn immediate(conn: &mut Connection) -> Result<Transaction<'_>, String> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)
 }
 
-fn live_file(conn: &Connection, library: &str, path: &str) -> Result<Option<i64>, String> {
-    conn.query_row("SELECT id FROM files WHERE library = ?1 AND path = ?2 AND trashed IS NULL", params![library, path], |r| r.get(0))
-        .optional()
-        .map_err(db_err)
+fn live_file(conn: &Connection, library: &str, path: &str, part: &str) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT id FROM files WHERE library = ?1 AND path = ?2 AND part = ?3 AND trashed IS NULL",
+        params![library, path, part],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)
 }
 
 impl History {
@@ -176,10 +184,11 @@ impl History {
                              id INTEGER PRIMARY KEY AUTOINCREMENT,
                              library TEXT NOT NULL,
                              path TEXT NOT NULL,
+                             part TEXT NOT NULL DEFAULT '',
                              trashed INTEGER,
                              mtime INTEGER,
                              size INTEGER);
-                         CREATE UNIQUE INDEX files_live ON files(library, path) WHERE trashed IS NULL;
+                         CREATE UNIQUE INDEX files_live ON files(library, path, part) WHERE trashed IS NULL;
                          CREATE TABLE versions(
                              id INTEGER PRIMARY KEY AUTOINCREMENT,
                              file INTEGER NOT NULL REFERENCES files(id),
@@ -217,11 +226,12 @@ impl History {
         restrict(&path, 0o600)
     }
 
-    fn add(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, ordinary: bool) -> Result<Option<i64>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn add(&self, library: &str, rel: &str, part: &str, bytes: &[u8], reason: &str, now: i64, ordinary: bool) -> Result<Option<i64>, String> {
         let rel = rel_key(rel)?;
         let mut conn = self.open()?;
         if ordinary {
-            if let Some(file) = live_file(&conn, library, &rel)? {
+            if let Some(file) = live_file(&conn, library, &rel, part)? {
                 let last = self.session().taken.get(&file).copied();
                 if last.is_some_and(|t| (0..EVERY_SECS).contains(&(now - t))) {
                     return Ok(None);
@@ -231,10 +241,10 @@ impl History {
         let hash = hash_of(bytes);
         self.write_blob(&hash, bytes)?;
         let tx = immediate(&mut conn)?;
-        let file = match live_file(&tx, library, &rel)? {
+        let file = match live_file(&tx, library, &rel, part)? {
             Some(id) => id,
             None => {
-                tx.execute("INSERT INTO files(library, path) VALUES (?1, ?2)", params![library, rel]).map_err(db_err)?;
+                tx.execute("INSERT INTO files(library, path, part) VALUES (?1, ?2, ?3)", params![library, rel, part]).map_err(db_err)?;
                 tx.last_insert_rowid()
             }
         };
@@ -273,20 +283,23 @@ impl History {
         if std::mem::replace(&mut session.told, true) {
             return None;
         }
-        Some(format!(
-            "Your file was saved, but NoteDeck could not keep its previous version in the history.\n\n{what}: {err}"
-        ))
+        Some(format!("Your file was saved, but NoteDeck could not keep its previous version in the history.\n\n{what}: {err}"))
+    }
+
+    #[cfg(test)]
+    pub fn snapshot(&self, library: &str, rel: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
+        self.snapshot_part(library, rel, FILE, bytes, now, limits)
     }
 
     /// Keep `bytes` as the earlier content of a file, unless this session did so in the last
     /// five minutes. If the newest version already holds them, no version is added. Never fails: the save it goes
     /// with must not depend on it.
-    pub fn snapshot(&self, library: &str, rel: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
+    fn snapshot_part(&self, library: &str, rel: &str, part: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
         if limits.too_big(bytes.len()) {
             eprintln!("history: {rel}: larger than the whole size limit, not kept");
             return Ordinary::default();
         }
-        match self.add(library, rel, bytes, "save", now, true) {
+        match self.add(library, rel, part, bytes, "save", now, true) {
             Ok(taken) => Ordinary { taken, notice: None },
             Err(e) => Ordinary { taken: None, notice: self.failed(rel, &e) },
         }
@@ -294,16 +307,25 @@ impl History {
 
     /// Keep `bytes` now, whatever was kept before. `Err` when that isn't possible, so that the
     /// caller can stop instead of destroying the only copy.
-    #[allow(dead_code)] // B2: before a restore, "Keep mine", git pull/discard and bulk changes.
     pub fn snapshot_forced(&self, library: &str, rel: &str, bytes: &[u8], reason: &str, now: i64, limits: Limits) -> Result<i64, String> {
         if limits.too_big(bytes.len()) {
             return Err(format!("{rel} is larger than the whole history size limit"));
         }
-        self.add(library, rel, bytes, reason, now, false)?.ok_or_else(|| "No version was added".into())
+        self.add(library, rel, FILE, bytes, reason, now, false)?.ok_or_else(|| "No version was added".into())
     }
 
     /// The versions of a file, newest first (in the order they were made, whatever the clock said).
     pub fn list(&self, library: &str, rel: &str) -> Result<Vec<HistoryVersion>, String> {
+        self.list_part(library, rel, FILE)
+    }
+
+    /// The versions of a file's companion note, newest first.
+    #[allow(dead_code)] // B4: the history of companion notes.
+    pub fn list_note(&self, library: &str, rel: &str) -> Result<Vec<HistoryVersion>, String> {
+        self.list_part(library, rel, NOTE)
+    }
+
+    fn list_part(&self, library: &str, rel: &str, part: &str) -> Result<Vec<HistoryVersion>, String> {
         let rel = rel_key(rel)?;
         if !self.index_path().try_exists().map_err(|e| e.to_string())? {
             return Ok(Vec::new());
@@ -312,12 +334,12 @@ impl History {
         let mut stmt = conn
             .prepare(
                 "SELECT v.id, v.time, v.size, v.reason FROM versions v JOIN files f ON f.id = v.file
-                 WHERE f.library = ?1 AND f.path = ?2 AND f.trashed IS NULL
+                 WHERE f.library = ?1 AND f.path = ?2 AND f.part = ?3 AND f.trashed IS NULL
                  ORDER BY v.id DESC",
             )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![library, rel], |r| {
+            .query_map(params![library, rel, part], |r| {
                 Ok(HistoryVersion { id: r.get(0)?, time: r.get(1)?, size: r.get::<_, i64>(2)? as u64, reason: r.get(3)? })
             })
             .map_err(db_err)?;
@@ -340,7 +362,8 @@ impl History {
         Ok(bytes)
     }
 
-    /// Move the history of a file, or of everything in a folder, to its new path. Call it only
+    /// Move the history of a file, or of everything in a folder, to its new path, companion notes
+    /// included. Call it only
     /// after the rename itself succeeded: whatever was at the destination is then gone, so its
     /// history (for a folder, everything under it) is set aside as trashed, also when the
     /// source has none.
@@ -473,40 +496,243 @@ impl History {
     }
 }
 
-/// Save the text of an editor, keeping what it replaces. Returns the new version of the file and,
-/// if the history failed, a message for the user. `root` is the library's configured path.
-#[allow(clippy::too_many_arguments)]
-pub fn save_text(
-    history: &Arc<History>,
-    loc: &Loc,
-    root: &str,
-    rel: &str,
-    text: &str,
-    expected: Option<&str>,
-    now: i64,
-    limits: Limits,
-) -> Result<(String, Option<String>), String> {
-    // A refused save returns here: nothing is kept and the five minutes are not used up.
-    let (version, old) = loc.save_text_replacing(rel, text, expected)?;
-    let Some(old) = old.filter(|o| o != text.as_bytes()) else { return Ok((version, None)) };
-    if !was_replaced(&old, expected) {
-        eprintln!("history: {rel}: changed while it was being saved, earlier version not kept");
-        return Ok((version, None));
+/// Why `Keeper::force` could not keep a file.
+#[derive(Debug)]
+pub enum Unkept {
+    /// This file alone is over the size limit; others can still be kept.
+    TooLarge(String),
+    /// The store can't be used, so there is no point in trying the next file.
+    Store(String),
+}
+
+impl Unkept {
+    pub fn reason(self) -> String {
+        match self {
+            Unkept::TooLarge(e) | Unkept::Store(e) => e,
+        }
     }
-    let kept = match library_key(root) {
-        Ok(library) => history.snapshot(&library, rel, &old, now, limits),
-        Err(e) => Ordinary { taken: None, notice: history.failed(rel, &e) },
+}
+
+/// The files a rename or move left without their new links, in one message.
+fn unlinked_message(skipped: &[(String, String)]) -> Option<String> {
+    const NAMES: usize = 3;
+    if skipped.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = skipped.iter().take(NAMES).map(|(rel, _)| rel.as_str()).collect();
+    let more = match skipped.len().saturating_sub(NAMES) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
     };
-    if kept.taken.is_some() && history.prune_due(now) {
-        history.prune_in_background(now, limits, kept.taken);
+    let mut reasons: Vec<&str> = Vec::new();
+    for (_, reason) in skipped {
+        if reasons.len() < NAMES && !reasons.contains(&reason.as_str()) {
+            reasons.push(reason);
+        }
     }
-    Ok((version, kept.notice))
+    let files = if skipped.len() == 1 { "1 file was".to_string() } else { format!("{} files were", skipped.len()) };
+    Some(format!(
+        "Links in {files} not updated: {}{more}. The content was left as it was.\n\n{}",
+        names.join(", "),
+        reasons.join("\n")
+    ))
+}
+
+/// The history as a writer of one library's files sees it: a command makes one and hands it to
+/// whatever writes. Clones share the message for the user, which the command shows afterwards.
+/// `rel` is always the library-relative path of the file that is written.
+#[derive(Clone)]
+pub struct Keeper {
+    history: Arc<History>,
+    library: Result<String, String>,
+    limits: Limits,
+    now: i64,
+    notice: Arc<Mutex<Option<String>>>,
+    /// (file, why) for each file whose links were not updated.
+    unlinked: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Keeper {
+    /// `root` is the library's configured path, not an SSH library's local folder.
+    pub fn new(history: &Arc<History>, root: &str, limits: Limits, now: i64) -> Keeper {
+        Keeper { history: history.clone(), library: library_key(root), limits, now, notice: Arc::default(), unlinked: Arc::default() }
+    }
+
+    /// Something to tell the user once the command is done: history failed, for the first time
+    /// this session, and/or links were not updated (every time).
+    pub fn take_notice(&self) -> Option<String> {
+        let history = self.notice.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let links = unlinked_message(&std::mem::take(&mut *self.unlinked.lock().unwrap_or_else(|e| e.into_inner())));
+        match (history, links) {
+            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn tell(&self, message: Option<String>) {
+        if let Some(message) = message {
+            *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+        }
+    }
+
+    /// After a save that went through with `expected`: keep what it replaced (an ordinary
+    /// snapshot). Never fails.
+    pub fn replaced(&self, rel: &str, old: &[u8], new: &[u8], expected: Option<&str>) {
+        if old == new {
+            return;
+        }
+        if !was_replaced(old, expected) {
+            eprintln!("history: {rel}: changed while it was being saved, earlier version not kept");
+            return;
+        }
+        self.ordinary(rel, FILE, old);
+    }
+
+    /// After a companion note was saved: keep the text it had.
+    pub fn note_replaced(&self, rel: &str, old: &str, new: &str) {
+        if !old.is_empty() && old != new {
+            self.ordinary(rel, NOTE, old.as_bytes());
+        }
+    }
+
+    fn ordinary(&self, rel: &str, part: &str, old: &[u8]) {
+        let kept = match &self.library {
+            Ok(library) => self.history.snapshot_part(library, rel, part, old, self.now, self.limits),
+            Err(e) => Ordinary { taken: None, notice: self.history.failed(rel, e) },
+        };
+        self.prune_after(kept.taken);
+        self.tell(kept.notice);
+    }
+
+    fn prune_after(&self, taken: Option<i64>) {
+        if taken.is_some() && self.history.prune_due(self.now) {
+            self.history.prune_in_background(self.now, self.limits, taken);
+        }
+    }
+
+    /// Keep `bytes` now, before something that must not happen if this fails.
+    pub fn force(&self, rel: &str, bytes: &[u8], reason: &str) -> Result<(), Unkept> {
+        let library = self.library.as_ref().map_err(|e| Unkept::Store(e.clone()))?;
+        let taken = self.history.snapshot_forced(library, rel, bytes, reason, self.now, self.limits).map_err(|e| {
+            if self.limits.too_big(bytes.len()) {
+                Unkept::TooLarge(e)
+            } else {
+                Unkept::Store(e)
+            }
+        })?;
+        self.prune_after(Some(taken));
+        Ok(())
+    }
+
+    /// A file that should have got new links was left as it is.
+    pub fn links_not_updated(&self, rel: &str, reason: &str) {
+        eprintln!("links: {rel}: not updated: {reason}");
+        self.unlinked.lock().unwrap_or_else(|e| e.into_inner()).push((rel.to_string(), reason.to_string()));
+    }
+
+    /// Before the user's text replaces a version of the file they were asked about ("Keep
+    /// mine"). `Err` means: don't save. `CONFLICT_PREFIX` if the disk has another version by now.
+    pub fn keep_disk(&self, loc: &Loc, rel: &str, version: &str) -> Result<(), String> {
+        let Some(current) = loc.read_opt(rel)? else { return Ok(()) };
+        let now = fsutil::version(&current);
+        if now != version {
+            return Err(format!("{CONFLICT_PREFIX}{now}"));
+        }
+        self.force(rel, &current, "keep-mine")
+            .map_err(|e| format!("NoteDeck could not keep the version on disk in the history. {}", e.reason()))
+    }
+
+    /// `Loc::save`, keeping what it replaces.
+    pub fn save(&self, loc: &Loc, rel: &str, data: &[u8], expected: Option<&str>) -> Result<String, String> {
+        // A refused save returns here: nothing is kept and the five minutes are not used up.
+        let (version, old) = loc.save_replacing(rel, data, expected)?;
+        if let Some(old) = old {
+            self.replaced(rel, &old, data, expected);
+        }
+        Ok(version)
+    }
+
+    /// Save the text of an editor, keeping what it replaces.
+    pub fn save_text(&self, loc: &Loc, rel: &str, text: &str, expected: Option<&str>) -> Result<String, String> {
+        let (version, old) = loc.save_text_replacing(rel, text, expected)?;
+        if let Some(old) = old {
+            self.replaced(rel, &old, text.as_bytes(), expected);
+        }
+        Ok(version)
+    }
 }
 
 /// After a save went through, the file had `expected` when it was replaced. If what was read
 /// before is something else, the file changed in between and `old` is not what was replaced.
 fn was_replaced(old: &[u8], expected: Option<&str>) -> bool {
     expected.is_none_or(|e| fsutil::version(old) == e)
+}
+
+/// For the tests of the writers: a keeper on a store of its own for the library `lib`, and what
+/// that store holds for one of its files (or its companion note), newest first.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub struct Kept {
+        pub history: Arc<History>,
+        pub keeper: Keeper,
+        dir: PathBuf,
+        root: String,
+        key: String,
+    }
+
+    impl Kept {
+        pub fn new(lib: &Path) -> Kept {
+            let dir = fsutil::tests::temp_dir("kept");
+            let history = Arc::new(History::new(dir.join("history")));
+            let root = lib.to_string_lossy().into_owned();
+            let keeper = Keeper::new(&history, &root, Limits { days: 0, max_bytes: 0 }, 1_700_000_000);
+            Kept { key: library_key(&root).unwrap(), history, keeper, dir, root }
+        }
+
+        /// From now on the store can't be used.
+        pub fn broken(lib: &Path) -> Kept {
+            let kept = Kept::new(lib);
+            fs::write(&kept.history.dir, "a file where the folder should be").unwrap();
+            kept
+        }
+
+        /// The keeper of another command in the same session.
+        pub fn next_command(&self) -> Keeper {
+            Keeper::new(&self.history, &self.root, Limits { days: 0, max_bytes: 0 }, 1_700_000_000)
+        }
+
+        /// Make the store fail for `bytes` alone: a file where their blob's folder should be.
+        pub fn refuse(&self, bytes: &[u8]) {
+            let folder = self.history.blob_path(&hash_of(bytes));
+            let folder = folder.parent().unwrap();
+            fs::create_dir_all(folder.parent().unwrap()).unwrap();
+            fs::write(folder, "in the way").unwrap();
+        }
+
+        fn read(&self, versions: Vec<HistoryVersion>) -> Vec<Vec<u8>> {
+            versions.iter().map(|v| self.history.read(v.id).unwrap()).collect()
+        }
+
+        pub fn of(&self, rel: &str) -> Vec<Vec<u8>> {
+            self.read(self.history.list(&self.key, rel).unwrap())
+        }
+
+        pub fn note_of(&self, rel: &str) -> Vec<Vec<u8>> {
+            self.read(self.history.list_note(&self.key, rel).unwrap())
+        }
+
+        pub fn reasons(&self, rel: &str) -> Vec<String> {
+            self.history.list(&self.key, rel).unwrap().into_iter().map(|v| v.reason).collect()
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -518,6 +744,23 @@ mod tests {
     const DAY: i64 = 86_400;
     const NONE: Limits = Limits { days: 0, max_bytes: 0 };
     const LIB: &str = "/notes";
+
+    /// An editor's save as `write_text` does it: the new version and the message for the user.
+    #[allow(clippy::too_many_arguments)]
+    fn save_text(
+        history: &Arc<History>,
+        loc: &Loc,
+        root: &str,
+        rel: &str,
+        text: &str,
+        expected: Option<&str>,
+        now: i64,
+        limits: Limits,
+    ) -> Result<(String, Option<String>), String> {
+        let keeper = Keeper::new(history, root, limits, now);
+        let version = keeper.save_text(loc, rel, text, expected)?;
+        Ok((version, keeper.take_notice()))
+    }
 
     struct Tmp(PathBuf);
 
@@ -850,5 +1093,72 @@ mod tests {
         assert_eq!(library_key(&dir).unwrap(), library_key(&format!("{dir}/")).unwrap());
         assert_eq!(library_key("ssh://me@host/~/notes/").unwrap(), "ssh://me@host/~/notes");
         assert!(rel_key("a/../b").is_err() && rel_key("").is_err());
+    }
+
+    /// A library with `a.md` holding "disk", and a keeper for it.
+    fn library(tag: &str) -> (Tmp, Arc<History>, Loc, Keeper, String) {
+        let (tmp, h) = store(tag);
+        let lib = tmp.0.join("lib");
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(lib.join("a.md"), "disk").unwrap();
+        let root = lib.to_string_lossy().into_owned();
+        let keeper = Keeper::new(&h, &root, NONE, NOW);
+        let key = library_key(&root).unwrap();
+        (tmp, h, Loc::Local(lib), keeper, key)
+    }
+
+    #[test]
+    fn saving_bytes_keeps_the_old_ones_and_a_refused_save_keeps_nothing() {
+        let (_tmp, h, loc, keeper, key) = library("keeper-save");
+        let stale = fsutil::version(b"stale");
+        assert!(keeper.save(&loc, "a.md", b"mine", Some(&stale)).unwrap_err().starts_with(CONFLICT_PREFIX));
+        keeper.save(&loc, "new.md", b"new", Some("")).unwrap();
+        keeper.save(&loc, "a.md", b"disk", Some(&fsutil::version(b"disk"))).unwrap(); // unchanged
+        assert!(h.list(&key, "a.md").unwrap().is_empty() && h.list(&key, "new.md").unwrap().is_empty());
+        keeper.save(&loc, "a.md", &[0, 159, 146, 150], Some(&fsutil::version(b"disk"))).unwrap();
+        assert_eq!(contents(&h, &key, "a.md"), ["disk"]);
+        assert!(keeper.take_notice().is_none());
+    }
+
+    #[test]
+    fn keep_mine_takes_a_forced_snapshot_of_the_version_asked_about() {
+        let (_tmp, h, loc, keeper, key) = library("keep-disk");
+        keeper.replaced("a.md", b"earlier", b"disk", None); // uses up the five minutes
+        let err = keeper.keep_disk(&loc, "a.md", &fsutil::version(b"other")).unwrap_err();
+        assert_eq!(err, format!("{CONFLICT_PREFIX}{}", fsutil::version(b"disk")));
+        assert_eq!(contents(&h, &key, "a.md"), ["earlier"], "a changed version keeps nothing");
+        keeper.keep_disk(&loc, "a.md", &fsutil::version(b"disk")).unwrap();
+        assert_eq!(contents(&h, &key, "a.md"), ["disk", "earlier"]);
+        assert_eq!(h.list(&key, "a.md").unwrap()[0].reason, "keep-mine");
+        keeper.keep_disk(&loc, "gone.md", &fsutil::version(b"disk")).unwrap();
+        assert!(h.list(&key, "gone.md").unwrap().is_empty());
+    }
+
+    #[test]
+    fn keep_mine_fails_when_the_history_is_broken() {
+        let (_tmp, h, loc, keeper, _key) = library("keep-disk-broken");
+        fs::write(&h.dir, "a file where the folder should be").unwrap();
+        let err = keeper.keep_disk(&loc, "a.md", &fsutil::version(b"disk")).unwrap_err();
+        assert!(err.contains("could not keep") && !err.starts_with(CONFLICT_PREFIX), "{err}");
+        keeper.keep_disk(&loc, "gone.md", "x").unwrap();
+    }
+
+    #[test]
+    fn a_companion_note_has_its_own_history_and_moves_with_its_file() {
+        let (_tmp, h, _loc, keeper, key) = library("note-part");
+        keeper.note_replaced("a.md", "", "first note");
+        keeper.note_replaced("a.md", "same", "same");
+        assert!(h.list_note(&key, "a.md").unwrap().is_empty());
+        keeper.replaced("a.md", b"file text", b"disk", None);
+        keeper.note_replaced("a.md", "note text", ""); // not held back by the file's snapshot
+        let notes = |rel: &str| -> Vec<String> {
+            h.list_note(&key, rel).unwrap().iter().map(|v| String::from_utf8(h.read(v.id).unwrap()).unwrap()).collect()
+        };
+        assert_eq!(contents(&h, &key, "a.md"), ["file text"]);
+        assert_eq!(notes("a.md"), ["note text"]);
+        h.rename(&key, "a.md", "b.md", NOW + 1).unwrap();
+        assert_eq!(contents(&h, &key, "b.md"), ["file text"]);
+        assert_eq!(notes("b.md"), ["note text"]);
+        assert!(h.list(&key, "a.md").unwrap().is_empty() && notes("a.md").is_empty());
     }
 }

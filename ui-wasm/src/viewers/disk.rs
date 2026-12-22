@@ -69,6 +69,11 @@ impl Disk {
         self.editable.get()
     }
 
+    /// The version of the file the editor builds on.
+    pub fn version(&self) -> String {
+        self.version.borrow().clone()
+    }
+
     /// From now on the file as it is in `version` is what the editor builds on.
     pub fn accept(&self, version: String) {
         *self.version.borrow_mut() = version;
