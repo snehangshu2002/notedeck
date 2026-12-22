@@ -56,10 +56,14 @@ pub fn start(app: AppHandle) {
         let engine = app.state::<Engine>();
         if engine.wait(&app.state::<AppState>(), || db::now() as u64, || desktop::holds_app_lock(&app)) {
             with_env(&app, &google, |env| {
-                if let Err(e) = engine.sync(env) {
+                if let Err(e) = engine.sync_all(env) {
                     eprintln!("google sync: {e}");
                 }
             });
+        } else if desktop::holds_app_lock(&app) && engine.take_calendar_request() {
+            if let Err(e) = engine.sync_calendar(&google, false) {
+                eprintln!("google calendar: {e}");
+            }
         }
     });
 }
@@ -97,7 +101,14 @@ pub async fn google_sync_now(app: AppHandle) -> R<SyncStatus> {
         if !desktop::holds_app_lock(app) {
             return Err("Another NoteDeck that is running does the syncing".into());
         }
-        with_env(app, g, |env| sync(app, env));
+        // Asked by hand: the list of calendars is read again too.
+        if let Ok(Some(gate)) = super::calendar_sync::Gate::new(g) {
+            let _ = gate.local(|s| s.set_value(&gate.sub, "cal-list-at", Some("0")));
+        }
+        // "Sync now" is for both parts.
+        with_env(app, g, |env| {
+            let _ = app.state::<Engine>().sync_all(env);
+        });
         Ok(app.state::<Engine>().status(g, &app.state::<AppState>()))
     })
     .await

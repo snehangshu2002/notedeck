@@ -292,6 +292,11 @@ fn main() {
         google::commands::google_add_to_note,
         google::commands::google_questions,
         google::commands::google_answer,
+        google::cal_commands::google_calendars,
+        google::cal_commands::google_set_calendars,
+        google::cal_commands::google_events,
+        google::cal_commands::google_event,
+        google::cal_commands::google_open_event,
         commands::reindex,
         debug_log,
     ]);
@@ -469,6 +474,11 @@ fn main() {
         google::commands::google_add_to_note,
         google::commands::google_questions,
         google::commands::google_answer,
+        google::cal_commands::google_calendars,
+        google::cal_commands::google_set_calendars,
+        google::cal_commands::google_events,
+        google::cal_commands::google_event,
+        google::cal_commands::google_open_event,
         commands::reindex,
     ]);
 

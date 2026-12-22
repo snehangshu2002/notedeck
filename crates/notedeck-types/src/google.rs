@@ -73,6 +73,9 @@ pub struct SyncStatus {
     /// Questions without an answer (`google_questions`).
     pub questions: u32,
     pub error: Option<String>,
+    /// The same two for Google Calendar, which syncs on its own.
+    pub calendar_last_sync: Option<u64>,
+    pub calendar_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

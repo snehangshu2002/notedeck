@@ -15,7 +15,15 @@ pub mod tasks_sync;
 pub mod tasks_ops;
 pub mod engine;
 pub mod commands;
+mod calendar_api;
+mod cal_store;
+mod calendar_sync;
+mod calendar_view;
+mod html_text;
+pub mod cal_commands;
 pub use sync_store::{follow_moved, follow_outside};
+#[cfg(test)]
+mod calendar_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

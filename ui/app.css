@@ -4052,8 +4052,7 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .cal { display: grid; grid-template-columns: repeat(7, minmax(92px, 1fr)); overflow-x: auto; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
 .cal-weekday, .cal-day { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .cal-weekday { padding: 4px 6px; font-size: 11px; color: var(--fg-muted); }
-.cal-day { min-height: 104px; padding: 4px; min-width: 0; }
-.cal.week .cal-day { min-height: 320px; }
+.cal-day { min-height: 104px; padding: 4px; min-width: 0; container-type: inline-size; }
 .cal-day.outside { opacity: .55; }
 .cal-day.has-note { cursor: pointer; }
 .cal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; pointer-events: none; }
@@ -4063,10 +4062,88 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .cal-task { display: flex; align-items: flex-start; gap: 4px; font-size: 12px; }
 .cal-task input { flex: none; margin: 3px 0 0; }
 .cal-text { flex: 1; min-width: 0; text-align: left; padding: 1px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cal.week .cal-text { white-space: normal; overflow-wrap: anywhere; }
 .cal-move { flex: none; padding: 0 1px; font-size: 10px; opacity: 0; }
 .cal-task:hover .cal-move, .cal-move:focus-visible { opacity: 1; }
 .cal-more { font-size: 11px; color: var(--fg-muted); padding: 0 4px; }
+.cal-state { font-size: 12px; min-height: 1em; }
+
+/* Google Calendar events. --ev is the calendar's colour: it marks, and never carries text, so
+   that the text keeps the theme's contrast. */
+.cal-event { min-width: 0; font-size: 12px; margin-bottom: 1px; }
+.cal-event button {
+  display: flex; align-items: center; gap: 4px; width: 100%; min-width: 0; padding: 1px 3px; cursor: pointer;
+  background: none; border: 0; border-radius: var(--radius-sm); color: var(--fg); text-align: left; font-size: 12px;
+}
+.cal-event button:hover { background: var(--bg-hover); }
+.cal-event.band button { border-left: 3px solid color-mix(in srgb, var(--ev) 75%, var(--fg)); background: color-mix(in srgb, var(--ev) 22%, var(--bg)); }
+.cal-event.band button:hover { background: color-mix(in srgb, var(--ev) 34%, var(--bg)); }
+.ev-dot, .ev-swatch { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: color-mix(in srgb, var(--ev) 80%, var(--fg)); }
+.cal-event .ev-time { flex: none; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.cal-event .ev-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-event.declined .ev-title, .week-event.declined .ev-title { text-decoration: line-through; color: var(--fg-muted); }
+.cal-event.declined button { opacity: .75; }
+/* In a narrow day the title matters more than the time (which the event's hint still says). */
+@container (max-width: 110px) { .cal-event .ev-time { display: none; } }
+
+/* The week: a grid of hours. One box scrolls both ways; the days' names and the all-day row
+   stay on top of it, the hours at its left. */
+.tasks-page.week-mode { height: 100%; display: flex; flex-direction: column; padding-bottom: 12px; }
+.week { flex: 1 1 auto; min-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.week-inner { min-width: 724px; }
+.week-row { display: grid; grid-template-columns: 52px repeat(7, minmax(96px, 1fr)); }
+.week-top { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: 1px solid var(--border-strong); }
+.week-gutter { position: sticky; left: 0; z-index: 3; background: var(--bg); border-right: 1px solid var(--border); }
+.week-label { font-size: 10px; color: var(--fg-muted); padding: 6px 4px; text-align: right; border-top: 1px solid var(--border); }
+.week-day { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px; min-width: 0; padding: 5px 6px; border-right: 1px solid var(--border); }
+.week-dow { font-size: 11px; color: var(--fg-muted); }
+.week-day.today .cal-number { background: var(--accent); color: #fff; }
+.week-day.today .week-dow { color: var(--accent); font-weight: 600; }
+.week-cell { min-width: 0; min-height: 30px; max-height: 132px; overflow-y: auto; padding: 3px; border-right: 1px solid var(--border); border-top: 1px solid var(--border); }
+.week-cell ul { list-style: none; margin: 0; padding: 0; }
+.week-cell .cal-text { white-space: normal; overflow-wrap: break-word; }
+/* The columns are narrow: the date button takes room only while its task is in use. */
+.week-cell .cal-move { display: none; }
+.week-cell .cal-task:hover .cal-move, .week-cell .cal-task:focus-within .cal-move { display: block; opacity: 1; }
+.week-hours { height: 1152px; }
+.week-hours .week-gutter { position: sticky; }
+.week-hour { position: absolute; right: 4px; transform: translateY(-50%); font-size: 10px; color: var(--fg-muted); white-space: nowrap; }
+.week-col {
+  position: relative; min-width: 0; border-right: 1px solid var(--border);
+  background: repeating-linear-gradient(to bottom, transparent 0, transparent 47px, var(--border) 47px, var(--border) 48px);
+}
+.week-col.today { background-color: var(--accent-soft); }
+.week-event {
+  container-type: inline-size;
+  position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; overflow: hidden;
+  padding: 1px 4px; margin: 0; text-align: left; cursor: pointer; color: var(--fg); font-size: 11.5px; line-height: 1.3;
+  background: color-mix(in srgb, var(--ev) 22%, var(--bg-elev)); border: 1px solid var(--bg);
+  border-left: 3px solid color-mix(in srgb, var(--ev) 75%, var(--fg)); border-radius: var(--radius-sm);
+}
+.week-event:hover { background: color-mix(in srgb, var(--ev) 34%, var(--bg-elev)); z-index: 2; }
+.week-event:focus-visible { z-index: 2; outline: 2px solid var(--accent); outline-offset: -2px; }
+.week-event .ev-title { flex: 0 1 auto; min-height: 0; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; }
+.week-event .ev-time { flex: none; color: var(--fg-muted); font-size: 10.5px; }
+.week-event.short { flex-direction: row; gap: 5px; }
+.week-event.short .ev-title { white-space: nowrap; text-overflow: ellipsis; }
+.week-event.declined { opacity: .7; }
+/* Side by side with others: whole words with an ellipsis rather than a letter per line. */
+@container (max-width: 70px) {
+  .week-event .ev-title { white-space: nowrap; text-overflow: ellipsis; }
+  .week-event .ev-time { display: none; }
+}
+@container (max-width: 100px) { .week-event.short .ev-time { display: none; } }
+.week-now { position: absolute; left: 0; right: 0; height: 2px; margin-top: -1px; background: var(--danger); z-index: 2; pointer-events: none; }
+.week-now::before { content: ""; position: absolute; left: -1px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+
+/* The dialog of one event. */
+.ev-when, .ev-zone, .ev-line, .ev-guest, .ev-desc { display: block; }
+.ev-when { color: var(--fg); }
+.ev-zone { font-size: 12px; }
+.ev-line { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; margin-top: 10px; }
+.ev-line > span { color: var(--fg); }
+.ev-guest em { color: var(--fg-muted); font-style: normal; font-size: 12px; }
+.ev-line .ev-swatch { margin-right: 6px; }
+.ev-desc { margin-top: 12px; max-height: 32vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Google Tasks: the sync line, the marks, sending and the questions. */
 .g-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; font-size: 12px; color: var(--fg-muted); }
@@ -4095,6 +4172,7 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .g-lists { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--border); }
 .g-lists label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .g-lists input { margin: 0; accent-color: var(--accent); }
+.g-settings-line { margin-top: 14px; }
 .q-title, .q-place, .q-text, .q-note { display: block; }
 .q-title { color: var(--fg); font-weight: 500; font-size: 14px; }
 .q-place { font-size: 11px; }

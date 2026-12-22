@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
 use crate::history::{private_dir, restrict};
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const FILE: &str = "sync.db";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +102,9 @@ impl Store {
         }
         if found < 2 {
             tx.execute_batch(super::sync_store::SCHEMA).map_err(err)?;
+        }
+        if found < 3 {
+            tx.execute_batch(super::cal_store::SCHEMA).map_err(err)?;
         }
         tx.pragma_update(None, "user_version", VERSION).map_err(err)?;
         tx.commit().map_err(err)
@@ -252,6 +255,34 @@ mod tests {
         assert_eq!(store.value("a", "k").unwrap().as_deref(), Some("v"));
         assert!(store.links("a").unwrap().is_empty() && store.lists("a").unwrap().is_empty() && store.questions("a").unwrap().is_empty());
         assert_eq!(Store::version(&store.conn).unwrap(), VERSION);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_2_database_gets_the_calendar_tables_and_keeps_its_rows() {
+        let dir = tempdir("v2");
+        let conn = Connection::open(file(&dir)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE account (
+                 sub TEXT PRIMARY KEY, email TEXT NOT NULL, scope TEXT NOT NULL,
+                 want_tasks INTEGER NOT NULL, want_calendar INTEGER NOT NULL,
+                 client_id TEXT NOT NULL, persisted INTEGER NOT NULL,
+                 reconnect INTEGER NOT NULL, current INTEGER NOT NULL);
+             CREATE TABLE kv (sub TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (sub, key));
+             INSERT INTO account VALUES ('a', 'a@example.com', 'openid', 1, 0, 'c', 1, 0, 1);
+             INSERT INTO kv VALUES ('a', 'k', 'v');",
+        )
+        .unwrap();
+        conn.execute_batch(crate::google::sync_store::SCHEMA).unwrap();
+        conn.execute("INSERT INTO lists (sub, id, title, shown, target, full_at, cursor) VALUES ('a', 'L1', 'Mine', 1, 1, 0, '')", []).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        drop(conn);
+        let store = Store::existing(&dir).unwrap().unwrap();
+        assert_eq!(store.account().unwrap(), Some(account("a")));
+        assert_eq!(store.value("a", "k").unwrap().as_deref(), Some("v"));
+        assert_eq!(store.lists("a").unwrap().len(), 1);
+        assert!(store.calendars("a").unwrap().is_empty() && store.extra_windows("a").unwrap().is_empty());
+        assert_eq!(Store::version(&store.conn).unwrap(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use notedeck_types::google::SyncStatus;
 
+use super::calendar_sync::Gate;
+use super::calendar_view::{local_offset, wall};
 use super::tasks_ops::waiting;
 use super::tasks_sync::{Env, Round};
 use super::{Error, Google};
@@ -61,6 +63,11 @@ pub struct Engine {
     plan: Mutex<Plan>,
     wake: Condvar,
     running: AtomicBool,
+    /// Calendar's own turn: opening a month does not wait for a round of Tasks.
+    calendar_turn: Mutex<()>,
+    calendar_running: AtomicBool,
+    /// Something of the calendar is missing and should be fetched at once.
+    calendar_wanted: AtomicBool,
     /// The files that have linked tasks.
     watched: Mutex<HashSet<PathBuf>>,
 }
@@ -89,6 +96,16 @@ impl Engine {
         self.wake.notify_all();
     }
 
+    /// Fetch what is not stored of the calendar, soon and without a whole round.
+    pub fn request_calendar(&self) {
+        self.calendar_wanted.store(true, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    pub fn take_calendar_request(&self) -> bool {
+        self.calendar_wanted.swap(false, Ordering::SeqCst)
+    }
+
     pub fn note_changed(&self, file: &std::path::Path, now: u64) {
         if lock(&self.watched).contains(file) {
             lock(&self.plan).changed = Some(now);
@@ -104,7 +121,7 @@ impl Engine {
         {
             let plan = lock(&self.plan);
             // A request that another process has to leave for the one that syncs stays.
-            if !(plan.requested && holds()) {
+            if !((plan.requested || self.calendar_wanted.load(Ordering::SeqCst)) && holds()) {
                 drop(self.wake.wait_timeout(plan, Duration::from_secs(2)));
             }
         }
@@ -149,6 +166,38 @@ impl Engine {
         result
     }
 
+    /// Tasks and Calendar, each whatever becomes of the other.
+    pub fn sync_all(&self, env: &Env) -> Result<(), Error> {
+        let tasks = self.sync(env);
+        self.take_calendar_request();
+        let calendar = self.sync_calendar(env.google, true);
+        tasks.and(calendar)
+    }
+
+    /// The calendar's part. `feeds`: a whole round; otherwise only what is missing is fetched.
+    /// What went wrong is kept for the status.
+    pub fn sync_calendar(&self, google: &Google, feeds: bool) -> Result<(), Error> {
+        let _turn = lock(&self.calendar_turn);
+        let Some(gate) = Gate::new(google)?.filter(|g| g.online) else { return Ok(()) };
+        self.calendar_running.store(true, Ordering::SeqCst);
+        google.notify();
+        let today = wall(google.now() as i64, &local_offset).0;
+        let result = gate.run(feeds, &today);
+        self.calendar_running.store(false, Ordering::SeqCst);
+        let kept = gate.local(|s| match &result {
+            Ok(()) if feeds => {
+                s.set_value(&gate.sub, "cal-last-sync", Some(&google.now().to_string()))?;
+                s.set_value(&gate.sub, "cal-error", None)
+            }
+            Ok(()) => s.set_value(&gate.sub, "cal-error", None),
+            Err(e) => s.set_value(&gate.sub, "cal-error", Some(&e.to_string())),
+        });
+        // Gone after a disconnect: nothing to record then.
+        drop(kept);
+        google.notify();
+        result
+    }
+
     /// Remember which files have linked tasks, to sync soon after they change.
     pub fn watch(&self, round: &Round) {
         let Ok(links) = round.local(|s| s.links(&round.sub)) else { return };
@@ -161,11 +210,20 @@ impl Engine {
 
     /// Reads local files only.
     pub fn status(&self, google: &Google, state: &AppState) -> SyncStatus {
-        let mut out = SyncStatus { running: self.running.load(Ordering::SeqCst), ..SyncStatus::default() };
+        let running = self.running.load(Ordering::SeqCst) || self.calendar_running.load(Ordering::SeqCst);
+        let mut out = SyncStatus { running, ..SyncStatus::default() };
         let filled = (|| -> Result<(), String> {
             let Some(account) = google.account().map_err(|e| e.to_string())? else { return Ok(()) };
             let Some(store) = super::store::Store::existing(google.dir())? else { return Ok(()) };
             let sub = &account.sub;
+            let granted = super::oauth::granted(&account.scope);
+            if granted.calendar {
+                out.calendar_last_sync = store.value(sub, "cal-last-sync")?.and_then(|v| v.parse().ok());
+                out.calendar_error = store.value(sub, "cal-error")?.or(calendar_problem(&store, sub)?);
+            }
+            if !granted.tasks {
+                return Ok(());
+            }
             out.last_sync = store.value(sub, "last-sync")?.and_then(|v| v.parse().ok());
             out.waiting = waiting(&store, sub, &index_of(state))?;
             out.questions = store.questions(sub)?.iter().filter(|q| q.answer.is_empty()).count() as u32;
@@ -184,6 +242,15 @@ impl Engine {
         }
         out
     }
+}
+
+/// The trouble of single calendars, when the round itself got through.
+fn calendar_problem(store: &super::store::Store, sub: &str) -> Result<Option<String>, String> {
+    let failed: Vec<_> = store.calendars(sub)?.into_iter().filter(|c| c.shown && !c.error.is_empty()).collect();
+    Ok(failed.first().map(|c| match failed.len() {
+        1 => format!("{}: {}", c.name, c.error),
+        n => format!("{}: {} (and {} more)", c.name, c.error, n - 1),
+    }))
 }
 
 /// The index of each library that is there, under its key.

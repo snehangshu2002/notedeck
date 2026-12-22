@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod bulk;
+mod calendar;
 mod clipboard;
 #[cfg(debug_assertions)]
 mod debug;

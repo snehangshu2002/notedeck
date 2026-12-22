@@ -1,13 +1,12 @@
-//! The Tasks and Calendar pages: the `- [ ]` lines of every library.
+//! The Tasks page: the `- [ ]` lines of every library. (The Calendar page is `calendar.rs`.)
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use leptos::prelude::*;
 use notedeck_types::google::{GoogleTask, GoogleTaskList};
 use notedeck_types::{
-    add_days, add_months, day_number, month_days, week_days, Bucket, CalendarData, DailyNote, TaskChange, TaskFilter, TaskItem,
-    TaskList, TaskRef, TASK_LIMIT,
+    Bucket, TaskChange, TaskFilter, TaskItem, TaskList, TaskRef,
 };
 use serde_json::json;
 
@@ -17,28 +16,20 @@ use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit};
 use crate::util::{sleep, spawn, toast_err};
 
-const NOT_HERE: &str = "SSH library: tasks can only be changed in the note itself";
-/// Tasks listed in one day of the month view before "+N more".
-const PER_DAY: usize = 4;
-const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTHS: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
+pub(crate) const NOT_HERE: &str = "SSH library: tasks can only be changed in the note itself";
 thread_local! {
     // What the pages showed, for coming back from a note.
     static FILTER: RefCell<TaskFilter> = RefCell::default();
-    static WEEK: Cell<bool> = const { Cell::new(false) };
-    static SHOWN: RefCell<String> = RefCell::default();
 }
 
 /// The local date, `YYYY-MM-DD`.
-fn local_today() -> String {
+pub(crate) fn local_today() -> String {
     let d = js_sys::Date::new_0();
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
 /// Today, moving on after midnight while the page is open.
-fn today_signal() -> RwSignal<String> {
+pub(crate) fn today_signal() -> RwSignal<String> {
     let today = RwSignal::new(local_today());
     spawn(async move {
         loop {
@@ -56,7 +47,7 @@ fn today_signal() -> RwSignal<String> {
 
 impl Store {
     /// Open the note a task is in, at its line.
-    fn open_task(self, root: u32, path: String, line: u32) {
+    pub(crate) fn open_task(self, root: u32, path: String, line: u32) {
         self.reveal_in_tree(root, &path);
         spawn(async move {
             self.open_entry(root, &path, Some(true)).await;
@@ -79,11 +70,11 @@ impl Store {
     }
 }
 
-async fn edit(task: TaskRef, change: TaskChange) -> Result<(), String> {
+pub(crate) async fn edit(task: TaskRef, change: TaskChange) -> Result<(), String> {
     invoke_unit("task_edit", &json!({ "task": task, "change": change })).await
 }
 
-fn change_date(task: TaskRef, due: Option<String>, rev: RwSignal<u64>) {
+pub(crate) fn change_date(task: TaskRef, due: Option<String>, rev: RwSignal<u64>) {
     spawn(async move {
         let mut field = Field::text("v", "Due date", due.as_deref().unwrap_or(""));
         field.placeholder = "YYYY-MM-DD".into();
@@ -118,7 +109,7 @@ fn picked(item: &TaskItem) -> Picked {
     (item.root, item.path.clone(), item.task.line, item.task.raw.clone())
 }
 
-fn label_of(text: &str) -> String {
+pub(crate) fn label_of(text: &str) -> String {
     if text.is_empty() { "(empty task)".to_string() } else { text.to_string() }
 }
 
@@ -131,7 +122,7 @@ fn unsendable(item: &TaskItem) -> Option<&'static str> {
     }
 }
 
-fn g_mark(title: &'static str) -> impl IntoView {
+pub(crate) fn g_mark(title: &'static str) -> impl IntoView {
     view! { <span class="g-mark" role="img" title=title aria-label=title>"G"</span> }
 }
 
@@ -552,231 +543,5 @@ pub fn TasksView() -> impl IntoView {
                 }.into_any(),
             }}
         </div>
-    }
-}
-
-/// "December 2026", or the dates of a week.
-fn title(shown: &str, week: bool) -> String {
-    if week {
-        let days = week_days(shown);
-        return match (days.first(), days.last()) {
-            (Some(a), Some(b)) => format!("{a} to {b}"),
-            _ => String::new(),
-        };
-    }
-    let month: usize = shown.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
-    format!("{} {}", MONTHS[(month - 1).min(11)], shown.get(..4).unwrap_or(""))
-}
-
-#[component]
-pub fn CalendarView() -> impl IntoView {
-    let store = use_store();
-    let today = today_signal();
-    google::watch();
-    let week = RwSignal::new(WEEK.with(Cell::get));
-    let first = SHOWN.with(|s| s.borrow().clone());
-    // A day in the month or week that is shown.
-    let shown = RwSignal::new(if day_number(&first).is_some() { first } else { local_today() });
-    let data = RwSignal::new(CalendarData::default());
-    let rev = RwSignal::new(0u64);
-    let asked = StoredValue::new(0u64);
-    let days = Memo::new(move |_| if week.get() { week_days(&shown.get()) } else { month_days(&shown.get()) });
-    Effect::new(move |_| {
-        rev.track();
-        store.index_rev.track();
-        let days = days.get();
-        WEEK.with(|w| w.set(week.get_untracked()));
-        SHOWN.with(|s| *s.borrow_mut() = shown.get_untracked());
-        let (Some(from), Some(to)) = (days.first().cloned(), days.last().cloned()) else { return };
-        let seq = asked.get_value() + 1;
-        asked.set_value(seq);
-        spawn(async move {
-            let got = invoke::<_, CalendarData>("tasks_calendar", &json!({ "from": from, "to": to })).await;
-            if asked.try_get_value() != Some(seq) {
-                return;
-            }
-            match got {
-                Ok(d) => {
-                    if data.with_untracked(|now| *now != d) {
-                        data.set(d);
-                    }
-                }
-                Err(e) => toast_err(format!("Cannot load the calendar: {e}")),
-            }
-        });
-    });
-    let on = Memo::new(move |_| google::tasks_on());
-    let only = RwSignal::new(Vec::<GoogleTask>::new());
-    let google_rev = google::rev();
-    let only_asked = StoredValue::new(0u64);
-    let changed = google_rev.clone();
-    Effect::new(move |_| {
-        changed.track();
-        rev.track();
-        store.index_rev.track();
-        let days = days.get();
-        let seq = only_asked.get_value() + 1;
-        only_asked.set_value(seq);
-        let (true, Some(from), Some(to)) = (on.get(), days.first().cloned(), days.last().cloned()) else {
-            if only.with_untracked(|o| !o.is_empty()) {
-                only.set(Vec::new());
-            }
-            return;
-        };
-        spawn(async move {
-            google::reload_sync().await;
-            let got = invoke::<_, Vec<GoogleTask>>("google_calendar_tasks", &json!({ "from": from, "to": to })).await;
-            if only_asked.try_get_value() != Some(seq) {
-                return;
-            }
-            match got {
-                Ok(l) => {
-                    if only.with_untracked(|o| *o != l) {
-                        only.set(l);
-                    }
-                }
-                Err(e) => toast_err(format!("Cannot load the Google tasks: {e}")),
-            }
-        });
-    });
-    Effect::new(move |before: Option<()>| {
-        google_rev.track();
-        if before.is_some() {
-            rev.update(|r| *r += 1);
-        }
-    });
-    let step = move |delta: i64| {
-        shown.update(|s| *s = if week.get_untracked() { add_days(s, 7 * delta) } else { add_months(s, delta) });
-    };
-
-    view! {
-        <div class="tasks-page">
-            {move || on.get().then(|| view! { <google::SyncLine/> })}
-            <div class="task-bar">
-                <button class="btn small" aria-label="Earlier" title="Earlier" on:click=move |_| step(-1)>"\u{2039}"</button>
-                <button class="btn small" on:click=move |_| shown.set(local_today())>"Today"</button>
-                <button class="btn small" aria-label="Later" title="Later" on:click=move |_| step(1)>"\u{203a}"</button>
-                <h2 class="cal-title">{move || title(&shown.get(), week.get())}</h2>
-                <div class="task-tabs" role="group" aria-label="Calendar view">
-                    <button class="btn small" class:active=move || !week.get() aria-pressed=move || (!week.get()).to_string()
-                        on:click=move |_| week.set(false)>"Month"</button>
-                    <button class="btn small" class:active=move || week.get() aria-pressed=move || week.get().to_string()
-                        on:click=move |_| week.set(true)>"Week"</button>
-                </div>
-            </div>
-            {move || {
-                let left = data.with(|d| d.left_out);
-                (left > 0).then(|| view! { <p class="muted">{format!("Only the first {TASK_LIMIT} tasks are shown; {left} more are due in this time.")}</p> })
-            }}
-            <div class="cal" class:week=move || week.get()>
-                {WEEKDAYS.into_iter().map(|d| view! { <div class="cal-weekday">{d}</div> }).collect_view()}
-                {move || {
-                    let data = data.get();
-                    let only = only.get();
-                    let (now, is_week, month) = (today.get(), week.get(), shown.get());
-                    days.get().into_iter().map(|date| {
-                        let tasks: Vec<TaskItem> = data.tasks.iter().filter(|t| t.task.due.as_deref() == Some(date.as_str())).cloned().collect();
-                        let notes: Vec<DailyNote> = data.daily.iter().filter(|d| d.date == date).cloned().collect();
-                        let google: Vec<GoogleTask> = only.iter().filter(|t| t.due.as_deref() == Some(date.as_str())).cloned().collect();
-                        day_cell(store, date, (tasks, google), notes, &now, is_week, &month, (shown, week), rev)
-                    }).collect_view()
-                }}
-            </div>
-        </div>
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn day_cell(
-    store: Store,
-    date: String,
-    (tasks, google): (Vec<TaskItem>, Vec<GoogleTask>),
-    notes: Vec<DailyNote>,
-    today: &str,
-    is_week: bool,
-    month: &str,
-    (shown, week): (RwSignal<String>, RwSignal<bool>),
-    rev: RwSignal<u64>,
-) -> impl IntoView {
-    let number = date.get(8..).unwrap_or("").trim_start_matches('0').to_string();
-    let outside = !is_week && date.get(..7) != month.get(..7);
-    let all = tasks.len() + google.len();
-    let max = if is_week { all } else { PER_DAY };
-    let more = all.saturating_sub(max);
-    let google_max = max.saturating_sub(tasks.len());
-    let several = notes.len() > 1;
-    let cell_note = notes.first().map(|n| (n.root, n.path.clone()));
-    let has_note = cell_note.is_some();
-    let (is_today, day) = (date == today, date.clone());
-    view! {
-        <div class="cal-day" class:outside=outside class:today=is_today class:has-note=has_note
-            on:click=move |ev| {
-                // The day itself, not something in it.
-                if ev.target() == ev.current_target() {
-                    if let Some((root, path)) = cell_note.clone() {
-                        store.open_note(root, path);
-                    }
-                }
-            }>
-            <div class="cal-head">
-                <span class="cal-number" title=date.clone()>{number}</span>
-                {notes.into_iter().map(|n| {
-                    let label = if several { n.library.clone() } else { "Daily note".to_string() };
-                    let title = format!("Open {} in {}", n.path, n.library);
-                    view! { <button class="cal-note" title=title on:click=move |_| store.open_note(n.root, n.path.clone())>{label}</button> }
-                }).collect_view()}
-            </div>
-            <ul>
-                {tasks.into_iter().take(max).map(|t| {
-                    let (tick, open) = (t.reference(), t.reference());
-                    let (checked, editable, text) = (t.task.checked, t.editable, t.task.text.clone());
-                    let hover = format!("{text}\n{} \u{b7} {}:{}", t.library, t.path, t.task.line);
-                    let change = t.reference();
-                    let due = t.task.due.clone();
-                    view! {
-                        <li class="cal-task" class:done=checked>
-                            <input type="checkbox" aria-label=format!("Done: {text}") prop:checked=checked disabled=!editable
-                                title=if editable { "" } else { NOT_HERE }
-                                on:change=move |ev| {
-                                    let input = event_target::<web_sys::HtmlInputElement>(&ev);
-                                    let (task, on) = (tick.clone(), input.checked());
-                                    spawn(async move {
-                                        if let Err(e) = edit(task, TaskChange::Checked(on)).await {
-                                            toast_err(e);
-                                            // The row may stay as it is, so the box is put back by hand.
-                                            input.set_checked(!on);
-                                        }
-                                        rev.update(|r| *r += 1);
-                                    });
-                                }/>
-                            <button class="cal-text" title=hover on:click=move |_| store.open_task(open.root, open.path.clone(), open.line)>{text.clone()}</button>
-                            {editable.then(|| view! {
-                                <button class="cal-move" title="Change the due date" aria-label=format!("Change the due date of {text}")
-                                    on:click=move |_| change_date(change.clone(), due.clone(), rev)>"\u{1f4c5}"</button>
-                            })}
-                        </li>
-                    }
-                }).collect_view()}
-                {google.into_iter().take(google_max).map(|t| google_item(store, t)).collect_view()}
-            </ul>
-            {(more > 0).then(|| view! {
-                <button class="cal-more" on:click=move |_| { shown.set(day.clone()); week.set(true); }>{format!("+{more} more")}</button>
-            })}
-        </div>
-    }
-}
-
-/// A Google-only task in a day of the calendar.
-fn google_item(store: Store, t: GoogleTask) -> impl IntoView {
-    let text = label_of(&t.title);
-    let hover = format!("{text}\nOnly in Google \u{b7} {}", t.list);
-    let (id, menu, context) = (t.id.clone(), t.clone(), t.clone());
-    view! {
-        <li class="cal-task google" class:done=t.checked on:contextmenu=move |ev| google::task_menu(store, context.clone(), &ev)>
-            <input type="checkbox" aria-label=format!("Done: {text}") prop:checked=t.checked
-                on:change=move |ev| google::tick(id.clone(), event_target(&ev))/>
-            {g_mark("Only in Google")}
-            <button class="cal-text" title=hover aria-haspopup="menu" on:click=move |ev| google::task_menu(store, menu.clone(), &ev)>{text.clone()}</button>
-        </li>
     }
 }

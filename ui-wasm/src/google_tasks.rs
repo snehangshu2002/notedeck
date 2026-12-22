@@ -56,8 +56,12 @@ fn tasks_on_now() -> bool {
     crate::google::status().with_untracked(|s| s.as_ref().and_then(|s| s.account.as_ref()).is_some_and(|a| a.granted.tasks))
 }
 
+fn calendar_on_now() -> bool {
+    crate::google::status().with_untracked(|s| s.as_ref().and_then(|s| s.account.as_ref()).is_some_and(|a| a.granted.calendar))
+}
+
 pub async fn reload_sync() {
-    if !tasks_on_now() {
+    if !tasks_on_now() && !calendar_on_now() {
         return;
     }
     if let Ok(s) = invoke::<_, SyncStatus>("google_sync_status", &NoArgs {}).await {
@@ -109,9 +113,10 @@ fn ago(then: u64) -> String {
     }
 }
 
-/// Last sync, what waits, the questions and "Sync now".
+/// Last sync, what waits, the questions and "Sync now". `calendar`: the page shows events, so
+/// the line is about Google Calendar too, when that is connected.
 #[component]
-pub fn SyncLine() -> impl IntoView {
+pub fn SyncLine(#[prop(default = false)] calendar: bool) -> impl IntoView {
     let status = sync_signal();
     let tick = RwSignal::new(0u32);
     spawn(async move {
@@ -139,11 +144,29 @@ pub fn SyncLine() -> impl IntoView {
         });
     };
     let all = StoredValue::new(status);
-    let last = Memo::new(move |_| all.with_value(|s| s.with(|s| s.last_sync)));
+    // Which parts the line speaks for.
+    let tasks = Memo::new(move |_| tasks_on());
+    let events = Memo::new(move |_| calendar && crate::calendar::calendar_on());
+    // With both, the older of the two.
+    let last = Memo::new(move |_| {
+        let (tasks, events) = (tasks.get(), events.get());
+        all.with_value(|s| {
+            s.with(|s| match (tasks, events) {
+                (true, true) => s.last_sync.zip(s.calendar_last_sync).map(|(a, b)| a.min(b)),
+                (false, true) => s.calendar_last_sync,
+                _ => s.last_sync,
+            })
+        })
+    });
     let running = Memo::new(move |_| asking.get() || all.with_value(|s| s.with(|s| s.running)));
-    let waiting = Memo::new(move |_| all.with_value(|s| s.with(|s| s.waiting)));
-    let questions = Memo::new(move |_| all.with_value(|s| s.with(|s| s.questions)));
-    let error = Memo::new(move |_| all.with_value(|s| s.with(|s| s.error.clone())));
+    let waiting = Memo::new(move |_| if tasks.get() { all.with_value(|s| s.with(|s| s.waiting)) } else { 0 });
+    let questions = Memo::new(move |_| if tasks.get() { all.with_value(|s| s.with(|s| s.questions)) } else { 0 });
+    let errors = Memo::new(move |_| {
+        let (tasks, events) = (tasks.get(), events.get());
+        let (a, b) = all.with_value(|s| s.with(|s| (s.error.clone().filter(|_| tasks), s.calendar_error.clone().filter(|_| events))));
+        let named = |part: &str, e: String| if tasks && events { format!("{part}: {e}") } else { e };
+        [a.map(|e| named("Tasks", e)), b.map(|e| named("Calendar", e))].into_iter().flatten().collect::<Vec<_>>()
+    });
     view! {
         <div class="g-line" id="google-line">
             <span class="g-mark" aria-hidden="true">"G"</span>
@@ -171,7 +194,9 @@ pub fn SyncLine() -> impl IntoView {
                 <span class="g-error" role="alert">"Google needs you to sign in again."</span>
                 <button class="btn small" on:click=move |_| store.open_settings_at("google")>"Open settings"</button>
             })}
-            {move || error.get().filter(|_| !reconnect.get()).map(|e| view! { <span class="g-error" role="alert">{e}</span> })}
+            {move || (!reconnect.get()).then(|| errors.get()).map(|all| {
+                all.into_iter().map(|e| view! { <span class="g-error" role="alert">{e}</span> }).collect_view()
+            })}
         </div>
     }
 }
@@ -646,7 +671,6 @@ pub fn TasksSettings() -> impl IntoView {
     };
     view! {
         <h4>"Tasks"</h4>
-        <SyncLine/>
         {move || match lists.get() {
             None => view! { <p class="muted">"Loading your Google lists\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! {

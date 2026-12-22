@@ -66,6 +66,8 @@ pub struct State {
     /// (code, challenge, redirect, client, scope) of the open consent.
     pending: Vec<(String, String, String, String, String)>,
     route: Option<Route>,
+    /// Beside `route`, for the Calendar API.
+    calendar: Option<Route>,
 }
 
 impl Default for State {
@@ -82,6 +84,7 @@ impl Default for State {
             issued: 0,
             pending: Vec::new(),
             route: None,
+            calendar: None,
         }
     }
 }
@@ -129,6 +132,11 @@ impl Fake {
         lock(&self.seen).iter().filter(|s| s.path == path).cloned().collect()
     }
 
+    /// Every request so far.
+    pub fn all(&self) -> Vec<Seen> {
+        lock(&self.seen).clone()
+    }
+
     pub fn requests(&self) -> usize {
         lock(&self.seen).len()
     }
@@ -138,7 +146,8 @@ impl Fake {
         lock(&self.seen).push(seen.clone());
         let reply = {
             let mut state = lock(&self.state);
-            state.route.as_mut().and_then(|r| r(&seen)).unwrap_or_else(|| answer(&mut state, &seen))
+            let done = state.route.as_mut().and_then(|r| r(&seen)).or_else(|| state.calendar.as_mut().and_then(|r| r(&seen)));
+            done.unwrap_or_else(|| answer(&mut state, &seen))
         };
         // Hang up without an answer.
         if reply.status == 0 {
@@ -416,5 +425,204 @@ impl Fake {
             .filter(|s| s.method != "GET" && s.path.starts_with("/tasks/"))
             .map(|s| (s.method.clone(), s.path.clone()))
             .collect()
+    }
+}
+
+// ------------------------------------------------------------------ the Calendar API
+
+use chrono::{DateTime, NaiveDate};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// A stateful fake: change it with `put` and `delete` as somebody using Google would.
+#[derive(Default)]
+pub struct Calendars {
+    /// The `calendarList` entries.
+    pub list: Vec<Value>,
+    /// (calendar, event) → (number of its last change, the event). A repeating event is stored
+    /// once, with its changed and cancelled occurrences as their own entries.
+    events: BTreeMap<(String, String), (u64, Value)>,
+    seq: u64,
+    /// Entries per page, whatever is asked.
+    pub page_size: usize,
+    /// The sync token of these is refused once with 410.
+    pub expired: HashSet<String>,
+    /// Every events request of the calendar is answered with this status.
+    pub broken: HashMap<String, u16>,
+    /// (part of the path and query, status); each used once, for the first request it matches.
+    pub faults: Vec<(&'static str, u16)>,
+    /// A window asked for with more events per page than this gets a reply over the size cap.
+    pub bloat_above: usize,
+}
+
+pub fn calendar_entry(id: &str, name: &str, primary: bool, selected: bool) -> Value {
+    json!({ "id": id, "summary": name, "primary": primary, "selected": selected, "accessRole": "owner",
+            "backgroundColor": "#0088aa", "foregroundColor": "#ffffff", "timeZone": "Europe/Berlin",
+            "defaultReminders": [{ "method": "popup", "minutes": 10 }] })
+}
+
+fn instant(t: &Value) -> i64 {
+    if let Some(date) = t["date"].as_str() {
+        return NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    }
+    DateTime::parse_from_rfc3339(t["dateTime"].as_str().unwrap()).unwrap().timestamp()
+}
+
+fn shifted(t: &Value, days: i64) -> Value {
+    let mut t = t.clone();
+    if let Some(date) = t["date"].as_str() {
+        t["date"] = notedeck_types::add_days(date, days).into();
+    } else {
+        let at = DateTime::parse_from_rfc3339(t["dateTime"].as_str().unwrap()).unwrap() + chrono::Duration::days(days);
+        t["dateTime"] = at.to_rfc3339().into();
+    }
+    t
+}
+
+fn path_parts(path: &str) -> Vec<String> {
+    path.split('/')
+        .map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned())
+        .collect()
+}
+
+impl Calendars {
+    pub fn put(&mut self, calendar: &str, mut event: Value) {
+        self.seq += 1;
+        let id = event["id"].as_str().expect("an event needs an id").to_string();
+        if event.get("status").is_none() {
+            event["status"] = "confirmed".into();
+        }
+        event["etag"] = format!("\"{}\"", self.seq).into();
+        self.events.insert((calendar.to_string(), id), (self.seq, event));
+    }
+
+    pub fn delete(&mut self, calendar: &str, id: &str) {
+        self.seq += 1;
+        let entry = self.events.get_mut(&(calendar.to_string(), id.to_string())).expect("no such event");
+        *entry = (self.seq, json!({ "id": id, "status": "cancelled" }));
+    }
+
+    /// Every occurrence of the events of a calendar.
+    fn single(&self, calendar: &str) -> Vec<Value> {
+        let all: Vec<&Value> = self.events.iter().filter(|((c, _), _)| c == calendar).map(|(_, (_, e))| e).collect();
+        let mut out = Vec::new();
+        for e in &all {
+            let Some(rule) = e["recurrence"][0].as_str() else {
+                if e["recurringEventId"].is_null() {
+                    out.push((*e).clone());
+                }
+                continue;
+            };
+            if e["status"] == "cancelled" {
+                continue;
+            }
+            let step = if rule.contains("FREQ=WEEKLY") { 7 } else { 1 };
+            let count: i64 = rule.split("COUNT=").nth(1).and_then(|c| c.split(';').next()).and_then(|c| c.parse().ok()).unwrap_or(1000);
+            for n in 0..count {
+                let start = shifted(&e["start"], n * step);
+                let changed = all.iter().find(|x| x["recurringEventId"] == e["id"] && instant(&x["originalStartTime"]) == instant(&start));
+                match changed {
+                    Some(x) => out.push((*x).clone()),
+                    None => {
+                        let mut one = (*e).clone();
+                        one.as_object_mut().unwrap().remove("recurrence");
+                        one["id"] = format!("{}_{n}", e["id"].as_str().unwrap()).into();
+                        one["recurringEventId"] = e["id"].clone();
+                        one["originalStartTime"] = start.clone();
+                        one["end"] = shifted(&e["end"], n * step);
+                        one["start"] = start;
+                        out.push(one);
+                    }
+                }
+            }
+        }
+        out.retain(|e| e["status"] != "cancelled");
+        out
+    }
+
+    fn page(&self, items: Vec<Value>, seen: &Seen, last: Value) -> Reply {
+        let asked: usize = seen.field("maxResults").and_then(|v| v.parse().ok()).unwrap_or(250);
+        let size = if self.page_size > 0 { self.page_size.min(asked) } else { asked };
+        let from: usize = seen.field("pageToken").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut body = last;
+        body["items"] = items.iter().skip(from).take(size).cloned().collect();
+        if from + size < items.len() {
+            body["nextPageToken"] = (from + size).to_string().into();
+            body.as_object_mut().unwrap().remove("nextSyncToken");
+        }
+        Reply::json(200, body)
+    }
+
+    fn answer(&mut self, seen: &Seen) -> Option<Reply> {
+        let path = seen.path.strip_prefix("/calendar/v3/")?;
+        let whole = format!("{}?{}", seen.path, seen.fields.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"));
+        if let Some(i) = self.faults.iter().position(|(p, _)| whole.contains(p)) {
+            let status = self.faults.remove(i).1;
+            return Some(Reply::error(status, if status == 403 { "rateLimitExceeded" } else { "backendError" }));
+        }
+        let parts = path_parts(path);
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        Some(match parts.as_slice() {
+            ["users", "me", "calendarList"] => self.page(self.list.clone(), seen, json!({})),
+            ["calendars", calendar, rest @ ..] if !rest.is_empty() && rest[0] == "events" => {
+                if let Some(status) = self.broken.get(*calendar) {
+                    return Some(Reply::error(*status, if *status == 403 { "forbidden" } else { "notFound" }));
+                }
+                if !self.list.iter().any(|c| c["id"] == *calendar) {
+                    return Some(Reply::error(404, "notFound"));
+                }
+                if let Some(id) = rest.get(1) {
+                    return Some(match self.events.get(&(calendar.to_string(), id.to_string())) {
+                        Some((_, e)) => Reply::json(200, e.clone()),
+                        None => Reply::error(404, "notFound"),
+                    });
+                }
+                let next = json!({ "nextSyncToken": format!("s{}", self.seq) });
+                if let Some(token) = seen.field("syncToken") {
+                    if ["timeMin", "timeMax", "orderBy", "q"].iter().any(|p| seen.field(p).is_some()) {
+                        return Some(Reply::error(400, "invalid"));
+                    }
+                    if self.expired.remove(*calendar) {
+                        return Some(Reply::error(410, "fullSyncRequired"));
+                    }
+                    let since: u64 = token.strip_prefix('s').and_then(|t| t.parse().ok()).unwrap_or(0);
+                    let changed = self
+                        .events
+                        .iter()
+                        .filter(|((c, _), (n, _))| c == calendar && *n > since)
+                        .map(|(_, (_, e))| e.clone())
+                        .collect();
+                    self.page(changed, seen, next)
+                } else if seen.field("singleEvents") == Some("true") {
+                    let asked: usize = seen.field("maxResults").and_then(|v| v.parse().ok()).unwrap_or(250);
+                    if self.bloat_above > 0 && asked > self.bloat_above {
+                        return Some(Reply { status: 200, headers: Vec::new(), body: vec![b' '; 9 * 1024 * 1024] });
+                    }
+                    let at = |name: &str| DateTime::parse_from_rfc3339(seen.field(name).unwrap()).unwrap().timestamp();
+                    let (min, max) = (at("timeMin"), at("timeMax"));
+                    let items = self.single(calendar).into_iter().filter(|e| instant(&e["end"]) > min && instant(&e["start"]) < max).collect();
+                    self.page(items, seen, json!({}))
+                } else {
+                    let items = self
+                        .events
+                        .iter()
+                        .filter(|((c, _), (_, e))| c == calendar && (e["status"] != "cancelled" || !e["recurringEventId"].is_null()))
+                        .map(|(_, (_, e))| e.clone())
+                        .collect();
+                    self.page(items, seen, next)
+                }
+            }
+            _ => Reply::error(404, "notFound"),
+        })
+    }
+}
+
+impl Fake {
+    /// Give the fake a Calendar API (beside the Tasks one, if it has that) with no calendars.
+    pub fn calendars(&self) -> Arc<Mutex<Calendars>> {
+        let calendars = Arc::new(Mutex::new(Calendars::default()));
+        let shared = calendars.clone();
+        lock(&self.state).calendar = Some(Box::new(move |seen| lock(&shared).answer(seen)));
+        calendars
     }
 }

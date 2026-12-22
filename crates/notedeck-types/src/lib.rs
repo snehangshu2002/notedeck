@@ -6,6 +6,7 @@
 //! as a string), and `Option`/default/skip attributes are unchanged. Types the UI only reads
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
+pub mod calendar;
 pub mod daily;
 pub mod google;
 
