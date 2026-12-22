@@ -374,6 +374,38 @@ Makes `Ctrl+K` search much faster and more precise with clickable filter chips a
 
 ---
 
+## 8. Mermaid Diagrams
+
+### What it does
+A code block marked `mermaid` is drawn as a diagram in the reading view, Live, Split and notebook Markdown cells, and follows
+the light or dark theme. In Live the source shows while the cursor is in the block. A mistake shows a message and the source;
+other diagrams still draw. `/` then "mermaid" inserts a starter. "Copy or save" (top right of a diagram) opens a menu: Copy as SVG,
+Save as PNG.
+
+### How to test it
+1. In a new note type `/mermaid`, pick Flowchart, move the cursor below the block: a diagram appears.
+2. Try Sequence, Gantt, Class, State and Mindmap. Switch the theme: they change colours.
+3. Break one diagram: only that one shows a message and its source.
+4. Use "Copy or save" and paste the SVG somewhere; save a PNG.
+
+### Limits
+Diagrams over 20,000 characters or 300 edges, and more than 60 in one note, are not drawn. A diagram cannot be interrupted
+while Mermaid lays it out; the limits keep that short. Links and clicks defined inside a diagram do nothing.
+
+## 9. Export and Print
+
+### What it does
+The menu of a file has "Export as HTML…" (Markdown, notebooks), "Export as Word…" (Markdown, only with Pandoc installed) and
+"Print…" (Markdown, notebooks, HTML, Word, PDF). Unsaved text is saved first. The HTML file is one file in the light theme, with
+pictures of the library inside it. Its scripts, frames and forms are removed and it loads nothing from the network; pictures
+that are missing, on the web or over 10 MB (40 MB together) are reported. Saving never replaces a file without asking, and a
+replaced library file is kept in the version history.
+
+### How to test it
+1. Export a note with a picture, math, code, a callout, an `![[embed]]` and a diagram; open the file in a browser.
+2. Print the same note and choose "Print to File" (PDF).
+3. Export to the same name again: you are asked before it is replaced.
+
 ## Quick Troubleshooting
 
 - **Changes to the UI or editor don't show up:** Restart `cargo tauri dev` (the UI is built into the app binary).
