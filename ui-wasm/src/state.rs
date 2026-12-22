@@ -173,6 +173,8 @@ pub struct Store {
     pub search_results: RwSignal<Vec<SearchRow>>,
     pub search_sel: RwSignal<usize>,
     pub search_query: RwSignal<String>,
+    pub search_case: RwSignal<bool>,
+    pub search_word: RwSignal<bool>,
     pub search_timer: StoredValue<Timer, LocalStorage>,
     pub persist_timer: StoredValue<Timer, LocalStorage>,
 
@@ -286,6 +288,8 @@ impl Store {
             search_results: RwSignal::new(Vec::new()),
             search_sel: RwSignal::new(0),
             search_query: RwSignal::new(String::new()),
+            search_case: RwSignal::new(false),
+            search_word: RwSignal::new(false),
             search_timer: StoredValue::new_local(Timer::new()),
             persist_timer: StoredValue::new_local(Timer::new()),
             preview_tabs: RwSignal::new(HashSet::new()),

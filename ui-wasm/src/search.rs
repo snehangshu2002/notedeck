@@ -255,6 +255,8 @@ impl Store {
             OPENER.with(|o| *o.borrow_mut() = focused());
             // A new search starts from the recent files.
             self.search_query.set(String::new());
+            self.search_case.set(false);
+            self.search_word.set(false);
         }
         self.search_open.set(true);
         timeout(0, move || {
@@ -294,7 +296,8 @@ impl Store {
         } else if q.is_empty() {
             self.recent_rows()
         } else {
-            let hits = match invoke::<_, Vec<SearchResult>>("search", &json!({"query": q})).await {
+            let args = json!({"query": q, "matchCase": self.search_case.get_untracked(), "wholeWord": self.search_word.get_untracked()});
+            let hits = match invoke::<_, Vec<SearchResult>>("search", &args).await {
                 Ok(h) => h,
                 Err(e) => {
                     toast_err(e);
@@ -376,7 +379,8 @@ impl Store {
         };
         out.extend(names.into_iter().map(to_row));
         let found = out.len();
-        let filtered = has_syntax(q);
+        // Guessing at names would ignore filters, operators and the exact-match options.
+        let filtered = has_syntax(q) || self.search_case.get_untracked() || self.search_word.get_untracked();
         if !filtered && found < FUZZY_ROWS {
             let fuzzy = self.fuzzy_names(q, &out);
             out.extend(fuzzy);
@@ -384,7 +388,7 @@ impl Store {
         // Sections stay together: contents, companion notes, highlights.
         let mut inside: Vec<SearchRow> = inside.into_iter().map(to_row).filter(|r| !out.iter().any(|o| o.source == "name" && o.root == r.root && o.path == r.path && r.source == "file")).collect();
         inside.sort_by_key(|r| match r.section { "In files" => 0, "Companion notes" => 1, _ => 2 });
-        let commands = if filtered { Vec::new() } else { cmd_rows(q) };
+        let commands = if has_syntax(q) { Vec::new() } else { cmd_rows(q) };
         out.extend(inside);
         out.extend(more.into_iter().map(|h| SearchRow { name: h.name, ..row("More", "more") }));
         out.extend(commands);
@@ -636,6 +640,17 @@ pub fn SearchOverlay() -> impl IntoView {
                                 }
                             >{label}</button>
                         }
+                    }).collect_view()}
+                    {[("Match case", store.search_case), ("Whole word", store.search_word)].map(|(label, on)| view! {
+                        <button class="search-chip" class:active=move || on.get() aria-pressed=move || on.get().to_string()
+                            on:click=move |_| {
+                                on.update(|v| *v = !*v);
+                                store.run_search();
+                                if let Some(el) = input_el() {
+                                    let _ = el.focus();
+                                }
+                            }
+                        >{label}</button>
                     }).collect_view()}
                 </div>
                 <div id="search-results" role="listbox" aria-label="Results"
