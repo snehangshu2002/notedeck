@@ -6,6 +6,7 @@ mod confine;
 mod convert;
 mod db;
 mod embeds;
+mod export;
 mod fsutil;
 mod indexer;
 mod keep;
@@ -128,6 +129,13 @@ fn main() {
         commands::reveal,
         commands::render_markdown,
         commands::render_markdown_full,
+        export::export_body,
+        export::export_clean,
+        export::export_document,
+        export::export_html,
+        export::export_pandoc,
+        export::export_docx,
+        export::export_png,
         commands::word_stats,
         commands::markdown_css,
         commands::set_preview,
@@ -251,6 +259,13 @@ fn main() {
         commands::reveal,
         commands::render_markdown,
         commands::render_markdown_full,
+        export::export_body,
+        export::export_clean,
+        export::export_document,
+        export::export_html,
+        export::export_pandoc,
+        export::export_docx,
+        export::export_png,
         commands::word_stats,
         commands::markdown_css,
         commands::set_preview,
