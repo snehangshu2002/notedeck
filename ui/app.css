@@ -1363,13 +1363,49 @@ mark.nd-find-hit.nd-find-active,
   font: 12.5px/1.3 var(--mono);
   outline: none;
   transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  line-height: 22px;
 }
 .sheet-formula-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
   background: var(--bg-elev);
 }
-.sheet-scroll { flex: 1; overflow: auto; background: var(--bg); user-select: text; }
+.sheet-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--bg); user-select: none; outline: none; }
+.sheet-scroll.resizing, .sheet-scroll.resizing * { cursor: col-resize; }
+/* The text box over the cell being edited; invisible but focusable otherwise (for pasting). */
+.sheet-editor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+  overflow: hidden;
+}
+.sheet-editor.open {
+  box-sizing: border-box;
+  padding: 3px 7px;
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font: 13px/18px var(--sans);
+  white-space: pre;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.sheet-measure { position: absolute; top: 0; left: 0; visibility: hidden; width: max-content; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sheet-measure .formula { font-family: var(--mono); font-size: 12px; }
 .grid { border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .grid th, .grid td {
   border-right: 1px solid var(--border);
@@ -1407,17 +1443,12 @@ mark.nd-find-hit.nd-find-active,
 .grid td.sheet-num { text-align: right; font-variant-numeric: tabular-nums; }
 .grid td.formula { color: var(--fg-muted); font-family: var(--mono); font-size: 12px; }
 .grid td.in-range { background: var(--accent-soft); }
-.grid td.active,
-.grid td.selected,
-.grid td[contenteditable]:focus {
+.grid td.active {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   background: var(--accent-soft);
 }
-.grid td[contenteditable]:focus {
-  white-space: normal;
-}
-/* Virtualized grid (ui-wasm/src/viewers/sheet.rs): fixed row height and column width, spacer
+/* Virtualized grid (ui-wasm/src/viewers/sheet.rs): fixed row height, spacer
    rows/cells for what is not rendered. Keep the height in step with ROW_H / COL_W. */
 .grid.virtual { table-layout: fixed; }
 .grid.virtual th, .grid.virtual td {
@@ -1428,17 +1459,23 @@ mark.nd-find-hit.nd-find-active,
   padding: 0 8px;
   line-height: 25px;
 }
-.grid.virtual td[contenteditable]:focus { white-space: nowrap; text-overflow: clip; }
+.grid.virtual th { cursor: default; }
+.grid.virtual td { cursor: cell; }
+.grid.virtual th.in-sel { background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--bg-side); color: var(--accent); }
+.grid.virtual .col-grip { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; }
+.grid.virtual .col-grip.before { left: 0; right: auto; width: 4px; }
+.grid.virtual .col-grip:hover, .sheet-scroll.resizing .col-grip:hover { background: var(--accent); opacity: 0.5; }
 .grid.virtual .pad { padding: 0; border: 0; height: auto; background: none; }
 .grid.virtual thead th.pad { background: var(--bg-side); }
+.sheet-foot { display: flex; align-items: center; border-top: 1px solid var(--border); background: var(--bg-side); flex: none; }
+.sheet-stats { flex: none; padding: 0 12px; font-size: 12px; color: var(--fg-muted); white-space: pre; font-variant-numeric: tabular-nums; user-select: text; }
 .sheet-tabs {
   display: flex;
   gap: 0;
   padding: 0 8px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-side);
   overflow-x: auto;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .sheet-tabs button {
   border: 0;
