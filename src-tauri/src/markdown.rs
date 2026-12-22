@@ -213,7 +213,7 @@ fn write_tag(
     output.write_all(b">")
 }
 
-fn options() -> Options<'static> {
+pub(crate) fn options() -> Options<'static> {
     let mut o = Options::default();
     o.extension.strikethrough = true;
     o.extension.table = true;

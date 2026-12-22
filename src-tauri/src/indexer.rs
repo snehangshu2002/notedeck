@@ -751,7 +751,7 @@ fn is_md_heading_start(line: &str) -> bool {
     }
 }
 
-fn is_valid_inline_tag(tag: &str) -> bool {
+pub fn is_valid_inline_tag(tag: &str) -> bool {
     if tag.is_empty() {
         return false;
     }
@@ -816,6 +816,17 @@ impl LastMarks {
 /// Extract `[[wikilinks]]`, `![[embeds]]`, and inline `#tags` from Markdown body text.
 /// Skips fenced code blocks, inline code spans, ATX headings, URLs, HTML entities, and hex colors.
 pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkRow>, Vec<String>) {
+    scan_markdown(src_path, body, &mut |_| {})
+}
+
+/// Where the inline tags of `body` are written: the byte range of each name, without `#`.
+pub fn inline_tag_spans(body: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    scan_markdown("", body, &mut |span| spans.push(span));
+    spans
+}
+
+fn scan_markdown(src_path: &str, body: &str, on_tag: &mut dyn FnMut(std::ops::Range<usize>)) -> (Vec<LinkRow>, Vec<String>) {
     let mut links = Vec::new();
     let mut tags_set = BTreeSet::new();
     let mut in_fence: Option<(char, usize)> = None;
@@ -940,6 +951,9 @@ pub fn extract_markdown_links_and_tags(src_path: &str, body: &str) -> (Vec<LinkR
                         let raw_tag = line[byte_pos + 1..end_byte].trim_end_matches('/');
                         if is_valid_inline_tag(raw_tag) {
                             tags_set.insert(raw_tag.to_lowercase());
+                            // Lines are slices of `body`.
+                            let start = line.as_ptr() as usize - body.as_ptr() as usize + byte_pos + 1;
+                            on_tag(start..start + raw_tag.len());
                         }
                         i = j;
                         continue;

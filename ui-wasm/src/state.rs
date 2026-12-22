@@ -178,6 +178,8 @@ pub struct Store {
     /// The find and replace panel, and whether it is writing files.
     pub bulk_open: RwSignal<bool>,
     pub bulk_busy: RwSignal<bool>,
+    /// The panel renames a tag instead of replacing text.
+    pub bulk_tags: RwSignal<bool>,
     pub search_timer: StoredValue<Timer, LocalStorage>,
     pub persist_timer: StoredValue<Timer, LocalStorage>,
 
@@ -295,6 +297,7 @@ impl Store {
             search_word: RwSignal::new(false),
             bulk_open: RwSignal::new(false),
             bulk_busy: RwSignal::new(false),
+            bulk_tags: RwSignal::new(false),
             search_timer: StoredValue::new_local(Timer::new()),
             persist_timer: StoredValue::new_local(Timer::new()),
             preview_tabs: RwSignal::new(HashSet::new()),

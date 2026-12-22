@@ -33,6 +33,7 @@ mod docx;
 mod pptx;
 mod sheets;
 mod synctex;
+mod tags;
 mod textmatch;
 mod texroot;
 mod theme;

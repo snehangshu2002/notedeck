@@ -1,4 +1,4 @@
-//! Find and replace in all files: preview with a tick box for every file and match, then
+//! Find and replace in all files, and renaming or merging a tag: preview with a tick box for every file and match, then
 //! apply, with one Undo for the whole operation.
 
 use std::collections::HashSet;
@@ -17,8 +17,9 @@ thread_local! {
 }
 
 impl Store {
-    pub fn open_bulk(self) {
+    pub fn open_bulk(self, tags: bool) {
         self.close_search();
+        self.bulk_tags.set(tags);
         OPENER.with(|o| *o.borrow_mut() = focused());
         self.bulk_open.set(true);
         timeout(0, || {
@@ -79,6 +80,9 @@ pub fn BulkPanel() -> impl IntoView {
     let match_case = RwSignal::new(false);
     let whole_word = RwSignal::new(false);
     let library = RwSignal::new(None::<u32>);
+    let old_tag = RwSignal::new(String::new());
+    let new_tag = RwSignal::new(String::new());
+    let tags = store.bulk_tags;
     let shown = RwSignal::new(None::<Shown>);
     let off = RwSignal::new(HashSet::<Item>::new());
     let report = RwSignal::new(None::<(&'static str, BulkReport)>);
@@ -112,11 +116,15 @@ pub fn BulkPanel() -> impl IntoView {
         if busy.get_untracked() {
             return;
         }
-        let op = BulkOp::Replace {
-            find: find.get_untracked(),
-            with: with.get_untracked(),
-            match_case: match_case.get_untracked(),
-            whole_word: whole_word.get_untracked(),
+        let op = if tags.get_untracked() {
+            BulkOp::Tag { old: old_tag.get_untracked(), new: new_tag.get_untracked() }
+        } else {
+            BulkOp::Replace {
+                find: find.get_untracked(),
+                with: with.get_untracked(),
+                match_case: match_case.get_untracked(),
+                whole_word: whole_word.get_untracked(),
+            }
         };
         stale();
         busy.set(true);
@@ -139,10 +147,17 @@ pub fn BulkPanel() -> impl IntoView {
     let finish = move |title: &'static str, result: Result<BulkReport, String>| {
         match result {
             Ok(r) => {
-                can_undo.set(r.can_undo || title == "Replaced" && can_undo.get_untracked());
+                can_undo.set(r.can_undo || title == "Changed" && can_undo.get_untracked());
                 shown.set(None);
                 report.set(Some((title, r)));
-                spawn(async move { store.load_outside_change().await });
+                spawn(async move {
+                    store.load_outside_change().await;
+                    // Stored tags change without any file changing.
+                    store.load_overview().await;
+                    if let Some(t) = store.current_target().filter(|t| !t.is_dir) {
+                        store.load_meta(t.root, &t.path);
+                    }
+                });
             }
             Err(e) => toast_err(e),
         }
@@ -160,7 +175,7 @@ pub fn BulkPanel() -> impl IntoView {
                 store.save(false).await;
             }
             let r = invoke::<_, BulkReport>("bulk_apply", &json!({ "op": s.op, "picks": chosen })).await;
-            finish("Replaced", r);
+            finish("Changed", r);
         });
     };
     let undo = move || {
@@ -213,12 +228,38 @@ pub fn BulkPanel() -> impl IntoView {
                     .enumerate()
                     .map(|(i, m)| {
                         let m = m.clone();
+                        let removed = m.result.is_empty() && matches!(s.op, BulkOp::Tag { .. });
                         view! {
                             <label class="bulk-match">
                                 <input type="checkbox" prop:checked=move || off.with(|o| !o.contains(&(n, i)))
                                     on:change=move |ev| tick((n, i), event_target_checked(&ev))/>
                                 <span class="bulk-line">{m.line}</span>
                                 <code>{m.before}<del>{m.text}</del><ins>{m.result}</ins>{m.after}</code>
+                                {removed.then(|| view! { <small>"removed: already listed"</small> })}
+                            </label>
+                        }
+                    })
+                    .collect_view();
+                let new_name = match &s.op {
+                    BulkOp::Tag { old, new } => (old.clone(), new.clone()),
+                    _ => Default::default(),
+                };
+                let stored = f
+                    .stored
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| {
+                        let i = f.matches.len() + j;
+                        let t = t.clone();
+                        // Nested tags keep what follows the renamed part.
+                        let old = new_name.0.trim_start_matches('#').to_lowercase();
+                        let to = format!("{}{}", new_name.1.trim().trim_start_matches('#').to_lowercase(), t.get(old.len()..).unwrap_or(""));
+                        view! {
+                            <label class="bulk-match">
+                                <input type="checkbox" prop:checked=move || off.with(|o| !o.contains(&(n, i)))
+                                    on:change=move |ev| tick((n, i), event_target_checked(&ev))/>
+                                <span class="bulk-line">"tag"</span>
+                                <code>"Stored tag "<del>{format!("#{t}")}</del><ins>{format!("#{to}")}</ins></code>
                             </label>
                         }
                     })
@@ -235,6 +276,7 @@ pub fn BulkPanel() -> impl IntoView {
                             <span>{label(f.root, &f.path)}</span>
                         </label>
                         {matches}
+                        {stored}
                         {hidden}
                     </div>
                 }
@@ -258,10 +300,12 @@ pub fn BulkPanel() -> impl IntoView {
             .into_any();
         }
         let Some(s) = shown.get() else {
-            return view! {
-                <p class="bulk-note">"Plain text is found in Markdown, HTML, LaTeX and text files. Nothing changes until you press Replace. Libraries opened over SSH are not included, nor are companion notes."</p>
-            }
-            .into_any();
+            let about = if tags.get() {
+                "Renames the tag in Markdown front matter, in #tags in the text and in tags added in the app. Tags under it (#old/draft) follow. A # in code, links, headings, HTML or math is left alone. Nothing changes until you press the button below. Libraries opened over SSH are not included."
+            } else {
+                "Plain text is found in Markdown, HTML, LaTeX and text files. Nothing changes until you press Replace. Libraries opened over SSH are not included, nor are companion notes."
+            };
+            return view! { <p class="bulk-note">{about}</p> }.into_any();
         };
         let empty = s.preview.files.is_empty();
         view! {
@@ -286,17 +330,32 @@ pub fn BulkPanel() -> impl IntoView {
     view! {
         <Show when=move || store.bulk_open.get()>
             <div class="bulk-overlay" on:mousedown=move |ev: web_sys::MouseEvent| { if ev.target() == ev.current_target() { store.close_bulk(); } }>
-                <div class="bulk-panel" role="dialog" aria-modal="true" aria-label="Find and replace in all files">
-                    <h2>"Find and replace in all files"</h2>
+                <div class="bulk-panel" role="dialog" aria-modal="true" aria-label="Bulk changes">
+                    <h2>{move || if tags.get() { "Rename or merge a tag" } else { "Find and replace in all files" }}</h2>
                     <form on:submit=move |ev: web_sys::SubmitEvent| { ev.prevent_default(); preview(); }>
-                        <input id="bulk-first" placeholder="Find" aria-label="Find" spellcheck="false" autocomplete="off"
-                            prop:value=move || find.get() on:input=move |ev| { find.set(event_target_value(&ev)); stale(); }/>
-                        <input placeholder="Replace with" aria-label="Replace with" spellcheck="false" autocomplete="off"
-                            prop:value=move || with.get() on:input=move |ev| { with.set(event_target_value(&ev)); stale(); }/>
+                        <input id="bulk-first" spellcheck="false" autocomplete="off"
+                            list=move || if tags.get() { "tag-options" } else { "" }
+                            placeholder=move || if tags.get() { "Tag to rename" } else { "Find" }
+                            aria-label=move || if tags.get() { "Tag to rename" } else { "Find" }
+                            prop:value=move || if tags.get() { old_tag.get() } else { find.get() }
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                if tags.get_untracked() { old_tag.set(v) } else { find.set(v) }
+                                stale();
+                            }/>
+                        <input spellcheck="false" autocomplete="off"
+                            placeholder=move || if tags.get() { "New name (an existing tag merges)" } else { "Replace with" }
+                            aria-label=move || if tags.get() { "New tag name" } else { "Replace with" }
+                            prop:value=move || if tags.get() { new_tag.get() } else { with.get() }
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                if tags.get_untracked() { new_tag.set(v) } else { with.set(v) }
+                                stale();
+                            }/>
                         <div class="bulk-options">
-                            <label><input type="checkbox" prop:checked=move || match_case.get()
+                            <label hidden=move || tags.get()><input type="checkbox" prop:checked=move || match_case.get()
                                 on:change=move |ev| { match_case.set(event_target_checked(&ev)); stale(); }/>"Match case"</label>
-                            <label><input type="checkbox" prop:checked=move || whole_word.get()
+                            <label hidden=move || tags.get()><input type="checkbox" prop:checked=move || whole_word.get()
                                 on:change=move |ev| { whole_word.set(event_target_checked(&ev)); stale(); }/>"Whole word"</label>
                             <select aria-label="Library" on:change=move |ev| { library.set(event_target_value(&ev).parse().ok()); stale(); }>
                                 <option value="">"All libraries"</option>
@@ -304,7 +363,13 @@ pub fn BulkPanel() -> impl IntoView {
                                     .map(|r| view! { <option value=r.id.to_string() selected=library.get_untracked() == Some(r.id)>{r.name}</option> })
                                     .collect_view()}
                             </select>
-                            <button type="submit" class="btn small" disabled=move || busy.get() || find.with(|f| f.is_empty())>"Preview"</button>
+                            <button type="submit" class="btn small" disabled=move || {
+                                busy.get() || if tags.get() {
+                                    old_tag.with(|t| t.trim().is_empty()) || new_tag.with(|t| t.trim().is_empty())
+                                } else {
+                                    find.with(|f| f.is_empty())
+                                }
+                            }>"Preview"</button>
                         </div>
                     </form>
                     <div class="bulk-body">{body}</div>
@@ -318,7 +383,10 @@ pub fn BulkPanel() -> impl IntoView {
                         <button class="btn primary" hidden=move || summary().is_none()
                             disabled=move || busy.get() || summary().is_none_or(|s| s.0 == 0)
                             on:click=move |_| apply()>
-                            {move || summary().map(|(places, files)| format!("Replace {} in {}", plural(places, "place", "places"), plural(files, "file", "files")))}
+                            {move || summary().map(|(places, files)| {
+                                let verb = if tags.get() { "Change" } else { "Replace" };
+                                format!("{verb} {} in {}", plural(places, "place", "places"), plural(files, "file", "files"))
+                            })}
                         </button>
                     </div>
                 </div>

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub enum BulkOp {
     /// Plain text: nothing in `find` or `with` is special.
     Replace { find: String, with: String, match_case: bool, whole_word: bool },
+    /// Rename the tag `old` to `new` everywhere, merging if `new` exists.
+    Tag { old: String, new: String },
 }
 
 /// One place that can be changed. `start..end` are byte offsets in the file.
