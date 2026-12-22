@@ -399,7 +399,7 @@ pub(crate) mod tests {
         l.capture("two").unwrap();
         assert_eq!(l.read(&today()), format!("{}\n{}\n", line("one"), line("two")));
         assert!(spool::list(&l.dir.join("spool")).is_empty());
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -419,7 +419,7 @@ pub(crate) mod tests {
         assert!(!create_new(&libs(&l.config.roots[0]).unwrap(), &note.path, b"x").unwrap());
         // No temporary files are left behind.
         assert_eq!(fs::read_dir(l.lib.join("Daily")).unwrap().count(), 1);
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -433,7 +433,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(threads.into_iter().map(|t| t.join().unwrap()).filter(|made| *made).count(), 1);
         assert!(l.read("D/x.md").starts_with("note "));
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -454,7 +454,7 @@ pub(crate) mod tests {
         assert!(l.capture("e").is_err());
         l.config.inbox_file = "x.html".into();
         assert!(l.capture("e").is_err());
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -471,7 +471,7 @@ pub(crate) mod tests {
         l.config.daily_root = 2;
         assert!(l.run(&s)[0].is_ok());
         assert!(spool::list(&s).is_empty());
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -502,7 +502,7 @@ pub(crate) mod tests {
             assert_eq!(l.read(&today()).matches(&line("x")).count(), 1, "{saved} {edited}");
             assert!(spool::list(&s).is_empty());
         }
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -526,7 +526,7 @@ pub(crate) mod tests {
             .contains("already exists"));
         assert!(create_from_template(&l.config, &libs, root, "..", "x", "Templates/Meeting.md", &at).is_err());
         assert!(create_from_template(&l.config, &libs, root, "", "x", "Templates/../../secret.md", &at).is_err());
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]

@@ -188,7 +188,7 @@ mod tests {
         assert!(note.find("first").unwrap() < note.find("second").unwrap());
         assert_eq!(run(None, &conf, &data), Next::Window);
         assert!(matches!(run(Some(" ".into()), &conf, &data), Next::Exit(USAGE, _)));
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 
     #[test]
@@ -204,6 +204,6 @@ mod tests {
         assert!(matches!(run(None, &conf, &data), Next::Exit(ADDED, _)));
         assert!(spool::take_window_request(&spool::dir(&conf)));
         drop(held);
-        fs::remove_dir_all(&l.dir).unwrap();
+        let _ = fs::remove_dir_all(&l.dir); // the history may still be pruning
     }
 }
