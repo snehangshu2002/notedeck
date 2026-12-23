@@ -90,14 +90,16 @@ in one place, without importing or converting anything.
 
 | Platform | Installer | Notes |
 |---|---|---|
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Recommended for Debian-based systems |
+| **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Single file, without automatic updates |
 | **Linux** (any distribution) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64-setup.exe) | Recommended installer |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64_en-US.msi) | For managed / silent installs |
 
-### Installing
+### Install with apt
 
-**Debian 13+, Ubuntu 24.04+ and similar:** install with `apt`, so that updates arrive with `apt upgrade`.
+For 64-bit (amd64) Ubuntu 24.04+, Linux Mint 22+ and Debian 13+. Add the signed NoteDeck repository
+once, then install:
 
 ```bash
 curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg >/dev/null
@@ -105,7 +107,12 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehan
 sudo apt update && sudo apt install notedeck
 ```
 
-Or install the downloaded file:
+New versions then arrive with `sudo apt update && sudo apt upgrade`. If you installed 0.3.0 or older
+from a `.deb`, apt replaces that package (`note-deck`) with `notedeck`.
+
+### Other ways to install
+
+**Downloaded `.deb`**
 
 ```bash
 sudo apt install ./notedeck_0.3.1_amd64.deb

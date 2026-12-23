@@ -80,7 +80,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | Debian, Ubuntu, Mint | `sudo apt install ./notedeck_…_amd64.deb` |
 | Other Linux | Make the `.AppImage` executable and run it. |
 
-The [README](../README.md#installing) has the full instructions, including the apt repository.
+The [README](../README.md#install-with-apt) has the full instructions, including the apt repository.
 
 ### Choose your notes folder
 
