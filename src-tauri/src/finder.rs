@@ -173,7 +173,14 @@ fn hit(root: u32, path: String, snippet: String, score: f64, note: bool, page: O
 
 /// Matching files of the library, companion notes and PDF highlights: at most `limit` of them,
 /// best first, and how many there are in all.
+#[cfg(test)]
 pub fn search(conn: &Connection, root: u32, q: &Query, opts: Options, limit: usize) -> rusqlite::Result<(Vec<Hit>, usize)> {
+    search_in(conn, root, q, opts, limit, &|_| true)
+}
+
+/// `search` among the files that `visible` accepts. The others leave no trace, also not in the
+/// number of matches.
+pub fn search_in(conn: &Connection, root: u32, q: &Query, opts: Options, limit: usize, visible: &dyn Fn(&str) -> bool) -> rusqlite::Result<(Vec<Hit>, usize)> {
     if q.is_empty() {
         return Ok((Vec::new(), 0));
     }
@@ -184,11 +191,12 @@ pub fn search(conn: &Connection, root: u32, q: &Query, opts: Options, limit: usi
     let mut total = 0;
 
     if !q.in_note {
-        total += search_files(conn, root, q, opts, limit, &facets, &mut hits)?;
+        total += search_files(conn, root, q, opts, limit, &facets, visible, &mut hits)?;
     }
     // Notes and highlights: for words, or when asked for.
     if q.in_note || !terms.is_empty() {
-        let found = search_notes(conn, root, q, opts, &facets, ranked.as_deref())?;
+        let mut found = search_notes(conn, root, q, opts, &facets, ranked.as_deref())?;
+        found.retain(|h| visible(&h.path));
         total += found.len();
         hits.extend(found);
     }
@@ -197,6 +205,7 @@ pub fn search(conn: &Connection, root: u32, q: &Query, opts: Options, limit: usi
     Ok((hits, total))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_files(
     conn: &Connection,
     root: u32,
@@ -204,6 +213,7 @@ fn search_files(
     opts: Options,
     limit: usize,
     facets: &Facets,
+    visible: &dyn Fn(&str) -> bool,
     hits: &mut Vec<Hit>,
 ) -> rusqlite::Result<usize> {
     let mut paths: HashMap<i64, String> = HashMap::new();
@@ -250,7 +260,7 @@ fn search_files(
     let mut found: Vec<(f64, &String, i64)> = matched
         .iter()
         .filter_map(|id| paths.get(id).map(|p| (scores.get(id).copied().unwrap_or(0.0), p, *id)))
-        .filter(|(_, path, _)| facets.passes(path, q))
+        .filter(|(_, path, _)| facets.passes(path, q) && visible(path))
         .collect();
     found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(b.1)));
     let total = found.len();

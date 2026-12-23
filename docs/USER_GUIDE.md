@@ -11,7 +11,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
 > **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
-> the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
+> [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
 > foldable file outline and the plain click or double-click in the PDF. The pictures don't show them yet.
 
 ## Contents
@@ -57,6 +57,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | have your tasks on your phone | Google Tasks | [Part 12](#12-google-tasks-and-calendar-optional) |
 | write a paper or a thesis | LaTeX | [LaTeX](#latex) |
 | calculate or make charts with Python | notebooks | [Jupyter notebooks](#jupyter-notebooks) |
+| let Claude, Cursor or another AI client work on your files | AI access | [AI access](#ai-access) |
 | get back something you changed | version history | [Part 15](#15-keeping-your-work-safe) |
 | keep notes the same on two computers, or share them | Git | [Part 16](#16-source-control-with-git) |
 | work on files that are on a server, or write together | SSH | [Part 17](#17-folders-on-another-computer-ssh) |
@@ -1229,6 +1230,38 @@ How long versions are kept and how much space they may use. Lower limits delete 
 
 See [Part 12](#12-google-tasks-and-calendar-optional).
 
+### AI access
+
+AI clients such as Claude Desktop, Claude Code, Cursor and VS Code can work on your libraries through NoteDeck. They use the
+Model Context Protocol (MCP). This is off until you switch it on.
+
+1. Open **Settings > AI access** and switch on **Let AI clients use NoteDeck**.
+2. Choose for each library: **No access**, **Read only** or **Read and write**. A new library starts with no access.
+3. Under **Connect a client**, copy the configuration into the client's MCP settings, or run the Claude Code command in a
+   terminal. In VS Code, write `servers` instead of `mcpServers`.
+4. Restart the client. Ask it, for example, "What is in my NoteDeck libraries?"
+
+**What a client can do.** List, search and read all files. With write access also create, change, move and delete them: text
+files of any type, spreadsheets, notebooks, and Word, PowerPoint and PDF files made from Markdown. In an existing Word or
+PowerPoint file it can replace text; an existing PDF can only be replaced as a whole. It can also use tags, companion notes,
+tasks, daily notes and the version history. Creating PDFs needs LaTeX, like LaTeX documents.
+
+**What protects your files**
+
+- Changed files keep their earlier version in the [version history](#version-history). Deleted files go to the system trash;
+  a client can't restore them from there, but you can.
+- A client can only change a file that it has read as it is now, so it can't overwrite a change it hasn't seen.
+- A file with unsaved text in a NoteDeck window is not changed.
+- Hidden folders such as `.git` and `.notedeck` are closed.
+
+**Good to know**
+
+- NoteDeck doesn't have to be open, except for libraries on another computer (SSH).
+- What a client reads goes to the AI service it uses. Open only the libraries you want to share with it.
+- **Let AI clients run code** is a switch of its own. It lets a client run notebook cells and compile LaTeX. Both can read and
+  change files outside your libraries, so leave it off unless you trust the client. Without it, formulas in PDFs made from
+  Markdown appear as text.
+
 ---
 
 ## 19. Keyboard shortcuts
@@ -1312,7 +1345,8 @@ Press `F1` in the app to see this list.
 sync programs can damage. Tags and companion notes then stay on each computer.
 
 **Internet:** NoteDeck works offline. It goes online only for something you use: LaTeX packages, setting up Python, Git, SSH,
-Google, or a web page that loads something from the internet.
+Google, or a web page that loads something from the internet. AI clients that you connect have their own connection: see
+[AI access](#ai-access).
 
 ---
 

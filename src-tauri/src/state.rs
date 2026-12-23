@@ -37,6 +37,53 @@ pub struct AppState {
     remotes: Mutex<HashMap<u32, Arc<RemoteLib>>>,
 }
 
+/// The `identifier` of tauri.conf.json: it names the config, data and cache folders.
+pub const APP_ID: &str = "dev.notedeck.app";
+
+/// The app's own folders.
+#[derive(Clone, Debug)]
+pub struct AppDirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl AppDirs {
+    pub fn of(app: &AppHandle) -> Result<Self, String> {
+        if let Some(d) = Self::for_testing() {
+            return Ok(d);
+        }
+        let p = app.path();
+        let s = |e: tauri::Error| e.to_string();
+        Ok(AppDirs {
+            config: p.app_config_dir().map_err(s)?,
+            data: p.app_data_dir().map_err(s)?,
+            cache: p.app_cache_dir().map_err(s)?,
+        })
+    }
+
+    /// The same folders, found without a running app.
+    pub fn outside_app() -> Option<Self> {
+        Self::for_testing().or_else(|| {
+            Some(AppDirs {
+                config: dirs::config_dir()?.join(APP_ID),
+                data: dirs::data_dir()?.join(APP_ID),
+                cache: dirs::cache_dir()?.join(APP_ID),
+            })
+        })
+    }
+
+    /// Debug builds: `NOTEDECK_HOME=<folder>` keeps a test run away from the real settings.
+    fn for_testing() -> Option<Self> {
+        #[cfg(debug_assertions)]
+        if let Some(home) = std::env::var_os("NOTEDECK_HOME").filter(|h| !h.is_empty()) {
+            let home = PathBuf::from(home);
+            return Some(AppDirs { config: home.join("config"), data: home.join("data"), cache: home.join("cache") });
+        }
+        None
+    }
+}
+
 /// Where a library lives.
 #[derive(Clone)]
 pub enum Loc {
@@ -46,26 +93,31 @@ pub enum Loc {
 
 impl AppState {
     pub fn load(app: &AppHandle) -> Result<Self, String> {
-        let config_dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-        let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-        let config_path = config_dir.join("config.json");
-        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let (config, notice) = load_config(&config_path)?;
-        Ok(AppState {
+        let dirs = AppDirs::of(app)?;
+        std::fs::create_dir_all(&dirs.config).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dirs.cache).map_err(|e| e.to_string())?;
+        let (config, notice) = load_config(&dirs.config.join("config.json"))?;
+        let state = Self::with(config, &dirs);
+        *state.notice.lock().unwrap_or_else(|e| e.into_inner()) = notice;
+        Ok(state)
+    }
+
+    /// A state for a process without the app (`notedeck --mcp`), from a config that was already
+    /// read. Such a process must not call `save_config`: the file belongs to the app.
+    pub fn with(config: Config, dirs: &AppDirs) -> Self {
+        AppState {
             config: Mutex::new(config),
-            config_path,
-            cache_dir,
-            history: Arc::new(History::new(data_dir.join("history"))),
-            drafts: Arc::new(Drafts::new(data_dir.join("drafts"))),
-            data_dir,
+            config_path: dirs.config.join("config.json"),
+            cache_dir: dirs.cache.clone(),
+            history: Arc::new(History::new(dirs.data.join("history"))),
+            drafts: Arc::new(Drafts::new(dirs.data.join("drafts"))),
+            data_dir: dirs.data.clone(),
             google_data: Default::default(),
-            notice: Mutex::new(notice),
+            notice: Mutex::new(None),
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             remotes: Mutex::new(HashMap::new()),
-        })
+        }
     }
 
     /// A state with local libraries `roots` (ids from 1) and everything else under `dir`.
@@ -320,7 +372,7 @@ fn load_config(path: &Path) -> Result<(Config, Option<String>), String> {
 
 /// Resolve `path` to its canonical location even if trailing segments don't exist yet,
 /// walking up to the nearest existing ancestor and re-appending missing components.
-fn canonicalize_allow_missing(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonicalize_allow_missing(path: &Path) -> Result<PathBuf, String> {
     let mut missing = Vec::new();
     let mut cur = path;
     loop {

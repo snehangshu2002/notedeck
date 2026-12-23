@@ -659,6 +659,9 @@ pub fn rewrite_links_on_rename(
     let mut skipped_any = false;
     let mut store_failed: Option<String> = None;
     for src_path in candidate_srcs {
+        if keeper.is_some_and(|k| !k.may_change(&src_path)) {
+            continue;
+        }
         let Ok(abs) = safe_join(root_path, &src_path) else {
             continue;
         };

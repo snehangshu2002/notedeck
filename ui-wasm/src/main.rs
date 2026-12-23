@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod actions;
+mod ai_access;
 mod app;
 mod bulk;
 mod calendar;

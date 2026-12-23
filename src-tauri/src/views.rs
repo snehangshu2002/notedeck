@@ -306,7 +306,7 @@ pub fn query_folder_view(
 
 // ---------------------------------------------------------------- Property updates
 
-fn validate_prop_key(key: &str) -> Result<&str, String> {
+pub(crate) fn validate_prop_key(key: &str) -> Result<&str, String> {
     let k = key.trim();
     if k.is_empty() {
         return Err("Property key cannot be empty".into());

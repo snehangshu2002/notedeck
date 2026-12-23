@@ -869,6 +869,8 @@ pub struct Keeper {
     /// Other messages from the writer itself.
     warnings: Arc<Mutex<Vec<String>>>,
     batch: Arc<Batch>,
+    /// Which files may be changed on the side, when their links are updated (`None`: all).
+    may_change: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 
 impl Keeper {
@@ -883,7 +885,19 @@ impl Keeper {
             unlinked: Arc::default(),
             warnings: Arc::default(),
             batch: Arc::new(Batch { history: history.clone(), limits, now, made: Mutex::default() }),
+            may_change: None,
         }
+    }
+
+    /// For someone who may not change every file of the library (an AI client): links are only
+    /// updated in the files that `allowed` accepts, and nothing is said about the others.
+    pub fn only_changing(mut self, allowed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Keeper {
+        self.may_change = Some(Arc::new(allowed));
+        self
+    }
+
+    pub fn may_change(&self, rel: &str) -> bool {
+        self.may_change.as_ref().is_none_or(|f| f(rel))
     }
 
     /// Something to tell the user once the command is done: history failed, for the first time

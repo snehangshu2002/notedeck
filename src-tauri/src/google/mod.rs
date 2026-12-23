@@ -693,7 +693,7 @@ pub fn init(app: &AppHandle) -> Result<Managed, String> {
         keeper = Box::new(secrets::MemoryStore::default());
         fake = true;
     }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(folder(fake));
+    let dir = crate::state::AppDirs::of(app)?.data.join(folder(fake));
     let _ = app.state::<AppState>().google_data.set(dir.clone());
     let handle = app.clone();
     let settings = Box::new(AppSettings(app.clone()));
@@ -710,6 +710,15 @@ pub fn init(app: &AppHandle) -> Result<Managed, String> {
             }),
         ))
     })))
+}
+
+/// Where `sync.db` is, for a process without the app: links follow the files it moves.
+pub fn data_dir(dirs: &crate::state::AppDirs) -> PathBuf {
+    #[cfg(debug_assertions)]
+    let fake = fake_server().is_some();
+    #[cfg(not(debug_assertions))]
+    let fake = false;
+    dirs.data.join(folder(fake))
 }
 
 fn open_browser(app: &AppHandle, url: &str) -> Result<(), String> {

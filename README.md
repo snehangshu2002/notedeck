@@ -225,6 +225,17 @@ Press `F1` in the app for this list.
 
 </details>
 
+## AI clients (MCP)
+
+Optional, and off until you switch it on in **Settings > AI access**.
+
+NoteDeck is an [MCP](https://modelcontextprotocol.io) server, so Claude Desktop, Claude Code, Cursor,
+VS Code and other clients on your computer can search, read, create, edit, move and delete files in the
+libraries you open to them. Each library is closed, read only, or open for writing. The client starts
+`notedeck --mcp`; it works whether or not the app is open. Changed files stay in the version history and
+deleted ones go to the system trash. Running notebook cells and LaTeX has a separate switch. See the
+[user guide](docs/USER_GUIDE.md#ai-access).
+
 ## Google Tasks and Calendar
 
 Optional, and off until you sign in.

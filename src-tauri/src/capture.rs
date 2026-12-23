@@ -14,10 +14,7 @@ use crate::db;
 use crate::history::History;
 use crate::remote;
 use crate::spool::{self, Entry};
-use crate::state::Loc;
-
-/// The `identifier` of tauri.conf.json: it names the config and data folders.
-const APP_ID: &str = "dev.notedeck.app";
+use crate::state::{AppDirs, Loc};
 
 const ADDED: i32 = 0;
 const USAGE: i32 = 1;
@@ -127,11 +124,11 @@ pub fn run(text: Option<String>, config_dir: &Path, data_dir: &Path) -> Next {
 /// it should then show the quick capture window.
 pub fn main_hook() -> bool {
     let Some(text) = parse(std::env::args_os().skip(1)) else { return false };
-    let (Some(config), Some(data)) = (dirs::config_dir(), dirs::data_dir()) else {
+    let Some(dirs) = AppDirs::outside_app() else {
         eprintln!("No home folder to store the text in");
         std::process::exit(LOST);
     };
-    match run(text, &config.join(APP_ID), &data.join(APP_ID)) {
+    match run(text, &dirs.config, &dirs.data) {
         Next::Window => true,
         Next::Exit(code, message) => {
             if !message.is_empty() {
@@ -168,7 +165,7 @@ mod tests {
     #[test]
     fn the_folders_are_the_apps_own() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(conf["identifier"], APP_ID);
+        assert_eq!(conf["identifier"], crate::state::APP_ID);
     }
 
     #[test]

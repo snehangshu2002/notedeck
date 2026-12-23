@@ -350,7 +350,7 @@ pub fn rewrite_companion_links(conn: &mut Connection, root: &Path, moved: &Move,
     };
     let exists = |rel: &str| crate::state::safe_join(root, rel).is_ok_and(|p| p.exists());
     let mut store_failed: Option<String> = None;
-    for (path, body) in notes {
+    for (path, body) in notes.into_iter().filter(|(path, _)| keeper.may_change(path)) {
         let Some(new_body) = rewrite(&body, &path, moved, &exists) else { continue };
         let what = format!("companion note of {path}");
         let unkept = store_failed.clone().or_else(|| {

@@ -145,6 +145,33 @@ pub struct Config {
     /// When, as local `HH:MM`.
     #[serde(skip_serializing_if = "is_default_summary_time")]
     pub task_summary_time: String,
+    /// AI clients on this computer may use NoteDeck (its MCP server answers them).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_enabled: bool,
+    /// The libraries open to AI clients. One without an entry is closed to them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_access: Vec<McpAccess>,
+    /// AI clients may run notebook cells and compile LaTeX.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_run_code: bool,
+}
+
+/// What AI clients may do in a library (`Config::mcp_access`). A library without an entry is closed to them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct McpAccess {
+    pub root: u32,
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// `mcp_setup`: what a client needs to start NoteDeck's MCP server.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct McpSetup {
+    /// Client configuration (JSON) to copy.
+    pub json: String,
+    /// Command that adds the server to Claude Code.
+    pub claude_code: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -283,6 +310,9 @@ impl Default for Config {
             event_reminders_off: false,
             task_summary: false,
             task_summary_time: "09:00".into(),
+            mcp_enabled: false,
+            mcp_access: Vec::new(),
+            mcp_run_code: false,
         }
     }
 }
@@ -937,6 +967,12 @@ mod tests {
         let written = serde_json::to_string(&Config::default()).unwrap();
         assert!(!written.contains("meeting_") && !written.contains("task_summary") && !written.contains("event_reminders"), "{written}");
         assert!(!serde_json::to_string(&c).unwrap().contains("google"));
+        // AI clients get nothing until the user allows it.
+        assert!(!c.mcp_enabled && c.mcp_access.is_empty() && !c.mcp_run_code);
+        assert!(!written.contains("mcp_"), "{written}");
+        let open: Config = serde_json::from_str(r#"{"mcp_enabled":true,"mcp_access":[{"root":3}]}"#).unwrap();
+        assert_eq!(open.mcp_access, [McpAccess { root: 3, write: false }], "no level means read only");
+        assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&open).unwrap()).unwrap(), open);
         assert_eq!((c.next_id, c.theme.as_str(), c.font_size, c.sidebar_width), (1, "system", 15, 290));
         assert!(c.autosave);
         assert_eq!((c.default_editor_mode.as_str(), c.latex_engine.as_str()), ("view", "auto"));

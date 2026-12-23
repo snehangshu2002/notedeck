@@ -42,6 +42,19 @@ pub fn paths(app: &AppHandle) -> HashSet<PathBuf> {
     open.into_iter().filter_map(|(root, rel)| on_disk(&state, root, &rel)).collect()
 }
 
+/// `paths`, and files of SSH libraries as `ssh/<library>/<path>`.
+pub fn everywhere(app: &AppHandle) -> HashSet<PathBuf> {
+    let windows = app.webview_windows();
+    let state = app.state::<AppState>();
+    let open = app.state::<Unsaved>().files(|label| windows.contains_key(label));
+    open.into_iter()
+        .filter_map(|(root, rel)| match state.is_remote(root) {
+            true => Some(Path::new("ssh").join(root.to_string()).join(rel)),
+            false => on_disk(&state, root, &rel),
+        })
+        .collect()
+}
+
 /// Each window says which file has text that isn't on disk yet (`None`: none).
 #[tauri::command]
 pub fn set_unsaved(window: WebviewWindow, state: State<Unsaved>, file: Option<(u32, String)>) {

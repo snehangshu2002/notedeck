@@ -45,6 +45,9 @@ base64 = "0.22"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "blocking", "json", "form", "query", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 keyring-core = "1"
+# `notedeck --mcp`: the protocol AI clients speak, over stdin and stdout.
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "base64"] }
+serde_path_to_error = "0.1"
 # Desktop notifications, used from Rust only: what tauri-plugin-notification is built on. The plugin
 # itself throws away whether the notification could be shown.
 # (4.19 would add a second, newer zbus.)

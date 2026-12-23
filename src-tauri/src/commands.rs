@@ -87,7 +87,7 @@ pub fn activate_root(app: &AppHandle, root: &Root) {
     let id = root.id;
     indexer::run_in_background(move || {
         let adjacent = app2.state::<AppState>().adjacent_sidecars();
-        index_and_follow(&app2, id, &path, &db, adjacent);
+        index_and_follow(&app2.state::<AppState>(), id, &path, &db, adjacent);
         indexed(&app2, id);
         let _ = app2.emit("index-done", id);
     });
@@ -101,10 +101,10 @@ fn indexed(app: &AppHandle, root: u32) {
 }
 
 /// A full index of a local library, then the history of what changed since the last one.
-fn index_and_follow(app: &AppHandle, root: u32, path: &Path, db: &crate::state::Db, adjacent: bool) {
+pub(crate) fn index_and_follow(state: &AppState, root: u32, path: &Path, db: &crate::state::Db, adjacent: bool) {
     let (gone, fresh) = indexer::index_root(path, db, adjacent);
-    crate::google::follow_outside(&app.state::<AppState>(), root, &gone, &fresh);
-    if let Ok(keeper) = keeper(&app.state::<AppState>(), root) {
+    crate::google::follow_outside(state, root, &gone, &fresh);
+    if let Ok(keeper) = keeper(state, root) {
         keeper.outside_changes(&gone, &fresh, |p| keep::local_stamp(path, p), i64::MAX);
     }
 }
@@ -432,7 +432,11 @@ pub fn remove_root(state: State<AppState>, cache: State<Arc<sheets::SheetCache>>
     cache.clear(); // its books may belong to this library
     let _ = state.meta_root(id); // makes the library known, so `drop_root` can say where its data is
     let kept = state.drop_root(id);
-    lock(&state.config).roots.retain(|r| r.id != id);
+    {
+        let mut c = lock(&state.config);
+        c.roots.retain(|r| r.id != id);
+        c.mcp_access.retain(|a| a.root != id);
+    }
     state.save_config()?;
     match kept.filter(|_| forget) {
         Some(dir) if dir.exists() => trash::delete(&dir)
@@ -939,7 +943,7 @@ pub async fn trash_entry(app: AppHandle, root: u32, path: String) -> R<()> {
 }
 
 /// `system_trash` disposes of a local file or folder.
-fn trash_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, system_trash: impl Fn(&Path) -> R<()>) -> R<()> {
+pub(crate) fn trash_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, system_trash: impl Fn(&Path) -> R<()>) -> R<()> {
     if path.is_empty() {
         return Err("Cannot delete library root".into());
     }
@@ -1464,7 +1468,7 @@ pub async fn latex_compile(
 }
 
 /// Main files chosen by hand in library `root`.
-fn latex_choices(state: &AppState, root: u32) -> Vec<texroot::Choice> {
+pub(crate) fn latex_choices(state: &AppState, root: u32) -> Vec<texroot::Choice> {
     let c = lock(&state.config);
     c.latex_mains.iter().filter(|m| m.root == root).map(|m| texroot::Choice { scope: m.scope.clone(), main: m.main.clone() }).collect()
 }
@@ -1570,7 +1574,7 @@ fn add_include_sync(loc: &Loc, keeper: &Keeper, main: &str, include: &str) -> R<
 /// file, and the folders of the file and of its main file, so `\input`, images and `.bib` files
 /// are found. While typing (`full` false) a recent fetch is good enough. `content` is the text
 /// in the editor; None reads the file.
-fn stage_latex_project(lib: &crate::remote::RemoteLib, jobs: &latex::LatexJobs, rel: &str, content: Option<&str>, choices: &[texroot::Choice], full: bool) -> R<()> {
+pub(crate) fn stage_latex_project(lib: &crate::remote::RemoteLib, jobs: &latex::LatexJobs, rel: &str, content: Option<&str>, choices: &[texroot::Choice], full: bool) -> R<()> {
     const MAX_FILE: u64 = 64 * 1024 * 1024;
     const MAX_TOTAL: u64 = 512 * 1024 * 1024;
     const REUSE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1858,62 +1862,67 @@ pub async fn locate_match(state: State<'_, AppState>, root: u32, path: String, q
     .await
 }
 
+/// A library to search: what can't be opened is left out.
+type SearchTarget = (u32, Option<Loc>, Option<crate::state::Db>);
+
+pub(crate) fn search_targets(state: &AppState, wanted: impl Fn(u32) -> bool) -> Vec<SearchTarget> {
+    state.roots().into_iter().filter(|r| wanted(r.id)).map(|r| (r.id, state.loc(r.id).ok(), state.db(r.id).ok())).collect()
+}
+
 /// Search every library: file and folder names, indexed contents, companion notes, and PDF
 /// annotations. See `query` for what a query can hold.
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, query: String, match_case: Option<bool>, whole_word: Option<bool>) -> R<Vec<SearchResult>> {
-    let targets: Vec<(u32, Option<Loc>, Option<crate::state::Db>)> = state
-        .roots()
-        .into_iter()
-        .map(|r| (r.id, state.loc(r.id).ok(), state.db(r.id).ok()))
-        .collect();
+    let targets = search_targets(&state, |_| true);
     let opts = finder::Options { match_case: match_case.unwrap_or(false), whole_word: whole_word.unwrap_or(false) };
-    blocking(move || {
-        let parsed = query::parse(&query);
-        if parsed.is_empty() {
-            return Ok(vec![]);
+    blocking(move || search_sync(targets, &query, opts, &|_, _| true)).await
+}
+
+/// `visible` (library, path): files that must not be told of are left out before anything is counted.
+pub(crate) fn search_sync(targets: Vec<SearchTarget>, query: &str, opts: finder::Options, visible: &dyn Fn(u32, &str) -> bool) -> R<Vec<SearchResult>> {
+    let parsed = query::parse(query);
+    if parsed.is_empty() {
+        return Ok(vec![]);
+    }
+    let limit = if parsed.has_filters() { FILTERED_LIMIT } else { 60 };
+    let mut names = Vec::new();
+    let mut hits = Vec::new();
+    let mut missed = 0;
+    let words = parsed.plain_words().unwrap_or_default();
+    let name_terms: Vec<String> = words.iter().map(|t| t.to_lowercase()).collect();
+    let name_fits = |name: &str| {
+        !(opts.match_case || opts.whole_word)
+            || words.iter().all(|w| opts.holds(name, &query::Term { text: w.to_string(), phrase: false }))
+    };
+    for (root_id, loc, db) in targets {
+        if !name_terms.is_empty() {
+            let found = match &loc {
+                Some(Loc::Local(root_path)) => library::name_matches(root_path, &name_terms, usize::MAX),
+                Some(Loc::Remote(lib)) => lib
+                    .tree()
+                    .map(|t| crate::remote::name_matches(&t, &name_terms, usize::MAX))
+                    .unwrap_or_default(),
+                None => vec![],
+            };
+            names.extend(found.into_iter().filter(|m| visible(root_id, &m.path)).take(NAME_LIMIT).filter(|m| name_fits(&m.name)).map(|m| (root_id, m)));
         }
-        let limit = if parsed.has_filters() { FILTERED_LIMIT } else { 60 };
-        let mut names = Vec::new();
-        let mut hits = Vec::new();
-        let mut missed = 0;
-        let words = parsed.plain_words().unwrap_or_default();
-        let name_terms: Vec<String> = words.iter().map(|t| t.to_lowercase()).collect();
-        let name_fits = |name: &str| {
-            !(opts.match_case || opts.whole_word)
-                || words.iter().all(|w| opts.holds(name, &query::Term { text: w.to_string(), phrase: false }))
-        };
-        for (root_id, loc, db) in targets {
-            if !name_terms.is_empty() {
-                let found = match &loc {
-                    Some(Loc::Local(root_path)) => library::name_matches(root_path, &name_terms, NAME_LIMIT),
-                    Some(Loc::Remote(lib)) => lib
-                        .tree()
-                        .map(|t| crate::remote::name_matches(&t, &name_terms, NAME_LIMIT))
-                        .unwrap_or_default(),
-                    None => vec![],
-                };
-                names.extend(found.into_iter().filter(|m| name_fits(&m.name)).map(|m| (root_id, m)));
-            }
-            if let Some(db) = db {
-                let conn = lock(&db);
-                // One damaged index must not stop the search of the other libraries.
-                let (found, total) = finder::search(&conn, root_id, &parsed, opts, limit).unwrap_or_else(|err| {
-                    eprintln!("search: library #{root_id}: {err}");
-                    Default::default()
-                });
-                missed += total.saturating_sub(found.len());
-                hits.extend(found);
-            }
+        if let Some(db) = db {
+            let conn = lock(&db);
+            // One damaged index must not stop the search of the other libraries.
+            let (found, total) = finder::search_in(&conn, root_id, &parsed, opts, limit, &|p| visible(root_id, p)).unwrap_or_else(|err| {
+                eprintln!("search: library #{root_id}: {err}");
+                Default::default()
+            });
+            missed += total.saturating_sub(found.len());
+            hits.extend(found);
         }
-        let cap = if parsed.has_filters() { FILTERED_LIMIT } else { CONTENT_LIMIT };
-        let (mut out, dropped) = merge_capped(names, hits, cap);
-        if missed + dropped > 0 {
-            out.push(more_row(missed + dropped));
-        }
-        Ok(out)
-    })
-    .await
+    }
+    let cap = if parsed.has_filters() { FILTERED_LIMIT } else { CONTENT_LIMIT };
+    let (mut out, dropped) = merge_capped(names, hits, cap);
+    if missed + dropped > 0 {
+        out.push(more_row(missed + dropped));
+    }
+    Ok(out)
 }
 
 /// The last row of a list that was cut off (`source` "more").
@@ -1989,16 +1998,24 @@ pub(crate) fn save_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root:
 
 #[tauri::command]
 pub fn set_tags(state: State<AppState>, root: u32, path: String, tags: Vec<String>) -> R<Vec<String>> {
+    set_tags_sync(&state, root, &path, &tags)
+}
+
+pub(crate) fn set_tags_sync(state: &AppState, root: u32, path: &str, tags: &[String]) -> R<Vec<String>> {
     let root_path = state.meta_root(root)?;
     let db = state.db(root)?;
     let conn = lock(&db);
-    db::set_tags(&conn, &path, &tags).map_err(e)?;
+    db::set_tags(&conn, path, tags).map_err(e)?;
     let _ = meta_sync::sync_meta_json(&root_path, &conn);
-    db::get_tags(&conn, &path).map_err(e)
+    db::get_tags(&conn, path).map_err(e)
 }
 
 #[tauri::command]
 pub fn toggle_favorite(state: State<AppState>, root: u32, path: String) -> R<bool> {
+    toggle_favorite_sync(&state, root, path)
+}
+
+pub(crate) fn toggle_favorite_sync(state: &AppState, root: u32, path: String) -> R<bool> {
     let root_path = state.meta_root(root)?;
     let db = state.db(root)?;
     let conn = lock(&db);
@@ -2166,7 +2183,7 @@ pub async fn update_note_property(
     .await
 }
 
-fn update_note_property_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, key: String, value: String) -> R<()> {
+pub(crate) fn update_note_property_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, key: String, value: String) -> R<()> {
     if let Some(lib) = state.remote(root) {
         // Edit the fetched copy, then send Markdown files (frontmatter) back.
         let local = lib.stage(&path)?;
@@ -2402,6 +2419,13 @@ pub async fn nb_kernels(
     Ok(kernel::kernel_choices(&abs, &lib_root, &cache_dir).await)
 }
 
+/// Hands what a kernel sends on to the windows.
+fn nb_events(app: AppHandle) -> impl Fn(notedeck_types::NbEvent) + Send + Sync + 'static {
+    move |ev| {
+        let _ = app.emit("nb-event", &ev);
+    }
+}
+
 #[tauri::command]
 pub async fn nb_start(
     app: AppHandle,
@@ -2417,7 +2441,7 @@ pub async fn nb_start(
     // SSH libraries: the kernel runs on this computer, in the folder of the fetched copy.
     let abs = blocking(move || loc.local_file(&path)).await?;
     let cache_dir = state.cache_dir.clone();
-    let started = kernels.start(app, &choice_id, &abs, &lib_root, &cache_dir).await?;
+    let started = kernels.start(nb_events(app), &choice_id, &abs, &lib_root, &cache_dir).await?;
     kernels.set_window(&started.kernel_id, window.label());
     Ok(started)
 }
@@ -2479,7 +2503,7 @@ pub async fn nb_restart(
     kernel_id: String,
 ) -> R<()> {
     let cache_dir = state.cache_dir.clone();
-    kernels.restart(app, &kernel_id, &cache_dir).await
+    kernels.restart(nb_events(app), &kernel_id, &cache_dir).await
 }
 
 #[tauri::command]
@@ -2595,7 +2619,7 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
                 let _ = meta_sync::restore_from_sidecars(&path, &mut conn, adjacent);
             }
         }
-        index_and_follow(&app, root, &path, &db, adjacent);
+        index_and_follow(&app.state::<AppState>(), root, &path, &db, adjacent);
         indexed(&app, root);
         let _ = app.emit("index-done", root);
     });

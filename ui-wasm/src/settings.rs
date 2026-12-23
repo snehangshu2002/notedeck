@@ -20,6 +20,7 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("libraries", "Libraries", "library"),
     ("history", "History", "clock"),
     ("google", "Google", "sync"),
+    ("ai", "AI access", "plug"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
 
@@ -138,13 +139,13 @@ pub fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, childre
 
 /// A row of buttons of which one is chosen.
 pub fn choice_seg(
-    label: &'static str,
+    label: impl Into<String>,
     options: &[(&'static str, &'static str)],
     value: impl Fn() -> String + Copy + Send + Sync + 'static,
     pick: impl Fn(&'static str) + Copy + 'static,
 ) -> impl IntoView {
     view! {
-        <div class="seg" role="radiogroup" aria-label=label>
+        <div class="seg" role="radiogroup" aria-label=label.into()>
             {options.iter().map(|&(v, l)| view! {
                 <button class="seg-btn" role="radio" aria-checked=move || (value() == v).to_string()
                     class:active=move || value() == v on:click=move |_| pick(v)>{l}</button>
@@ -153,7 +154,7 @@ pub fn choice_seg(
     }
 }
 
-fn toggle(label: &'static str, on: impl Fn() -> bool + Send + Sync + 'static, set: impl Fn(bool) + 'static) -> impl IntoView {
+pub fn toggle(label: &'static str, on: impl Fn() -> bool + Send + Sync + 'static, set: impl Fn(bool) + 'static) -> impl IntoView {
     view! {
         <label class="switch"><input type="checkbox" aria-label=label prop:checked=on on:change=move |ev| set(event_target_checked(&ev))/><span></span></label>
     }
@@ -193,6 +194,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
                             Some("history") => view! { <HistoryPage/> }.into_any(),
                             Some("google") => view! { <crate::google::GooglePage/> }.into_any(),
+                            Some("ai") => view! { <crate::ai_access::AiPage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),
                         }}
                     </div>

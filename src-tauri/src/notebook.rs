@@ -165,7 +165,7 @@ fn collect_one_cell_text(cell: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn value_to_multiline(v: &Value) -> String {
+pub(crate) fn value_to_multiline(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(arr) => {

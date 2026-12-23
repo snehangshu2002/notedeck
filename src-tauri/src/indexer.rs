@@ -335,7 +335,7 @@ pub fn strip_html(html: &str) -> String {
     collapse_ws(&decode_entities(&format!("{title} {out}")))
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     s.replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -447,6 +447,98 @@ fn xml_text(xml: &str) -> String {
         }
     }
     decode_entities(&out)
+}
+
+/// Text of a Word, PowerPoint, OpenDocument or PDF file for reading: a line per paragraph and
+/// table row, tabs between cells, and a heading for each slide or page. (`extract_text` puts
+/// everything on one line, for the search index.)
+pub fn readable_text(path: &Path) -> String {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let want: fn(&str) -> bool = match ext.as_str() {
+        "docx" => is_docx_text_part,
+        "pptx" => is_pptx_text_part,
+        "odt" | "odp" => |n| n == "content.xml",
+        "pdf" if !larger_than(path, MAX_PDF_BYTES) => {
+            let pages = pdftext::read(path).pages;
+            let mut out = String::new();
+            for (i, page) in pages.iter().enumerate().filter(|(_, p)| !p.trim().is_empty()) {
+                out.push_str(&format!("--- page {} ---\n", i + 1));
+                page.lines().map(str::trim_end).filter(|l| !l.is_empty()).for_each(|l| out.extend([l, "\n"]));
+            }
+            return out;
+        }
+        _ => return extract_text(path),
+    };
+    let Some(mut zip) = fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return String::new() };
+    let mut names: Vec<String> = zip.file_names().flatten().filter(|n| want(n)).map(String::from).collect();
+    let number = |n: &str| n.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(0);
+    names.sort_by_key(|n| (!(n == "word/document.xml" || n.starts_with("ppt/slides/")), n.trim_end_matches(".xml").trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), number(n)));
+    let mut out = String::new();
+    let mut left = MAX_XML_BYTES;
+    for name in names {
+        let Ok(f) = zip.by_name(&name) else { continue };
+        let mut xml = Vec::new();
+        if f.take(left).read_to_end(&mut xml).is_err() {
+            continue;
+        }
+        left -= xml.len() as u64;
+        let text = xml_lines(&String::from_utf8_lossy(&xml), ext.starts_with("od"));
+        if !text.is_empty() {
+            let part = name.rsplit('/').next().unwrap_or(&name).trim_end_matches(".xml");
+            match part.strip_prefix("slide") {
+                Some(n) => out.push_str(&format!("--- slide {n} ---\n")),
+                None if name.starts_with("ppt/") => out.push_str(&format!("--- notes of slide {} ---\n", number(part))),
+                None if name != "word/document.xml" && name != "content.xml" => out.push_str(&format!("--- {} ---\n", part.trim_end_matches(|c: char| c.is_ascii_digit()))),
+                None => {}
+            }
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+/// The paragraphs of an Office XML part, one per line. OpenDocument has its text in many
+/// elements (`all`), the others only in `w:t` and `a:t`.
+fn xml_lines(xml: &str, all: bool) -> String {
+    let (mut out, mut line) = (String::new(), String::new());
+    let mut cells = 0usize;
+    let mut in_text = all;
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        if in_text {
+            line.push_str(&decode_entities(&rest[..at]));
+        }
+        let Some(end) = rest[at..].find('>') else { break };
+        let tag = &rest[at + 1..at + end];
+        rest = &rest[at + end + 1..];
+        let (closing, empty) = (tag.starts_with('/'), tag.ends_with('/'));
+        let name = tag.trim_start_matches('/').split([' ', '/', '\t', '\r', '\n']).next().unwrap_or("");
+        match name {
+            "w:t" | "a:t" => in_text = !closing && !empty,
+            "w:tab" | "text:tab" if !closing => line.push('\t'),
+            "w:br" | "a:br" | "w:cr" | "text:line-break" if !closing => line.push(' '),
+            "text:s" if !closing => line.push(' '),
+            "w:tc" | "a:tc" | "table:table-cell" if !empty => {
+                if closing {
+                    line.truncate(line.trim_end_matches(' ').len());
+                    line.push('\t');
+                    cells = cells.saturating_sub(1);
+                } else {
+                    cells += 1;
+                }
+            }
+            "w:p" | "a:p" | "text:p" | "text:h" if (closing || empty) && cells > 0 => line.push(' '),
+            "w:p" | "a:p" | "text:p" | "text:h" | "w:tr" | "a:tr" | "table:table-row" if closing => {
+                let text = line.trim_end();
+                if !text.trim().is_empty() {
+                    out.extend([text, "\n"]);
+                }
+                line.clear();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn sheet_text(path: &Path) -> String {

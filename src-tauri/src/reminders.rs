@@ -368,7 +368,7 @@ fn tick(app: &AppHandle, file: &Path, memory: &Mutex<Record>) {
 
 /// Look for due reminders while the app runs. Called once from `setup`, after the app lock.
 pub fn start(app: AppHandle) {
-    let Ok(dir) = app.path().app_data_dir() else { return };
+    let Ok(dir) = crate::state::AppDirs::of(&app).map(|d| d.data) else { return };
     let file: PathBuf = dir.join(FILE);
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&dir);

@@ -98,7 +98,8 @@ pub fn holds_app_lock(app: &AppHandle) -> bool {
 
 /// Take captures in while the app runs. Called once from `setup`.
 pub fn start(app: &AppHandle, show_window: bool) -> R<()> {
-    let dir = spool::dir(&app.path().app_config_dir().map_err(|e| e.to_string())?);
+    let config_dir = crate::state::AppDirs::of(app)?.config;
+    let dir = spool::dir(&config_dir);
     let lock = Mutex::new(spool::app_lock(&dir));
     app.manage(Captures { dir, lock, failed: Mutex::default() });
     let app = app.clone();
@@ -117,6 +118,7 @@ pub fn start(app: &AppHandle, show_window: bool) -> R<()> {
                 lock.is_some()
             };
             if mine {
+                crate::mcp::link::tend(&app, &config_dir);
                 if spool::take_window_request(&captures.dir) {
                     open_window(&app);
                 }

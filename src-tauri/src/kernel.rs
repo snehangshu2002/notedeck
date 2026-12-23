@@ -3,7 +3,7 @@
 //! Each running kernel gets a random HMAC-SHA256 connection file under
 //! `<cache>/jupyter/runtime/` (mode `0600` on Unix), its own process group on
 //! Unix (or `CREATE_NO_WINDOW` on Windows), and background tasks that forward
-//! IOPub messages as Tauri `"nb-event"` events.
+//! IOPub messages to the callback given at the start.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -23,7 +23,6 @@ use jupyter_zmq_client::{
     DealerSendConnection, KernelspecDir,
 };
 use notedeck_types::{NbEvent, NbKernelChoice, NbKernelStartResult};
-use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex as TokioMutex;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -86,7 +85,7 @@ pub struct KernelManager {
 impl KernelManager {
     pub async fn start(
         &self,
-        app: AppHandle,
+        on_event: impl Fn(NbEvent) + Send + Sync + 'static,
         choice_id: &str,
         notebook_abs: &Path,
         library_root: &Path,
@@ -98,10 +97,7 @@ impl KernelManager {
         let language = spec.language.clone();
 
         let runtime_dir = cache_dir.join("jupyter").join("runtime");
-        let running = spawn_kernel(kernel_id.clone(), spec, &runtime_dir, move |ev| {
-            let _ = app.emit("nb-event", &ev);
-        })
-        .await?;
+        let running = spawn_kernel(kernel_id.clone(), spec, &runtime_dir, on_event).await?;
 
         let mut map = self.kernels.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(kernel_id.clone(), Arc::new(running));
@@ -149,16 +145,18 @@ impl KernelManager {
         interrupt_pid(pid)
     }
 
-    pub async fn restart(&self, app: AppHandle, kernel_id: &str, cache_dir: &Path) -> Result<(), String> {
+    pub async fn restart(
+        &self,
+        on_event: impl Fn(NbEvent) + Send + Sync + 'static,
+        kernel_id: &str,
+        cache_dir: &Path,
+    ) -> Result<(), String> {
         let old = self.remove(kernel_id).ok_or_else(|| "Unknown kernel".to_string())?;
         let spec = old.spec.clone();
         graceful_shutdown(&old).await;
 
         let runtime_dir = cache_dir.join("jupyter").join("runtime");
-        let fresh = spawn_kernel(kernel_id.to_string(), spec, &runtime_dir, move |ev| {
-            let _ = app.emit("nb-event", &ev);
-        })
-        .await?;
+        let fresh = spawn_kernel(kernel_id.to_string(), spec, &runtime_dir, on_event).await?;
 
         let mut map = self.kernels.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(kernel_id.to_string(), Arc::new(fresh));
@@ -190,6 +188,43 @@ impl KernelManager {
                 k.kill_and_cleanup();
             }
         }
+    }
+
+    /// Whether the kernel's process is still there. A crash is not announced on any channel.
+    pub fn is_alive(&self, kernel_id: &str) -> bool {
+        let Ok(kernel) = self.get(kernel_id) else { return false };
+        let mut child = kernel.child.lock().unwrap_or_else(|e| e.into_inner());
+        // Without a process of our own (tests) only the connection can tell.
+        child.as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    /// End a kernel at once, for callers that can't wait for `shutdown` (a `Drop`).
+    pub fn kill(&self, kernel_id: &str) {
+        self.windows.lock().unwrap_or_else(|e| e.into_inner()).remove(kernel_id);
+        if let Some(k) = self.remove(kernel_id) {
+            k.kill_and_cleanup();
+        }
+    }
+
+    /// Add a kernel that is already listening, with a process that stands for it.
+    #[cfg(test)]
+    pub async fn attach(
+        &self,
+        info: &ConnectionInfo,
+        child: Option<Child>,
+        on_event: impl Fn(NbEvent) + Send + Sync + 'static,
+    ) -> Result<String, String> {
+        let spec = ResolvedSpec {
+            label: "fake".into(),
+            language: None,
+            kernelspec: synthetic_python_spec("python", "fake"),
+            cwd: PathBuf::new(),
+        };
+        let id = Uuid::new_v4().to_string();
+        let process = KernelProcess { child, conn_file: None };
+        let running = connect_kernel(id.clone(), spec, process, info, on_event).await?;
+        self.kernels.lock().unwrap().insert(id.clone(), Arc::new(running));
+        Ok(id)
     }
 
     /// Synchronously kill every running kernel and clean up connection files.
@@ -508,6 +543,24 @@ fn spawn_command(spec: &ResolvedSpec, conn_file: &Path) -> Result<Child, String>
         .map_err(|e| format!("Failed to start kernel '{}': {e}", spec.label))
 }
 
+/// A kernel that is starting. Dropping it, also because the caller gave up waiting, ends the
+/// process: a plain `Child` would go on running.
+struct KernelProcess {
+    child: Option<Child>,
+    conn_file: Option<PathBuf>,
+}
+
+impl Drop for KernelProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_child_process(&mut child);
+        }
+        if let Some(p) = self.conn_file.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 async fn spawn_kernel(
     kernel_id: String,
     spec: ResolvedSpec,
@@ -532,28 +585,25 @@ async fn spawn_kernel(
         kernel_name: Some(spec.label.clone()),
     };
 
-    let conn_file = write_connection_file(runtime_dir, &info)?;
-    let child_res = spawn_command(&spec, &conn_file);
+    let mut process = KernelProcess { child: None, conn_file: None };
+    let conn_file = process.conn_file.insert(write_connection_file(runtime_dir, &info)?);
+    let child_res = spawn_command(&spec, conn_file);
     // Drop port reservations immediately after spawn so the child can bind them.
     drop(listeners);
-    let mut child = match child_res {
-        Ok(c) => c,
-        Err(err) => {
-            let _ = std::fs::remove_file(&conn_file);
-            return Err(err);
-        }
-    };
+    process.child = Some(child_res?);
+    connect_kernel(kernel_id, spec, process, &info, on_event).await
+}
 
+async fn connect_kernel(
+    kernel_id: String,
+    spec: ResolvedSpec,
+    mut process: KernelProcess,
+    info: &ConnectionInfo,
+    on_event: impl Fn(NbEvent) + Send + Sync + 'static,
+) -> Result<RunningKernel, String> {
     let session_id = Uuid::new_v4().to_string();
-    let connect_res = connect_and_handshake(&info, &session_id).await;
-    let (shell_send, mut shell_recv, control_send, mut iopub) = match connect_res {
-        Ok(conns) => conns,
-        Err(err) => {
-            kill_child_process(&mut child);
-            let _ = std::fs::remove_file(&conn_file);
-            return Err(err);
-        }
-    };
+    let (shell_send, mut shell_recv, control_send, mut iopub) =
+        connect_and_handshake(info, &session_id).await?;
 
     let on_event = Arc::new(on_event);
     let kid_iopub = kernel_id.clone();
@@ -573,11 +623,11 @@ async fn spawn_kernel(
 
     Ok(RunningKernel {
         spec,
-        child: Mutex::new(Some(child)),
+        child: Mutex::new(process.child.take()),
         shell_send: TokioMutex::new(shell_send),
         control_send: TokioMutex::new(control_send),
         tasks: Mutex::new(vec![iopub_task, shell_task]),
-        conn_file: Some(conn_file),
+        conn_file: process.conn_file.take(),
     })
 }
 

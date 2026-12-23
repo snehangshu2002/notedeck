@@ -25,9 +25,12 @@ mod links;
 mod markdown;
 mod mdlinks;
 mod meeting;
+mod mcp;
 mod mem;
 mod meta_sync;
+mod nbrun;
 mod notebook;
+mod office_write;
 mod pdftext;
 mod protocol;
 mod pyenv;
@@ -75,6 +78,7 @@ fn askpass_main() {
 fn main() {
     askpass_main();
     pdftext::helper_main();
+    mcp::server::main_hook();
     let show_capture = capture::main_hook();
     #[cfg(target_os = "linux")]
     soften_realtime_limit();
@@ -308,6 +312,8 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        mcp::mcp_setup,
+        mcp::set_mcp,
         commands::reindex,
         debug_log,
     ]);
@@ -496,6 +502,8 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        mcp::mcp_setup,
+        mcp::set_mcp,
         commands::reindex,
     ]);
 
