@@ -1433,6 +1433,9 @@ fn apply(file: &mut Docfile, c: &Change, images: Images, names: &Names) -> Resul
                     if vmerge(t, tc) == Some("continue") {
                         return Err("This cell is merged into the one above: set that one.".into());
                     }
+                    if t.all(tc).any(|i| matches!(t.local(i), "tbl" | "drawing" | "pict" | "object")) {
+                        return Err("This cell holds an image or a table, which new text would remove. Change its words with edit_document, or replace the whole table.".into());
+                    }
                     let n = &t.nodes[tc];
                     body.check(&(n.open..n.close), "This cell")?;
                     let text = c.text.as_deref().ok_or("`text` is missing.")?;
@@ -1656,6 +1659,15 @@ mod tests {
 
     fn made() -> Vec<u8> {
         docx("", DOC, NO_IMAGES).unwrap()
+    }
+
+    #[test]
+    fn a_cell_with_an_image_or_table_is_not_overwritten() {
+        for inner in ["<w:p><w:r><w:drawing/></w:r></w:p>".to_string(), format!("<w:tbl><w:tr><w:tc>{0}</w:tc></w:tr></w:tbl>{0}", p("in"))] {
+            let bytes = bare(&format!("<w:tbl><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>{}", p("after")));
+            let why = refused(&bytes, json!([{ "action": "set_cell", "index": 0, "row": 0, "column": 0, "text": "x" }]));
+            assert!(why.contains("holds an image or a table"), "{why}");
+        }
     }
 
     #[test]
