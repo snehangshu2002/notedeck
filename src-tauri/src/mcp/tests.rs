@@ -445,7 +445,7 @@ fn wrong_arguments_are_said() {
 fn settings_change_one_library_at_a_time() {
     let l = Libs::new("mcp-settings");
     let mut c = Config { mcp_access: vec![], ..lock(&l.state.config).clone() };
-    let set = |c: &mut Config, root, level: &str| change_settings(c, None, None, Some(AccessChange { root, level: level.into() }));
+    let set = |c: &mut Config, root, level: &str| change_settings(c, None, None, None, Some(AccessChange { root, level: level.into() }));
     set(&mut c, 1, "write").unwrap();
     set(&mut c, 1, "read").unwrap();
     set(&mut c, 2, "read").unwrap();

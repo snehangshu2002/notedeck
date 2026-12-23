@@ -12,13 +12,20 @@
 //! * A file is only changed from the version the client has read, never while a window holds
 //!   unsaved text for it. What is replaced goes to the history, what is deleted to the trash.
 
+mod activity;
+mod calendar;
 mod content;
 mod defs;
 mod files;
 mod info;
 pub mod link;
+mod pdf;
 mod run;
 pub mod server;
+mod slides;
+mod tags;
+mod transfer;
+mod word;
 #[cfg(test)]
 mod tests;
 
@@ -473,6 +480,9 @@ pub fn call(ctx: &Ctx, tool: &str, v: Value) -> Reply {
     if def.runs_code && !ctx.config.mcp_run_code {
         return Reply::error("Running code is switched off for AI clients. The user can switch it on in NoteDeck, Settings > AI access.");
     }
+    if def.calendar && !ctx.config.mcp_calendar {
+        return Reply::error("The calendar is closed to AI clients. The user can open it in NoteDeck, Settings > AI access.");
+    }
     (def.run)(ctx, v).unwrap_or_else(|e| Reply::error(plain_error(e)))
 }
 
@@ -518,7 +528,7 @@ pub struct AccessChange {
     level: String,
 }
 
-fn change_settings(c: &mut Config, enabled: Option<bool>, run_code: Option<bool>, access: Option<AccessChange>) -> R<()> {
+fn change_settings(c: &mut Config, enabled: Option<bool>, run_code: Option<bool>, calendar: Option<bool>, access: Option<AccessChange>) -> R<()> {
     if let Some(a) = access {
         if !c.roots.iter().any(|r| r.id == a.root) {
             return Err("Unknown library".into());
@@ -534,12 +544,20 @@ fn change_settings(c: &mut Config, enabled: Option<bool>, run_code: Option<bool>
     }
     c.mcp_enabled = enabled.unwrap_or(c.mcp_enabled);
     c.mcp_run_code = run_code.unwrap_or(c.mcp_run_code);
+    c.mcp_calendar = calendar.unwrap_or(c.mcp_calendar);
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_mcp(app: tauri::AppHandle, state: State<AppState>, enabled: Option<bool>, run_code: Option<bool>, access: Option<AccessChange>) -> R<()> {
-    change_settings(&mut lock(&state.config), enabled, run_code, access)?;
+pub fn set_mcp(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: Option<bool>,
+    run_code: Option<bool>,
+    calendar: Option<bool>,
+    access: Option<AccessChange>,
+) -> R<()> {
+    change_settings(&mut lock(&state.config), enabled, run_code, calendar, access)?;
     let saved = state.save_config();
     crate::desktop::settings_changed(&app);
     saved

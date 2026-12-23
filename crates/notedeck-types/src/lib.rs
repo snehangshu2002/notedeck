@@ -159,6 +159,9 @@ pub struct Config {
     /// AI clients may run notebook cells and compile LaTeX.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mcp_run_code: bool,
+    /// AI clients may read and change the user's Google Calendar.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_calendar: bool,
     /// Don't look for new versions of NoteDeck by itself.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_check_off: bool,
@@ -342,6 +345,7 @@ impl Default for Config {
             mcp_enabled: false,
             mcp_access: Vec::new(),
             mcp_run_code: false,
+            mcp_calendar: false,
             update_check_off: false,
             seen_version: String::new(),
             shortcuts: BTreeMap::new(),
@@ -1111,7 +1115,7 @@ mod tests {
         assert!(!written.contains("meeting_") && !written.contains("task_summary") && !written.contains("event_reminders"), "{written}");
         assert!(!serde_json::to_string(&c).unwrap().contains("google"));
         // AI clients get nothing until the user allows it.
-        assert!(!c.mcp_enabled && c.mcp_access.is_empty() && !c.mcp_run_code);
+        assert!(!c.mcp_enabled && c.mcp_access.is_empty() && !c.mcp_run_code && !c.mcp_calendar);
         assert!(!written.contains("mcp_"), "{written}");
         let open: Config = serde_json::from_str(r#"{"mcp_enabled":true,"mcp_access":[{"root":3}]}"#).unwrap();
         assert_eq!(open.mcp_access, [McpAccess { root: 3, write: false }], "no level means read only");

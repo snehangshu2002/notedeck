@@ -80,8 +80,8 @@ impl ServerHandler for Server {
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        let runs_code = settings(&self.dirs).mcp_run_code;
-        Ok(ListToolsResult::with_all_items(defs::all().iter().filter(|d| runs_code || !d.runs_code).map(tool).collect()))
+        let now = settings(&self.dirs);
+        Ok(ListToolsResult::with_all_items(defs::all().iter().filter(|d| (now.mcp_run_code || !d.runs_code) && (now.mcp_calendar || !d.calendar)).map(tool).collect()))
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {

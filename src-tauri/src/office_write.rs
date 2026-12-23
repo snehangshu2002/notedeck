@@ -6,6 +6,9 @@
 //! codecs. The PDF goes through LaTeX, and because the Markdown may come from anyone, its text
 //! never reaches TeX unescaped (see `tex_text` and `safe_math`).
 
+pub mod slide_edit;
+pub mod word_edit;
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{Cursor, Read, Write as _};
