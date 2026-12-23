@@ -93,6 +93,14 @@ pub struct BulkState {
     undo: Mutex<Record>,
 }
 
+impl BulkState {
+    /// For a bulk change that leaves the Undo record alone (an AI client's), so that it does
+    /// not overlap with the app's own.
+    pub(crate) fn hold(&self) -> MutexGuard<'_, Record> {
+        lock(&self.undo)
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -235,8 +243,16 @@ fn shown(text: &str, place: &Place, line: u32) -> BulkMatch {
     }
 }
 
+/// What a preview looks at and how much of it it lists.
+pub(crate) struct Scope<'a> {
+    /// Files (library, path) that may be looked at. Of the others nothing is said.
+    pub allowed: &'a dyn Fn(u32, &str) -> bool,
+    pub max_shown: usize,
+    pub max_per_file: usize,
+}
+
 /// The files of a library the operation may change, and what it can't look into.
-fn files(op: &BulkOp, lib: &Lib, skipped: &mut Vec<BulkSkip>) -> Vec<(String, PathBuf)> {
+fn files(op: &BulkOp, lib: &Lib, scope: &Scope, skipped: &mut Vec<BulkSkip>) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     let walker = WalkDir::new(&lib.dir).follow_links(false).sort_by_file_name().into_iter().filter_entry(|e| {
         e.depth() == 0 || !is_skipped(e.path(), &e.file_name().to_string_lossy())
@@ -246,7 +262,9 @@ fn files(op: &BulkOp, lib: &Lib, skipped: &mut Vec<BulkSkip>) -> Vec<(String, Pa
             Ok(e) => e,
             Err(e) => {
                 let path = e.path().and_then(|p| to_rel(&lib.dir, p)).unwrap_or_default();
-                skipped.push(skip(lib.root, &path, format!("not searched: {e}")));
+                if (scope.allowed)(lib.root, &path) {
+                    skipped.push(skip(lib.root, &path, format!("not searched: {e}")));
+                }
                 continue;
             }
         };
@@ -256,6 +274,9 @@ fn files(op: &BulkOp, lib: &Lib, skipped: &mut Vec<BulkSkip>) -> Vec<(String, Pa
         }
         // The name as listed, not where a link leads.
         let Ok(rel) = entry.path().strip_prefix(&lib.dir) else { continue };
+        if !(scope.allowed)(lib.root, &rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")) {
+            continue;
+        }
         let Some(rel) = rel.to_str().map(|r| r.replace(std::path::MAIN_SEPARATOR, "/")) else {
             skipped.push(skip(lib.root, &rel.to_string_lossy(), "not searched: its name is not valid text"));
             continue;
@@ -303,6 +324,18 @@ fn exists(op: &BulkOp, lib: &Lib) -> bool {
 }
 
 pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
+    let all = Scope { allowed: &|_, _| true, max_shown: MAX_SHOWN, max_per_file: MAX_SHOWN_PER_FILE };
+    let (mut out, _) = preview_within(op, libs, &all)?;
+    if let BulkOp::Tag { new, .. } = &normalised(op) {
+        if libs.iter().any(|l| exists(&normalised(op), l)) {
+            out.notes.insert(0, format!("“{new}” is already a tag: the two will be merged."));
+        }
+    }
+    Ok(out)
+}
+
+/// `preview` of the files in `scope`; also says how many places are not listed.
+pub(crate) fn preview_within(op: &BulkOp, libs: &[Lib], scope: &Scope) -> Result<(BulkPreview, usize), String> {
     let op = &normalised(op);
     check(op)?;
     let mut out = BulkPreview::default();
@@ -313,6 +346,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
     let (mut seen, mut unchanged) = (HashSet::new(), HashSet::new());
     for lib in libs {
         let mut stored = stored_tags(op, lib)?;
+        stored.retain(|path, _| (scope.allowed)(lib.root, path));
         stored.retain(|path, _| {
             let there = present(lib, path);
             if !there {
@@ -321,7 +355,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
             there
         });
         let before = out.skipped.len();
-        let listing = files(op, lib, &mut out.skipped);
+        let listing = files(op, lib, scope, &mut out.skipped);
         for s in &out.skipped[before..] {
             stored.retain(|path, _| !Path::new(path).starts_with(&s.path) || s.path.is_empty());
         }
@@ -347,7 +381,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
             if places.is_empty() {
                 continue;
             }
-            let room = MAX_SHOWN_PER_FILE.min(MAX_SHOWN - listed);
+            let room = scope.max_per_file.min(scope.max_shown - listed);
             let hidden = places.len().saturating_sub(room);
             unlisted += hidden;
             if room == 0 {
@@ -373,11 +407,6 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
         }
         out.files.extend(stored.into_iter().map(|(path, stored)| BulkFile { root: lib.root, path, stored, ..Default::default() }));
     }
-    if let BulkOp::Tag { new, .. } = op {
-        if libs.iter().any(|l| exists(op, l)) {
-            out.notes.push(format!("“{new}” is already a tag: the two will be merged."));
-        }
-    }
     if unlisted > 0 {
         let more = if unlisted_files > 0 { format!(", among them everything in {unlisted_files} more files") } else { String::new() };
         out.notes.push(format!(
@@ -387,7 +416,7 @@ pub fn preview(op: &BulkOp, libs: &[Lib]) -> Result<BulkPreview, String> {
     if left_alone > 0 {
         out.notes.push(format!("{left_alone} places in code, links, headings, HTML or math, or written as a YAML alias, are left as they are."));
     }
-    Ok(out)
+    Ok((out, unlisted))
 }
 
 /// Whether the file can be replaced in one step. Without that a failed write could leave half a
