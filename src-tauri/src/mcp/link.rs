@@ -50,9 +50,10 @@ struct Open {
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 
-/// Open or close the door as the settings say. Called again and again by the app that holds the
-/// app lock (`desktop::start`).
-pub fn tend(app: &AppHandle, config_dir: &Path) {
+/// Open or close the door as the settings say. Called by the app that holds the app lock
+/// (`desktop::start`): at start, when it takes the lock and when the settings change. True when
+/// the door is wanted but could not be opened, so it has to be tried again.
+pub fn tend(app: &AppHandle, config_dir: &Path) -> bool {
     let wanted = lock(&app.state::<AppState>().config).mcp_enabled;
     let mut open = lock(&OPEN);
     match (wanted, open.is_some()) {
@@ -70,6 +71,7 @@ pub fn tend(app: &AppHandle, config_dir: &Path) {
         }
         _ => {}
     }
+    wanted && open.is_none()
 }
 
 impl Open {

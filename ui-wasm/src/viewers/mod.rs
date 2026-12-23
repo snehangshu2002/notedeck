@@ -38,6 +38,7 @@ pub mod notebook;
 pub mod office;
 pub mod pdf;
 pub mod pptx;
+pub mod recent;
 pub mod sheet;
 pub mod split;
 pub mod text;

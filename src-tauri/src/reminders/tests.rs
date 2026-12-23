@@ -226,3 +226,49 @@ fn the_windows_app_id_is_the_apps_identifier() {
     let config: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(config["identifier"], APP_ID);
 }
+
+#[test]
+fn nothing_can_be_due_without_a_summary_or_an_account() {
+    let asked = Cell::new(false);
+    let account = |there: bool| {
+        let asked = &asked;
+        move || {
+            asked.set(true);
+            there
+        }
+    };
+    assert!(!can_be_due(false, false, account(false)));
+    assert!(can_be_due(false, false, account(true)));
+    assert!(!can_be_due(false, true, account(true)), "event reminders are off");
+    asked.set(false);
+    assert!(can_be_due(true, true, account(false)));
+    assert!(!asked.get(), "the account is not looked at when the summary is wanted anyway");
+}
+
+#[test]
+fn the_reminder_thread_sleeps_until_woken_with_something_to_do() {
+    let sleeper = Sleeper::new();
+    let ready = std::sync::atomic::AtomicBool::new(false);
+    let checks = std::sync::atomic::AtomicU32::new(0);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sleeper_ref, checks_ref, ready_ref) = (&sleeper, &checks, &ready);
+        scope.spawn(move || {
+            let (sleeper, checks, ready) = (sleeper_ref, checks_ref, ready_ref);
+            sleeper.until(|| {
+                checks.fetch_add(1, order);
+                ready.load(order)
+            });
+            tx.send(()).unwrap();
+        });
+        let pause = Duration::from_millis(400);
+        assert!(rx.recv_timeout(pause).is_err());
+        assert_eq!(checks.load(order), 1, "no timer: it looked once");
+        sleeper.wake();
+        assert!(rx.recv_timeout(pause).is_err(), "woken, but still nothing to do");
+        ready.store(true, order);
+        sleeper.wake();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+}

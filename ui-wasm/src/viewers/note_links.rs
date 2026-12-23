@@ -33,7 +33,7 @@ pub fn open_link(store: Store, root: u32, from: String, target: String) {
         match find_target(store, root, &from, &target).await {
             Some((path, page)) => {
                 // Reading stays reading and writing stays writing from note to note.
-                let note = store.find_node(root, &path).is_some_and(|n| n.kind == "markdown");
+                let note = store.node_info(root, &path).is_some_and(|n| n.kind == "markdown");
                 store.open_entry(root, &path, note.then(|| store.edit.get_untracked())).await;
                 let Some(page) = page else { return };
                 for _ in 0..100 {
@@ -62,7 +62,7 @@ async fn find_target(store: Store, root: u32, from: &str, target: &str) -> Optio
     let near = join(parent_path(from), path)?;
     [near.clone(), path.to_string(), format!("{near}.md"), format!("{path}.md")]
         .into_iter()
-        .find(|p| !p.is_empty() && store.find_node(root, p).is_some())
+        .find(|p| !p.is_empty() && store.node_info(root, p).is_some())
         .map(|p| (p, page_of(fragment)))
 }
 
@@ -91,7 +91,7 @@ async fn offer_to_create(store: Store, root: u32, from: &str, target: &str) {
     let name = base_name(path).to_string();
     // A folder named in the link is used when it exists; else the note goes next to this one.
     let dir = parent_path(path);
-    let parent = if !dir.is_empty() && store.find_node(root, dir).is_some_and(|n| n.is_dir) {
+    let parent = if !dir.is_empty() && store.node_info(root, dir).is_some_and(|n| n.is_dir) {
         dir.to_string()
     } else {
         parent_path(from).to_string()

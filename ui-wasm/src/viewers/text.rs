@@ -17,7 +17,7 @@ use web_sys::Element;
 use super::common::{show_load_error, show_message, DomFinder};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
 use super::disk::{Disk, DiskApi};
-use super::text_util::{read_text, word_stats, Debounce, Local, NOT_UTF8};
+use super::text_util::{read_text, typing_delay, word_stats, Debounce, Local, NOT_UTF8};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::invoke;
 use crate::util::{base_name, ext_of};
@@ -71,6 +71,21 @@ impl StatsRefresher {
     }
 }
 
+/// Code files above this are shown as plain text while they are coloured.
+const PLAIN_FIRST: usize = 100_000;
+
+/// `scrolls_as_code`: in the box that highlighted code scrolls in, so the place survives.
+fn show_plain(el: &Element, text: &str, scrolls_as_code: bool) {
+    el.set_inner_html(if scrolls_as_code { r#"<div class="code-view"></div>"# } else { "" });
+    let into = el.query_selector(".code-view").ok().flatten().unwrap_or_else(|| el.clone());
+    let doc = web_sys::window().and_then(|w| w.document()).expect("document");
+    if let Ok(pre) = doc.create_element("pre") {
+        pre.set_class_name("text-view");
+        pre.set_text_content(Some(text));
+        let _ = into.append_child(&pre);
+    }
+}
+
 #[component]
 pub fn TextView(ctx: ViewerCtx) -> impl IntoView {
     if ctx.edit {
@@ -90,44 +105,67 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
     let last_theme = Rc::new(RefCell::new(ctx.theme.get_untracked()));
     let finder_slot: Rc<RefCell<Option<DomFinder>>> = Rc::new(RefCell::new(None));
     let render_seq = Rc::new(Cell::new(0u64));
+    let store = crate::state::use_store();
 
     // viewers.js `renderView`: highlighted code, else plain text. Failures fall back to plain.
     let render = {
         let (path, text, destroyed, render_seq) = (path.clone(), text.clone(), destroyed.clone(), render_seq.clone());
         let theme_sig = ctx.theme;
+        let finder = finder_slot.clone();
         Rc::new(move |el: Element| {
             let (path, text, destroyed, render_seq) = (path.clone(), text.clone(), destroyed.clone(), render_seq.clone());
+            let finder = finder.clone();
             let seq = render_seq.get() + 1;
             render_seq.set(seq);
             spawn_local(async move {
                 let p = path.borrow().clone();
                 let t = text.borrow().clone();
                 if t.is_empty() {
-                    show_message(&el, "text", "This file is empty", "Press Ctrl+E to write in it.");
+                    let how = store.key_of_untracked("view-edit").map_or("Use the Edit button".to_string(), |k| format!("Press {k}"));
+                    show_message(&el, "text", "This file is empty", &format!("{how} to write in it."));
                     return;
                 }
                 if is_code_file(&p) {
                     let theme = theme_sig.get_untracked();
-                    if let Ok(html) = highlight(&p, &t, &theme).await {
+                    let how = format!("{p}\n{theme}");
+                    let kept = super::recent::code(&how, &t);
+                    // Colouring a large file takes a while: its text is there meanwhile.
+                    let early = kept.is_none() && t.len() > PLAIN_FIRST && !destroyed.get();
+                    if early {
+                        show_plain(&el, &t, true);
+                    }
+                    let html = match kept {
+                        Some(html) => Ok(html),
+                        None => highlight(&p, &t, &theme).await.inspect(|html| super::recent::keep_code(&how, &t, html)),
+                    };
+                    if let Ok(html) = html {
                         if destroyed.get() || seq != render_seq.get() {
                             return;
                         }
                         if !html.is_empty() {
+                            // Stay where the user has scrolled to meanwhile.
+                            let at = early.then(|| el.query_selector(".code-view").ok().flatten()).flatten().map(|v| (v.scroll_top(), v.scroll_left()));
+                            if early {
+                                if let Some(f) = finder.borrow().as_ref() {
+                                    f.clear();
+                                }
+                            }
                             el.set_inner_html(&format!(r#"<div class="code-view">{html}</div>"#));
+                            if let (Some((top, left)), Ok(Some(v))) = (at, el.query_selector(".code-view")) {
+                                v.set_scroll_top(top);
+                                v.set_scroll_left(left);
+                            }
                             return;
                         }
+                    }
+                    if early {
+                        return; // the plain text stays
                     }
                 }
                 if destroyed.get() || seq != render_seq.get() {
                     return;
                 }
-                el.set_inner_html("");
-                let doc = web_sys::window().and_then(|w| w.document()).expect("document");
-                if let Ok(pre) = doc.create_element("pre") {
-                    pre.set_class_name("text-view");
-                    pre.set_text_content(Some(&t));
-                    let _ = el.append_child(&pre);
-                }
+                show_plain(&el, &t, false);
             });
         })
     };
@@ -285,6 +323,10 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
         );
         host_ref.on_load(move |el| {
             let el: Element = el.unchecked_into();
+            // Fetched while the file is read; awaited below.
+            spawn_local(async move {
+                let _ = ensure_editor_loaded(false).await;
+            });
             spawn_local(async move {
                 let p = path.borrow().clone();
                 let t = match disk.read_text(&p).await {
@@ -353,8 +395,8 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                         let dirty = value != *orig_c.borrow();
                         (ctx_c.on_dirty)(dirty);
                         let r = ref_c.clone();
-                        let v_stats = value.clone();
-                        sdb_c.call(180, move || r.refresh(v_stats));
+                        let wait = typing_delay(value.len(), 180);
+                        sdb_c.call(wait, move || r.refresh(value));
                     })),
                     ..Default::default()
                 };

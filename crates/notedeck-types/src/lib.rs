@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod daily;
 pub mod google;
+pub mod shortcuts;
 pub mod updates;
 
 mod bulk;
@@ -161,6 +162,9 @@ pub struct Config {
     /// The version whose news the user has seen.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub seen_version: String,
+    /// Keyboard shortcuts the user changed (`shortcuts::Overrides`); the others are the defaults.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: shortcuts::Overrides,
 }
 
 /// What AI clients may do in a library (`Config::mcp_access`). A library without an entry is closed to them.
@@ -322,6 +326,7 @@ impl Default for Config {
             mcp_run_code: false,
             update_check_off: false,
             seen_version: String::new(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -359,6 +364,78 @@ pub struct GitStatus {
     pub last_sync: Option<String>,
     pub last_sync_ok: bool,
     pub last_sync_at: i64,
+    /// Commit ids of HEAD and of the upstream branch: the commit list is read again when they change.
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub upstream_head: Option<String>,
+}
+
+/// The git repositories of a library.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GitRepos {
+    /// Folders relative to the library; "" is the library's own (possibly inside a bigger repository).
+    pub repos: Vec<String>,
+    /// The nearest folder with `.git` that contains the open file or folder.
+    pub current: Option<String>,
+}
+
+/// One row of the commit list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GitCommit {
+    pub id: String,
+    pub short: String,
+    pub author: String,
+    /// Author date, unix seconds.
+    pub date: i64,
+    pub subject: String,
+    pub merge: bool,
+    pub unpushed: bool,
+}
+
+/// One page of the commit history.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GitLog {
+    pub commits: Vec<GitCommit>,
+    /// Commits of the upstream that HEAD doesn't have (first page only).
+    pub incoming: Vec<GitCommit>,
+    pub incoming_more: bool,
+    /// Older commits can be loaded.
+    pub more: bool,
+    pub shallow: bool,
+    /// Where the listing started: pass it back for the next page.
+    pub head: String,
+}
+
+/// A file changed by a commit; paths are relative to the repository's top folder.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GitChange {
+    pub path: String,
+    /// `M`, `A`, `D`, `R`, `C` or `T`.
+    pub status: String,
+    pub orig: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct GitCommitInfo {
+    pub id: String,
+    pub short: String,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub message: String,
+    pub parents: u32,
+    /// Compared with the first parent.
+    pub files: Vec<GitChange>,
+    /// There are more files than listed.
+    pub truncated: bool,
+    /// The panel's folder inside the repository ("" at the top, else ending in `/`).
+    pub prefix: String,
 }
 
 /// Who you are to collaborators (from your git config).
@@ -993,6 +1070,16 @@ mod tests {
         assert!(!old.images_beside_note, "pictures keep going to assets/");
         assert_eq!((old.next_id, old.theme.as_str(), old.latex_engine.as_str()), (2, "dark", "auto"));
         assert!(!old.adjacent_sidecars);
+    }
+
+    #[test]
+    fn config_without_shortcuts_loads_and_changes_round_trip() {
+        let old: Config = serde_json::from_str(r#"{"roots":[],"theme":"dark"}"#).unwrap();
+        assert!(old.shortcuts.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("shortcuts"));
+        let c: Config = serde_json::from_str(r#"{"shortcuts":{"save":[],"open-tasks":["Alt+T"]}}"#).unwrap();
+        assert_eq!(c.shortcuts["open-tasks"], ["Alt+T"]);
+        assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
     }
 
     #[test]

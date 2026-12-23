@@ -5,8 +5,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notedeck_types::updates::{section, UpdatePhase, UpdateStatus, UpdateWay};
 use tauri::utils::config::BundleType;
@@ -27,7 +27,10 @@ const DPKG_LIST: &str = "/var/lib/dpkg/info/notedeck.list";
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const CHECK_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
-const TICK: Duration = Duration::from_secs(5);
+/// How often dpkg is asked whether it is done, once it has replaced the program file.
+const DPKG_TICK: Duration = Duration::from_secs(2);
+/// It may be waiting for an answer of the user. After this only a new event or a click counts.
+const DPKG_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How long the other windows get to save what is open in them.
 const SETTLE: Duration = Duration::from_secs(8);
 
@@ -40,6 +43,32 @@ pub struct Updates {
     running: tokio::sync::Mutex<()>,
     /// The windows that have saved what they could, for `update_relaunch`.
     settled: Mutex<HashSet<String>>,
+    /// Something happened that `watch` has to look at.
+    woken: (Mutex<bool>, Condvar),
+}
+
+impl Updates {
+    /// Sleep until `wake`, or for `limit` at most.
+    fn sleep(&self, limit: Option<Duration>) {
+        let (woken, bell) = &self.woken;
+        let mut woken = lock(woken);
+        if !*woken {
+            woken = match limit {
+                Some(limit) => bell.wait_timeout_while(woken, limit, |w| !*w).unwrap_or_else(|e| e.into_inner()).0,
+                None => bell.wait_while(woken, |w| !*w).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+        *woken = false;
+    }
+}
+
+/// Have the thread look whether there is something to do: a window got the focus, a setting
+/// changed, the app lock was won, or the program file was replaced.
+pub fn wake(app: &AppHandle) {
+    if let Some(updates) = app.try_state::<Updates>() {
+        *lock(&updates.woken.0) = true;
+        updates.woken.1.notify_one();
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -130,49 +159,80 @@ fn unix(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Checks now and then, and watches for a program file that a package manager has replaced. The
-/// clock on the wall is used, because the other one stands still while the computer sleeps.
+/// When to look again if nothing wakes the thread. `None`: only when something does.
+fn pause(checks: bool, dpkg_busy: bool, due: SystemTime, now: SystemTime) -> Option<Duration> {
+    let check = checks.then(|| due.duration_since(now).unwrap_or_default());
+    [check, dpkg_busy.then_some(DPKG_TICK)].into_iter().flatten().min()
+}
+
+/// Checks when it is time, and notices a program file that a package manager has replaced. The
+/// thread sleeps in between. "Due" is a time on the wall clock: timers stand still while the
+/// computer sleeps, and the first focus after that brings a late check.
 fn watch(app: &AppHandle) {
+    let updates = app.state::<Updates>();
     let mut due = SystemTime::now() + FIRST_CHECK;
     let mut program = Program::here(app);
+    let _watcher = program.as_ref().and_then(|p| p.watcher(app));
+    let mut dpkg_since: Option<Instant> = None;
     loop {
-        std::thread::sleep(TICK);
-        if let Some(version) = program.as_mut().and_then(|p| p.replaced()) {
-            let current = app.package_info().version.to_string();
-            if version != current {
-                change(app, |s| {
-                    if s.version != version {
-                        s.notes = String::new();
-                    }
-                    s.version = version;
-                    s.phase = UpdatePhase::Installed;
-                    s.error = String::new();
-                });
-            }
-        }
-        let now = SystemTime::now();
-        // Also after the clock was set back by a lot.
-        let far = due.duration_since(now).is_ok_and(|d| d > CHECK_EVERY);
-        if now < due && !far {
-            continue;
-        }
-        due = now + CHECK_EVERY;
         // One process looks after the downloads.
-        if !lock(&app.state::<Updates>().status).automatic || !crate::desktop::holds_app_lock(app) {
-            due = now + RETRY_AFTER;
+        let checks = lock(&updates.status).automatic && crate::desktop::holds_app_lock(app);
+        let dpkg_busy = dpkg_since.is_some_and(|t| t.elapsed() < DPKG_LIMIT);
+        updates.sleep(pause(checks, dpkg_busy, due, SystemTime::now()));
+
+        match program.as_mut().map(|p| p.look(installed_version)) {
+            Some(Look::Busy) => dpkg_since = dpkg_since.or_else(|| Some(Instant::now())),
+            Some(Look::Replaced(version)) => {
+                dpkg_since = None;
+                installed(app, version);
+            }
+            Some(Look::Same) | None => dpkg_since = None,
+        }
+
+        let now = SystemTime::now();
+        // Also when the clock was set back by a lot.
+        let far = due.duration_since(now).is_ok_and(|d| d > CHECK_EVERY);
+        let checks = lock(&updates.status).automatic && crate::desktop::holds_app_lock(app);
+        if !checks || (now < due && !far) {
             continue;
         }
-        if let Err(e) = tauri::async_runtime::block_on(check(app)) {
-            eprintln!("updates: {e}");
-            due = now + RETRY_AFTER;
-        }
+        due = match tauri::async_runtime::block_on(check(app)) {
+            Ok(()) => SystemTime::now() + CHECK_EVERY,
+            Err(e) => {
+                eprintln!("updates: {e}");
+                SystemTime::now() + RETRY_AFTER
+            }
+        };
     }
+}
+
+/// A package manager has installed `version`.
+fn installed(app: &AppHandle, version: String) {
+    if version == app.package_info().version.to_string() {
+        return;
+    }
+    change(app, |s| {
+        if s.version != version {
+            s.notes = String::new();
+        }
+        s.version = version;
+        s.phase = UpdatePhase::Installed;
+        s.error = String::new();
+    });
 }
 
 /// The installed program file, where dpkg looks after it.
 struct Program {
     path: PathBuf,
     stamp: Option<(u64, SystemTime)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Look {
+    Same,
+    /// The file is another one, but dpkg is not done with the package.
+    Busy,
+    Replaced(String),
 }
 
 impl Program {
@@ -189,16 +249,35 @@ impl Program {
         Some((m.len(), m.modified().ok()?))
     }
 
-    /// The version dpkg has installed, once the file is no longer the one that is running.
-    fn replaced(&mut self) -> Option<String> {
-        let now = Self::stamp(&self.path)?;
-        if Some(now) == self.stamp {
-            return None;
+    /// Wakes the thread when the file changes. Without it (no watcher to be had) the next focus of
+    /// a window does.
+    fn watcher(&self, app: &AppHandle) -> Option<notify_debouncer_mini::notify::RecommendedWatcher> {
+        use notify_debouncer_mini::notify::{self, EventKind, RecursiveMode, Watcher};
+        let (app, path) = (app.clone(), self.path.clone());
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // The folder is watched, because dpkg puts a new file in place of the old one.
+            if event.is_ok_and(|e| !matches!(e.kind, EventKind::Access(_)) && e.paths.contains(&path)) {
+                wake(&app);
+            }
+        })
+        .ok()?;
+        watcher.watch(self.path.parent()?, RecursiveMode::NonRecursive).ok()?;
+        Some(watcher)
+    }
+
+    /// Whether the file is still the one that is running, else the `version` dpkg has installed.
+    fn look(&mut self, version: impl Fn() -> Option<String>) -> Look {
+        let now = Self::stamp(&self.path);
+        if now == self.stamp {
+            return Look::Same;
         }
-        // Not before dpkg is done with the package: asked again at the next tick.
-        let version = installed_version()?;
-        self.stamp = Some(now);
-        Some(version)
+        match now.and_then(|_| version()) {
+            Some(version) => {
+                self.stamp = now;
+                Look::Replaced(version)
+            }
+            None => Look::Busy,
+        }
     }
 }
 
@@ -358,6 +437,7 @@ pub fn update_set_automatic(app: AppHandle, state: State<AppState>, on: bool) ->
     lock(&state.config).update_check_off = !on;
     state.save_config()?;
     change(&app, |s| s.automatic = on);
+    wake(&app);
     Ok(())
 }
 
@@ -475,6 +555,39 @@ mod tests {
         assert_eq!(parse_dpkg("installed 0.4.0"), Some("0.4.0".into()));
         assert_eq!(parse_dpkg("unpacked 0.4.0"), None);
         assert_eq!(parse_dpkg(""), None);
+    }
+
+    #[test]
+    fn a_replaced_program_counts_once_dpkg_is_done() {
+        let file = std::env::temp_dir().join(format!("nd-program-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "old").unwrap();
+        let mut p = Program { stamp: Program::stamp(&file), path: file.clone() };
+        let done = || Some("0.4.0".to_string());
+        assert_eq!(p.look(done), Look::Same);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(p.look(done), Look::Busy, "gone for a moment");
+        std::fs::write(&file, "newer").unwrap();
+        assert_eq!(p.look(|| None), Look::Busy, "unpacked, not configured");
+        assert_eq!(p.look(done), Look::Replaced("0.4.0".into()));
+        assert_eq!(p.look(done), Look::Same, "said once");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_thread_sleeps_until_there_is_something_to_do() {
+        let now = SystemTime::now();
+        let due = now + CHECK_EVERY;
+        assert_eq!(pause(true, false, due, now), Some(CHECK_EVERY));
+        assert_eq!(pause(true, false, now, due), Some(Duration::ZERO), "late: the computer slept");
+        assert_eq!(pause(false, false, due, now), None, "turned off, or another process checks: no timer");
+        assert_eq!(pause(true, true, due, now), Some(DPKG_TICK));
+        assert_eq!(pause(false, true, due, now), Some(DPKG_TICK));
+
+        let updates = Updates::default();
+        *lock(&updates.woken.0) = true;
+        updates.sleep(None);
+        assert!(!*lock(&updates.woken.0), "a wake-up before the sleep is not lost, and counts once");
+        updates.sleep(Some(Duration::from_millis(5)));
     }
 
     #[test]

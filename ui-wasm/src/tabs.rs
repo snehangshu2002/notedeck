@@ -189,7 +189,7 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     let mut items: Vec<CtxItem> = vec![CtxItem::new("Close", "x", move || {
         spawn(async move { store.close_tab(idx).await });
     })
-    .hint("Ctrl+W")];
+    .hint(store.key_of_untracked("close-tab").unwrap_or_default())];
 
     if last > 0 {
         items.push(CtxItem::new("Close others", "", move || {
@@ -223,14 +223,14 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
         items.push(CtxItem::new("Rename\u{2026}", "edit", move || {
             let p = p.clone();
             spawn(async move { store.rename_entry(root, &p).await });
-        }).hint("F2"));
+        }).hint(store.key_of_untracked("rename").unwrap_or_default()));
     }
     if !t.is_dir {
         let t = t.clone();
         items.push(CtxItem::new("Find in file", "search", move || {
             let t = t.clone();
             spawn(async move { find_in_tab(store, t).await });
-        }).hint("Ctrl+F"));
+        }).hint(store.key_of_untracked("find").unwrap_or_default()));
     }
 
     // SSH libraries stay in one window (see `open_tab_window`).
@@ -302,7 +302,7 @@ fn reopen_item(store: Store) -> CtxItem {
     CtxItem::new("Reopen closed tab", "", move || {
         spawn(async move { store.reopen_closed_tab().await });
     })
-    .hint("Ctrl+Shift+T")
+    .hint(store.key_of_untracked("reopen-tab").unwrap_or_default())
 }
 
 fn tab_label(store: Store, t: &Target) -> String {
@@ -539,7 +539,7 @@ pub fn TabBar() -> impl IntoView {
                                 return kind.clone();
                             }
                             store.trees.track();
-                            store.find_node(root, &kind_path).map_or("file".to_string(), |n| n.kind)
+                            store.node_info(root, &kind_path).map_or("file".to_string(), |n| n.kind)
                         });
                         let path = t.path.clone();
                         let title = move || {
@@ -569,7 +569,7 @@ pub fn TabBar() -> impl IntoView {
                                 {move || hint().map(|h| view! { <span class="tab-hint">{h}</span> })}
                                 <span class="tab-end">
                                     <span class="tab-dirty" aria-label="Unsaved changes"></span>
-                                    <button class="tab-close" tabindex="-1" title="Close tab (Ctrl+W)" aria-label="Close tab">{icon_view("x", "")}</button>
+                                    <button class="tab-close" tabindex="-1" title=move || store.tip("Close tab", "close-tab") aria-label="Close tab">{icon_view("x", "")}</button>
                                 </span>
                             </div>
                         }

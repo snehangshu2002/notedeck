@@ -166,7 +166,8 @@ impl Store {
 
     pub async fn insert_template(self) {
         if active_editor(self).is_none() {
-            toast("Open a note in the editor first (Ctrl+E)", "info");
+            let how = self.key_of_untracked("view-edit").map(|k| format!(" ({k})")).unwrap_or_default();
+            toast(format!("Open a note in the editor first{how}"), "info");
             return;
         }
         let list = match invoke::<_, Vec<Template>>("daily_templates", &NoArgs {}).await {

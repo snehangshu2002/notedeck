@@ -25,8 +25,15 @@ What changed in each version of NoteDeck, newest first.
 - As on Overleaf, you now get a PDF with the errors listed when the engine can go on after them. When no PDF can be made, the last one stays.
 - More room for the document: the tags of a LaTeX file are now beside the tabs.
 
+### Shortcuts, Git and themes
+
+- Change the keyboard shortcuts and add your own in Settings.
+- The Git panel lists the commits, and finds repositories inside a library.
+- An example theme file to save and start your own theme from.
+
 ### Also new
 
+- NoteDeck starts and opens files faster, and does less in the background while you are not using it.
 - Folders and files are easier to tell apart in the sidebar.
 - PDF highlights keep the text dark. A note on a highlight has a small mark you can hover, and `Enter` or **Save** stores it.
 - Pinch on a touchpad to zoom on Linux.

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Condvar, Mutex};
 use std::time::Duration;
 
 use notedeck_types::{add_days, day_number, Bucket, TaskFilter};
@@ -366,6 +366,44 @@ fn tick(app: &AppHandle, file: &Path, memory: &Mutex<Record>) {
     }
 }
 
+/// Where a thread with nothing to wait for sleeps.
+pub struct Sleeper {
+    guard: Mutex<()>,
+    woken: Condvar,
+}
+
+impl Sleeper {
+    pub const fn new() -> Self {
+        Sleeper { guard: Mutex::new(()), woken: Condvar::new() }
+    }
+
+    /// Sleep, without a timer, until `ready`. It is checked again at every `wake`.
+    pub fn until(&self, ready: impl Fn() -> bool) {
+        let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        while !ready() {
+            guard = self.woken.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub fn wake(&self) {
+        let _guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        self.woken.notify_all();
+    }
+}
+
+static SLEEPER: Sleeper = Sleeper::new();
+
+/// A setting or the Google account changed: there may be something to remind of now.
+pub fn wake() {
+    SLEEPER.wake();
+}
+
+/// Whether a reminder can ever become due: the task summary is on, or event reminders are and
+/// somebody is connected to Google.
+pub fn can_be_due(task_summary: bool, event_reminders_off: bool, account: impl FnOnce() -> bool) -> bool {
+    task_summary || (!event_reminders_off && account())
+}
+
 /// Look for due reminders while the app runs. Called once from `setup`, after the app lock.
 pub fn start(app: AppHandle) {
     let Ok(dir) = crate::state::AppDirs::of(&app).map(|d| d.data) else { return };
@@ -374,6 +412,14 @@ pub fn start(app: AppHandle) {
         let _ = std::fs::create_dir_all(&dir);
         let memory = Mutex::new(Record::default());
         loop {
+            SLEEPER.until(|| {
+                let (summary, off) = {
+                    let state = app.state::<AppState>();
+                    let config = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                    (config.task_summary, config.event_reminders_off)
+                };
+                can_be_due(summary, off, || crate::google::commands::has_account(&app))
+            });
             std::thread::sleep(Duration::from_secs(3));
             if desktop::holds_app_lock(&app) {
                 tick(&app, &file, &memory);

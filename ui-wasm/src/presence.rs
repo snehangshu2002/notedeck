@@ -148,13 +148,6 @@ pub fn Presence() -> impl IntoView {
         });
     };
 
-    // Who am I (from git config), even with no SSH library.
-    spawn_local(async move {
-        if let Ok(id) = invoke::<_, CollabIdentity>("collab_identity", &json!({})).await {
-            me.set(Some(id));
-        }
-    });
-
     // Messages of the presence rooms.
     spawn_local(async move {
         let _ = listen("collab", move |p: JsValue| {
@@ -220,9 +213,41 @@ pub fn Presence() -> impl IntoView {
         OPEN_BY_OTHERS.set(open);
     });
 
+    // Heartbeat: re-announce, rejoin dropped libraries, forget silent peers. It runs only
+    // while there is an SSH library.
+    let beating = StoredValue::new(false);
+    let start_beating = move || {
+        if beating.get_value() {
+            return;
+        }
+        beating.set_value(true);
+        spawn_local(async move {
+            loop {
+                sleep(BEAT_MS).await;
+                let roots: Vec<u32> = store.config.with_untracked(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).map(|r| r.id).collect());
+                if roots.is_empty() {
+                    beating.set_value(false);
+                    peers.update(|m| m.clear());
+                    return;
+                }
+                for r in roots {
+                    join(r);
+                }
+                send_all();
+                let cutoff = now() - EXPIRE_MS;
+                if peers.with_untracked(|m| m.values().any(|p| p.seen < cutoff)) {
+                    peers.update(|m| m.retain(|_, p| p.seen >= cutoff));
+                }
+            }
+        });
+    };
+
     // Join SSH libraries as they appear; tell the others when the open file changes.
     Effect::new(move |_| {
         let roots: Vec<u32> = store.config.with(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).map(|r| r.id).collect());
+        if !roots.is_empty() {
+            start_beating();
+        }
         for r in roots {
             join(r);
         }
@@ -230,22 +255,6 @@ pub fn Presence() -> impl IntoView {
     Effect::new(move |_| {
         store.current.track();
         send_all();
-    });
-
-    // Heartbeat: re-announce, rejoin dropped libraries, forget silent peers.
-    spawn_local(async move {
-        loop {
-            sleep(BEAT_MS).await;
-            let roots: Vec<u32> = store.config.with_untracked(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).map(|r| r.id).collect());
-            for r in roots {
-                join(r);
-            }
-            send_all();
-            let cutoff = now() - EXPIRE_MS;
-            if peers.with_untracked(|m| m.values().any(|p| p.seen < cutoff)) {
-                peers.update(|m| m.retain(|_, p| p.seen >= cutoff));
-            }
-        }
     });
 
     let open_peer = move |root: u32, beat: Beat| {

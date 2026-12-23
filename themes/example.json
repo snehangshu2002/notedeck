@@ -1,0 +1,32 @@
+{
+  "name": "My theme",
+  "base": "light",
+  "colors": {
+    "bg": "#f6f1e7",
+    "sidebar": "#efe8da",
+    "surface": "#fcf9f2",
+    "sunken": "#e9e1d0",
+    "hover": "rgba(80, 55, 30, 0.06)",
+    "active": "rgba(80, 55, 30, 0.12)",
+    "selected": "rgba(80, 55, 30, 0.09)",
+    "text": "#2b2520",
+    "textMuted": "#5c5248",
+    "textFaint": "#7d7266",
+    "border": "#e2d9c8",
+    "borderStrong": "#cdc0a9",
+    "accent": "#8a4b2a",
+    "accentText": "#ffffff",
+    "accentSoft": "rgba(138, 75, 42, 0.14)",
+    "danger": "#b42318",
+    "warn": "#a15c07",
+    "ok": "#3f7d32",
+    "highlight": "#f6dd8b",
+    "highlightText": "#2b2520",
+    "highlightActive": "#e9a23b"
+  },
+  "fonts": {
+    "ui": "IBM Plex Sans, Inter, sans-serif",
+    "mono": "IBM Plex Mono, JetBrains Mono, monospace"
+  },
+  "radius": 8
+}

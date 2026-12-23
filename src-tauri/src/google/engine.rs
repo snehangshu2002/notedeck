@@ -1,6 +1,6 @@
 //! When the Tasks sync runs: once the libraries are indexed, every five minutes, shortly after
 //! a linked note changed, and when asked. Only the NoteDeck that holds the app lock talks to
-//! Google; while nobody is connected a due round is one look for `sync.db`.
+//! Google; while nobody is connected its threads sleep until something wakes them.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -98,6 +98,9 @@ impl Engine {
     /// A library whose folder is not there at start is not activated, and holds nothing up.
     pub fn mark_absent(&self, root: u32) {
         lock(&self.absent).insert(root);
+        // Under the lock the sleeping thread checks with, so that it can't miss this.
+        let _plan = lock(&self.plan);
+        self.wake.notify_all();
     }
 
     pub fn activated(&self, root: u32) {
@@ -119,14 +122,30 @@ impl Engine {
         back
     }
 
+    /// Something is to be done, for example right after a sign-in: both threads look.
     pub fn request(&self) {
-        lock(&self.plan).requested = true;
-        self.wake.notify_all();
+        {
+            let mut plan = lock(&self.plan);
+            plan.requested = true;
+            self.wake.notify_all();
+        }
+        self.wake_up();
+    }
+
+    /// An account may have appeared: sleeping threads look again.
+    pub fn wake_up(&self) {
+        {
+            let _plan = lock(&self.plan);
+            self.wake.notify_all();
+        }
+        let _calendar = lock(&self.calendar_wake.0);
+        self.calendar_wake.1.notify_all();
     }
 
     /// Fetch what is not stored of the calendar, soon and without a whole round.
     pub fn request_calendar(&self) {
         self.calendar_wanted.store(true, Ordering::SeqCst);
+        let _guard = lock(&self.calendar_wake.0);
         self.calendar_wake.1.notify_all();
     }
 
@@ -135,11 +154,16 @@ impl Engine {
     }
 
     /// Wait a little, then say whether something of the calendar is asked for. A request that
-    /// another process has to leave for the one that syncs stays.
-    pub fn wait_calendar(&self, holds: impl Fn() -> bool) -> bool {
+    /// another process has to leave for the one that syncs stays. While nobody is connected
+    /// there is no timer: only a wake-up or a request ends the wait.
+    pub fn wait_calendar(&self, connected: impl Fn() -> bool, holds: impl Fn() -> bool) -> bool {
         {
-            let guard = lock(&self.calendar_wake.0);
-            if !(self.calendar_wanted.load(Ordering::SeqCst) && holds()) {
+            let mut guard = lock(&self.calendar_wake.0);
+            let asked = || self.calendar_wanted.load(Ordering::SeqCst) && holds();
+            while !connected() && !asked() {
+                guard = self.calendar_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            if !asked() {
                 drop(self.calendar_wake.1.wait_timeout(guard, Duration::from_secs(1)));
             }
         }
@@ -156,13 +180,26 @@ impl Engine {
         lock(&self.plan).started = now;
     }
 
-    /// Wait a little, then say whether a round is due (and count it as run).
-    pub fn wait(&self, state: &AppState, now: impl Fn() -> u64, holds: impl Fn() -> bool) -> bool {
+    /// Wait a little, then say whether a round is due (and count it as run). While nobody is
+    /// connected there is no timer, unless a library is absent: its folder is looked for.
+    pub fn wait(&self, state: &AppState, now: impl Fn() -> u64, connected: impl Fn() -> bool, holds: impl Fn() -> bool) -> bool {
         {
-            let plan = lock(&self.plan);
-            // A request that another process has to leave for the one that syncs stays.
-            if !(plan.requested && holds()) {
-                drop(self.wake.wait_timeout(plan, Duration::from_secs(2)));
+            let mut plan = lock(&self.plan);
+            loop {
+                // A request that another process has to leave for the one that syncs stays.
+                if plan.requested && holds() {
+                    break;
+                }
+                if connected() || !lock(&self.absent).is_empty() {
+                    drop(self.wake.wait_timeout(plan, Duration::from_secs(2)));
+                    break;
+                }
+                plan = self.wake.wait(plan).unwrap_or_else(|e| e.into_inner());
+                // Woken for a library that is absent: the caller looks for it now.
+                if !lock(&self.absent).is_empty() {
+                    drop(plan);
+                    break;
+                }
             }
         }
         let now = now();

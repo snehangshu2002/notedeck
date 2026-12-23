@@ -1249,8 +1249,8 @@ body.zen #tab-strip, body.zen #statusbar, body.zen #tb-sidebar-toggle { display:
 
 /* ---------------------------------------------------------- keyboard shortcuts window */
 .modal.shortcuts { width: min(820px, 94vw); max-height: 88vh; display: flex; flex-direction: column; padding-bottom: 8px; }
-.shortcuts-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.shortcuts-head h2 { margin: 0; }
+.shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.shortcuts-head h2 { margin: 0 auto 0 0; }
 .shortcuts-groups { columns: 2; column-gap: 32px; overflow: auto; margin-right: -8px; padding-right: 8px; }
 .shortcuts-groups section { break-inside: avoid; margin-bottom: 16px; }
 .shortcuts-groups h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--fg-muted); }
@@ -1262,6 +1262,19 @@ body.zen #tab-strip, body.zen #statusbar, body.zen #tb-sidebar-toggle { display:
 .shortcuts-groups .combo kbd + kbd { margin-left: 2px; }
 .shortcuts-groups .or { margin: 0 4px; font-size: 11px; color: var(--fg-faint); }
 @media (max-width: 760px) { .shortcuts-groups { columns: 1; } }
+/* Settings > Keyboard shortcuts */
+.key-tools { display: flex; align-items: center; gap: 8px; }
+.key-filter { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); outline: none; }
+.key-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.key-row { flex-wrap: wrap; }
+.key-row .set-text { flex-basis: 160px; }
+.key-row .set-label { white-space: normal; }
+.key-note:empty { display: none; }
+.settings-page .key-note { color: var(--accent); }
+.key-list .combo { display: inline-block; white-space: nowrap; }
+.key-list .combo kbd + kbd { margin-left: 2px; }
+.key-list .or { margin: 0 4px; font-size: 11px; color: var(--fg-faint); }
+.key-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 
 /* ---------------------------------------------------------- sub-toolbars */
 .sub-toolbar {
@@ -2134,6 +2147,11 @@ button.sort-col.active { color: var(--fg); }
 .set-actions .btn { gap: 6px; }
 .set-actions small { flex: 1 1 200px; }
 .set-sample { margin: 0; padding: 12px; border-radius: var(--radius); background: var(--bg-sunken); font: var(--editor-font)/1.5 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-help { font-size: 12px; line-height: 1.5; }
+.theme-help dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 8px 0; }
+.theme-help dt { font-family: var(--mono); }
+.theme-help dd { margin: 0; color: var(--fg-muted); }
+.theme-help p { margin: 8px 0; color: var(--fg-muted); }
 .stepper { display: flex; align-items: center; gap: 6px; }
 .stepper span { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
 .switch { position: relative; display: inline-flex; cursor: pointer; }
@@ -4194,6 +4212,20 @@ html[data-theme="dark"] .ansi-fg-97 { color: #ffffff; }
 .git-more { width: 100%; height: 26px; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .git-clean { display: flex; align-items: center; gap: 6px; margin: 12px 0; }
 .git-clean .ic { color: var(--ok); }
+.git-repo { display: block; width: 100%; height: 24px; margin-bottom: 8px; font-size: 12px; background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px; }
+.git-folder { margin: 0 0 8px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.git-folder .ic { width: 13px; height: 13px; vertical-align: -2px; }
+.git-log { list-style: none; margin: 0 -8px; padding: 0; }
+.git-log.incoming { border-left: 2px solid var(--accent); }
+.git-row { display: block; width: 100%; padding: 4px 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); text-align: left; cursor: pointer; }
+.git-row:hover { background: var(--bg-hover); }
+.git-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.git-subject { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-faint); }
+.git-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-tag { display: inline-block; flex: none; margin-right: 4px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: 10px; color: var(--fg-muted); }
+.git-tag.new { margin: 0 0 0 auto; border-color: var(--accent); color: var(--accent); }
+.git-full { display: block; max-height: 30vh; overflow: auto; margin-bottom: 10px; white-space: pre-wrap; color: var(--fg); }
 pre.git-diff { max-height: 62vh; overflow: auto; font: 12px/1.45 var(--mono); margin: 0; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-sunken); text-align: left; white-space: pre; overflow-wrap: normal; }
 pre.git-diff .add { color: var(--ok); }
 pre.git-diff .del { color: var(--danger); }

@@ -202,7 +202,7 @@ impl ModalResult {
 pub struct CtxItem {
     pub label: String,
     pub icon: &'static str,
-    pub hint: &'static str,
+    pub hint: String,
     pub danger: bool,
     pub action: Rc<dyn Fn()>,
     pub sep: bool,
@@ -214,14 +214,14 @@ pub struct CtxItem {
 
 impl CtxItem {
     pub fn new(label: &str, icon: &'static str, action: impl Fn() + 'static) -> Self {
-        CtxItem { label: label.into(), icon, hint: "", danger: false, action: Rc::new(action), sep: false, sub: Vec::new(), checked: None }
+        CtxItem { label: label.into(), icon, hint: String::new(), danger: false, action: Rc::new(action), sep: false, sub: Vec::new(), checked: None }
     }
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
         self
     }
-    pub fn hint(mut self, h: &'static str) -> Self {
-        self.hint = h;
+    pub fn hint(mut self, h: impl Into<String>) -> Self {
+        self.hint = h.into();
         self
     }
     pub fn danger(mut self) -> Self {
@@ -229,7 +229,7 @@ impl CtxItem {
         self
     }
     pub fn sep() -> Self {
-        CtxItem { label: String::new(), icon: "", hint: "", danger: false, action: Rc::new(|| {}), sep: true, sub: Vec::new(), checked: None }
+        CtxItem { label: String::new(), icon: "", hint: String::new(), danger: false, action: Rc::new(|| {}), sep: true, sub: Vec::new(), checked: None }
     }
     pub fn submenu(label: &str, icon: &'static str, sub: Vec<CtxItem>) -> Self {
         CtxItem { sub, ..CtxItem::new(label, icon, || {}) }

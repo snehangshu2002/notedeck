@@ -18,7 +18,7 @@ use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, 
 use super::note_links::{add_dropped_images, embed_html, flip_task, missing_links, open_link, save_pasted_image};
 use super::text_util::{
     build_md_doc, drop_preview, listen_frame, markdown_css, md_wide, on_load_once, post, read_text, recall_line,
-    remember_line, render_md, set_md_wide, set_preview, set_timeout, word_stats, Debounce, FindWaiter,
+    remember_line, render_md, set_md_wide, set_preview, set_timeout, typing_delay, Debounce, FindWaiter,
     FrameMsg, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
 };
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
@@ -36,10 +36,11 @@ fn wide_title(on: bool) -> &'static str {
     if on { "Use a comfortable line length" } else { "Use the full width" }
 }
 
-/// The rendered note, or a hint when there is nothing in it.
-fn body_or_empty(text: &str, html: String) -> String {
+/// The rendered note, or a hint when there is nothing in it. `key` switches to editing.
+fn body_or_empty(text: &str, html: String, key: Option<String>) -> String {
     if text.trim().is_empty() {
-        r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. Press Ctrl+E to write in it.</p>"#.into()
+        let how = key.map_or("Use the Edit button".to_string(), |k| format!("Press {}", crate::util::esc(&k)));
+        format!(r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. {how} to write in it.</p>"#)
     } else {
         html
     }
@@ -109,7 +110,7 @@ impl Tasks {
             let (root, path) = (self.ctx.root, self.path.borrow().clone());
             self.store.load_tree(root).await;
             if self.store.is_current(root, &path) {
-                if let Some(n) = self.store.find_node(root, &path) {
+                if let Some(n) = self.store.node_info(root, &path) {
                     self.store.modified.set_value(n.modified);
                 }
             }
@@ -140,7 +141,7 @@ impl Tasks {
         *self.text.borrow_mut() = text.clone();
         if let Ok(r) = render_md(&text).await {
             if let Some(f) = self.pf.borrow().as_ref() {
-                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html)}));
+                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html, self.store.key_of_untracked("view-edit"))}));
             }
             (self.ctx.on_stats)(r.stats);
             (self.ctx.on_outline)(r.outline.clone());
@@ -189,11 +190,22 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
             ctx.clone(),
         );
         host.on_load(move |el| {
+            // Fetched while the file is read (once per window).
+            spawn_local(async {
+                let _ = markdown_css().await;
+            });
             spawn_local(async move {
                 let loaded = async {
                     let text = read_text(ctx.root, &path.borrow().clone()).await?;
                     let css = markdown_css().await?;
-                    let r = render_md(&text).await?;
+                    let r = match super::recent::markdown(&text) {
+                        Some(r) => r,
+                        None => {
+                            let r = render_md(&text).await?;
+                            super::recent::keep_markdown(&text, &r);
+                            r
+                        }
+                    };
                     Ok::<_, String>((text, css, r))
                 }
                 .await;
@@ -213,7 +225,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
 
                 let theme = ctx.theme.get_untracked();
                 let base = dir_url(ctx.root, &path.borrow());
-                let doc = build_md_doc(&body_or_empty(&text, r.html), &css, &theme, &base, &token, !ctx.remote);
+                let doc = build_md_doc(&body_or_empty(&text, r.html, store.key_of_untracked("view-edit")), &css, &theme, &base, &token, !ctx.remote);
                 let f = frame(None, Some(&doc));
                 {
                     let (f2, token, ctx2, path2) = (f.clone(), token.clone(), ctx.clone(), path.clone());
@@ -409,12 +421,10 @@ struct MdEd {
     pending_html: RefCell<Option<String>>,
     outline: RefCell<Vec<HeadingItem>>,
     render_seq: Cell<u64>,
-    stats_seq: Cell<u64>,
     destroyed: Cell<bool>,
     scroll_sync: Cell<bool>,
     mode: RwSignal<MdMode>,
     preview_debounce: Debounce,
-    stats_debounce: Debounce,
     guard: RefCell<Option<MsgGuard>>,
     live_tokens: RefCell<HashSet<String>>,
     /// Registration for dropped pictures (`image_drop`).
@@ -427,19 +437,6 @@ impl MdEd {
         if let Some(f) = self.pf.borrow().as_ref() {
             post(f, &self.token, msg);
         }
-    }
-
-    fn refresh_stats(self: &Rc<Self>, text: String) {
-        let seq = self.stats_seq.get() + 1;
-        self.stats_seq.set(seq);
-        let me = self.clone();
-        spawn_local(async move {
-            if let Ok(s) = word_stats(&text, true).await {
-                if seq == me.stats_seq.get() && !me.destroyed.get() {
-                    (me.ctx.on_stats)(s);
-                }
-            }
-        });
     }
 
     async fn update_preview(self: Rc<Self>, force_init: bool) {
@@ -576,7 +573,6 @@ impl MdEd {
             image_drop::unregister(id);
         }
         self.preview_debounce.cancel();
-        self.stats_debounce.cancel();
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
         }
@@ -638,12 +634,10 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         pending_html: RefCell::new(None),
         outline: RefCell::new(Vec::new()),
         render_seq: Cell::new(0),
-        stats_seq: Cell::new(0),
         destroyed: Cell::new(false),
         scroll_sync: Cell::new(sync_sig.get_untracked()),
         mode: mode_sig,
         preview_debounce: Debounce::default(),
-        stats_debounce: Debounce::default(),
         guard: RefCell::new(None),
         live_tokens: RefCell::new(HashSet::new()),
         drop_target: Cell::new(None),
@@ -697,6 +691,13 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
             };
             *st.guard.borrow_mut() = Some(g);
 
+            // Fetched while the file is read; awaited below.
+            spawn_local(async {
+                let _ = markdown_css().await;
+            });
+            spawn_local(async {
+                let _ = ensure_editor_loaded(true).await;
+            });
             spawn_local(async move {
                 let p = st.path.borrow().clone();
                 let text = match st.disk.read_text(&p).await {
@@ -742,11 +743,10 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     on_change: Some(Rc::new(move |value: String| {
                         let dirty = value != *st_chg.original.borrow();
                         (st_chg.ctx.on_dirty)(dirty);
-                        let me_s = st_chg.clone();
-                        let v_stats = value.clone();
-                        st_chg.stats_debounce.call(160, move || me_s.refresh_stats(v_stats));
+                        // Rendering gives the word count and outline too, so it is all
+                        // that is needed.
                         let me_p = st_chg.clone();
-                        st_chg.preview_debounce.call(180, move || {
+                        st_chg.preview_debounce.call(typing_delay(value.len(), 180), move || {
                             spawn_local(me_p.update_preview(false));
                         });
                     })),

@@ -15,6 +15,7 @@ use notedeck_types::{Config, CustomTheme, EngineInfo};
 const SECTIONS: &[(&str, &str, &str)] = &[
     ("appearance", "Appearance", "eye"),
     ("editor", "Editor", "edit"),
+    ("shortcuts", "Keyboard shortcuts", "list"),
     ("latex", "LaTeX", "tex"),
     ("daily", "Daily notes", "clock"),
     ("libraries", "Libraries", "library"),
@@ -24,6 +25,32 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("updates", "Updates", "download"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
+/// A complete theme file; a backend test keeps it in step with the parser.
+const THEME_EXAMPLE: &str = include_str!("../../themes/example.json");
+/// Every key of `colors` and what it paints.
+const THEME_COLORS: &[(&str, &str)] = &[
+    ("bg", "Page background"),
+    ("sidebar", "Sidebar, top bar and status bar"),
+    ("surface", "Menus, windows and text boxes"),
+    ("sunken", "Area behind PDF pages and slides, and code boxes"),
+    ("hover", "Row or button under the mouse"),
+    ("active", "Chosen search result or task tab"),
+    ("selected", "The open file in the sidebar, and buttons that are switched on"),
+    ("text", "Main text"),
+    ("textMuted", "Less important text"),
+    ("textFaint", "Faint text, such as hints"),
+    ("border", "Thin lines"),
+    ("borderStrong", "Stronger lines, such as box edges"),
+    ("accent", "Main buttons and the outline of the active box"),
+    ("accentText", "Text on main buttons"),
+    ("accentSoft", "Light tint of the accent colour"),
+    ("danger", "Errors and delete buttons"),
+    ("warn", "Warnings, such as unsaved changes"),
+    ("ok", "Success messages, such as saved"),
+    ("highlight", "Search results"),
+    ("highlightText", "Text of search results"),
+    ("highlightActive", "The search result you are on"),
+];
 
 thread_local! {
     static OPENER: std::cell::RefCell<Option<web_sys::HtmlElement>> = const { std::cell::RefCell::new(None) };
@@ -91,6 +118,14 @@ impl Store {
         }
     }
 
+    async fn save_theme_example(self) {
+        match invoke::<_, Option<String>>("save_theme_example", &NoArgs {}).await {
+            Ok(Some(path)) => toast(format!("Saved {path}. Edit it, then import it."), "info"),
+            Ok(None) => {}
+            Err(e) => toast_err(e),
+        }
+    }
+
     async fn remove_theme(self, t: CustomTheme) {
         let msg = format!("Remove the theme \u{201c}{}\u{201d}? The JSON file it came from is not touched.", t.name);
         if confirm_box("Remove theme?", &msg, "Remove theme", true).await {
@@ -126,12 +161,12 @@ pub fn SettingsPanel() -> impl IntoView {
 
 /// A setting: its name and hint on the left, the control on the right.
 #[component]
-pub fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: Children) -> impl IntoView {
+pub fn SetRow(label: &'static str, #[prop(optional, into)] hint: String, children: Children) -> impl IntoView {
     view! {
         <div class="set-row">
             <div class="set-text">
                 <span class="set-label">{label}</span>
-                {(!hint.is_empty()).then(|| view! { <small>{hint}</small> })}
+                {(!hint.is_empty()).then(|| view! { <small>{hint.clone()}</small> })}
             </div>
             <div class="set-control">{children()}</div>
         </div>
@@ -163,7 +198,6 @@ pub fn toggle(label: &'static str, on: impl Fn() -> bool + Send + Sync + 'static
 
 #[component]
 fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
-    let store = use_store();
     let engines = RwSignal::new(Vec::<EngineInfo>::new());
     spawn(async move {
         engines.set(invoke::<_, Vec<EngineInfo>>("latex_engines", &NoArgs {}).await.unwrap_or_default());
@@ -179,8 +213,6 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             aria-current=move || (section.get() == Some(id)).then_some("true")
                             on:click=move |_| section.set(Some(id))>{icon_view(icon, "")}<span>{label}</span></button>
                     }).collect_view()}
-                    <button class="settings-tab settings-shortcuts" title="Keyboard shortcuts (F1)"
-                        on:click=move |_| { close(); store.open_shortcuts() }>{icon_view("list", "")}<span>"Keyboard shortcuts"</span></button>
                 </nav>
                 <div class="settings-page">
                     <header>
@@ -190,6 +222,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                     <div class="settings-body">
                         {move || match section.get() {
                             Some("editor") => view! { <EditorPage/> }.into_any(),
+                            Some("shortcuts") => view! { <crate::shortcuts_page::ShortcutsPage/> }.into_any(),
                             Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
                             Some("daily") => view! { <crate::daily::DailyPage/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
@@ -238,8 +271,45 @@ fn AppearancePage() -> impl IntoView {
         </div>
         <div class="set-actions">
             <button class="btn small" on:click=move |_| spawn(async move { store.import_theme().await })>{icon_view("import", "")}"Import theme\u{2026}"</button>
-            <small>"A JSON file with colours and fonts. The themes folder of the source code has examples."</small>
+            <small>"A small text file (JSON) that sets your own colours and fonts."</small>
         </div>
+        <ThemeHelp/>
+    }
+}
+
+/// What a theme file looks like, shown on request.
+#[component]
+fn ThemeHelp() -> impl IntoView {
+    let store = use_store();
+    let open = RwSignal::new(false);
+    view! {
+        <div class="set-actions">
+            <button class="btn small" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { "Hide the JSON file help" } else { "What the JSON file looks like" }}
+            </button>
+        </div>
+        {move || open.get().then(|| view! {
+            <div class="theme-help">
+                <div class="set-actions">
+                    <button class="btn small" on:click=move |_| spawn(async move { store.save_theme_example().await })>"Save example file\u{2026}"</button>
+                    <small>"Save the example, change the colours in any text editor, then use Import theme. Change the name too, because a theme with the same name is replaced."</small>
+                </div>
+                {crate::ai_access::code_box("Example theme", "A complete file that you can use as it is.", "Copy the example theme", "Example theme copied", THEME_EXAMPLE.to_string())}
+                <dl>
+                    <dt><code>"name"</code></dt><dd>"Needed. The name shown in this list, up to 48 characters."</dd>
+                    <dt><code>"base"</code></dt><dd>"\"light\" or \"dark\". The built-in theme that yours starts from. Without it, dark."</dd>
+                    <dt><code>"colors"</code></dt><dd>"The colours, listed below. Leave one out to keep the colour of the base theme."</dd>
+                    <dt><code>"fonts.ui"</code></dt><dd>"Font of menus and buttons. Names separated by commas; the first one on your computer is used."</dd>
+                    <dt><code>"fonts.mono"</code></dt><dd>"Font of code, where all letters are equally wide."</dd>
+                    <dt><code>"radius"</code></dt><dd>"How round the corners are: a number from 0 (square) to 16."</dd>
+                </dl>
+                <p>"A colour can be written as \"#8a4b2a\" (also #rgb, #rgba or #rrggbbaa), as rgb(), rgba(), hsl() or hsla() with numbers, or as one of these words: transparent, black, white, gray, grey, silver, red, maroon, orange, gold, yellow, green, olive, teal, navy, blue, purple, brown, tan, beige, ivory, linen, wheat."</p>
+                <h4>"Keys inside \"colors\""</h4>
+                <dl>
+                    {THEME_COLORS.iter().map(|&(key, what)| view! { <dt><code>{key}</code></dt><dd>{what}</dd> }).collect_view()}
+                </dl>
+            </div>
+        })}
     }
 }
 
@@ -264,7 +334,10 @@ fn EditorPage() -> impl IntoView {
             </div>
         </SetRow>
         <p class="set-sample" aria-hidden="true">"The quick brown fox jumps over the lazy dog, 0123456789"</p>
-        <SetRow label="Open files for" hint="LaTeX always opens as source next to the PDF. Ctrl+E switches.">
+        <SetRow label="Open files for" hint=match store.key_of_untracked("view-edit") {
+            Some(k) => format!("LaTeX always opens as source next to the PDF. {k} switches."),
+            None => "LaTeX always opens as source next to the PDF.".to_string(),
+        }>
             {choice_seg(
                 "Open files for",
                 &[("view", "Reading"), ("edit", "Editing")],
@@ -286,7 +359,10 @@ fn EditorPage() -> impl IntoView {
                 },
             )}
         </SetRow>
-        <SetRow label="Save automatically" hint="Changes are saved 1.5 seconds after you stop typing. Otherwise press Ctrl+S.">
+        <SetRow label="Save automatically" hint=match store.key_of_untracked("save") {
+            Some(k) => format!("Changes are saved 1.5 seconds after you stop typing. Otherwise press {k}."),
+            None => "Changes are saved 1.5 seconds after you stop typing. Otherwise use the Save button.".to_string(),
+        }>
             {toggle("Save automatically", move || store.config.with(|c| c.autosave), move |on| {
                 store.config.update(|c| c.autosave = on);
                 save(json!({"autosave": on}));

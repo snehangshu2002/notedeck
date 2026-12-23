@@ -8,6 +8,7 @@ use notedeck_types::Node;
 use serde_json::json;
 
 use crate::folder_views::{FolderDbView, FolderMode, FolderModeBar};
+use crate::actions::{without_build_files, Shown};
 use crate::sidebar::{count_files, drag_pointerdown, row_target};
 use crate::state::{key, use_store, Current, SortCol, Store};
 use notedeck_types::Entry;
@@ -85,6 +86,11 @@ pub struct FlEntry {
 
 impl FlEntry {
     pub fn from_node(root: u32, n: &Node, show_path: bool) -> Self {
+        FlEntry { items: n.children.as_deref().map_or(0, count_files), ..FlEntry::from_entry(root, n, show_path) }
+    }
+
+    /// `from_node` without counting what is below a folder.
+    fn from_entry(root: u32, n: &Node, show_path: bool) -> Self {
         FlEntry {
             root,
             name: n.name.clone(),
@@ -93,7 +99,7 @@ impl FlEntry {
             is_dir: n.is_dir || n.kind == "folder",
             size: n.size,
             modified: n.modified,
-            items: n.children.as_deref().map_or(0, count_files),
+            items: 0,
             show_path,
         }
     }
@@ -324,6 +330,15 @@ pub fn FileList(
     }
 }
 
+/// What the folder page shows.
+#[derive(Clone, PartialEq)]
+struct OpenFolder {
+    root: u32,
+    path: String,
+    name: String,
+    entries: Vec<FlEntry>,
+}
+
 /// The open folder (or library root).
 #[component]
 pub fn FolderView() -> impl IntoView {
@@ -333,12 +348,25 @@ pub fn FolderView() -> impl IntoView {
         store.config.with(|c| c.roots.clone());
         let hide = !store.show_build.get();
         match store.current.get() {
-            Some(Current::Entry { root, path, is_dir: true, .. }) => store.find_node(root, &path).map(|mut n| {
-                if hide {
-                    n.children = n.children.map(crate::actions::without_build_files);
-                }
-                (root, n)
-            }),
+            Some(Current::Entry { root, path, is_dir: true, .. }) => {
+                let shown = Shown { hide_build: hide, words: &[] };
+                // The folder's own entries, with a count of what is below: nothing deeper is copied.
+                let entries = store.with_children(root, &path, |kids| {
+                    kids.map(|kids| {
+                        let visible: Vec<&Node> = if hide { without_build_files(kids).collect() } else { kids.iter().collect() };
+                        visible
+                            .into_iter()
+                            .map(|k| {
+                                let mut e = FlEntry::from_entry(root, k, false);
+                                e.items = k.children.as_deref().map_or(0, |c| shown.count(c, false));
+                                e
+                            })
+                            .collect()
+                    })
+                })?;
+                let name = store.node_info(root, &path)?.name;
+                Some(OpenFolder { root, path, name, entries })
+            }
             _ => None,
         }
     });
@@ -352,10 +380,9 @@ pub fn FolderView() -> impl IntoView {
     let mode = store.folder_mode;
     move || match node.get() {
         None => view! { <div class="empty-state"></div> }.into_any(),
-        Some((root, n)) => {
-            let kids = n.children.clone().unwrap_or_default();
-            let path = n.path.clone();
-            if kids.is_empty() {
+        Some(n) => {
+            let (root, path, entries) = (n.root, n.path.clone(), n.entries.clone());
+            if entries.is_empty() {
                 let (p3, p4) = (path.clone(), path);
                 view! {
                     <div class="empty-state">
@@ -372,7 +399,6 @@ pub fn FolderView() -> impl IntoView {
             } else if mode.get() != FolderMode::Files {
                 view! { <FolderDbView root=root folder_path=path folder_name=n.name.clone()/> }.into_any()
             } else {
-                let entries: Vec<FlEntry> = kids.iter().map(|k| FlEntry::from_node(root, k, false)).collect();
                 view! { <FileList entries=Signal::derive(move || entries.clone()) title=n.name.clone() modes=true/> }.into_any()
             }
         }
@@ -474,7 +500,7 @@ pub fn Home() -> impl IntoView {
                             spawn(async move { store.new_note(root, &dir).await });
                         }
                     }>{icon_view("plus", "")}"New note"</button>
-                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"<kbd>"Ctrl K"</kbd></button>
+                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"{move || store.key_of("search").map(|k| view! { <kbd>{k.replace('+', " ")}</kbd> })}</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}"Open file\u{2026}"</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}"Add library\u{2026}"</button>
                 </div>

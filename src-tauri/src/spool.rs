@@ -79,6 +79,25 @@ pub fn app_lock(dir: &Path) -> Option<File> {
     Some(f)
 }
 
+/// `app_lock`, waiting until whoever holds it ends. `None`: the lock can't be used.
+pub fn app_lock_wait(dir: &Path) -> Option<File> {
+    let f = lock_file(dir, "app.lock").ok()?;
+    f.lock().ok()?;
+    Some(f)
+}
+
+/// Tell the running app that this process signed in to Google: the one that syncs may be
+/// another and asleep.
+pub fn tell_google(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join("google"), b"").map_err(|e| e.to_string())
+}
+
+/// Did another process say so? Each telling counts once.
+pub fn take_google_news(dir: &Path) -> bool {
+    fs::remove_file(dir.join("google")).is_ok()
+}
+
 /// Is an app running that will take captures in? A shared lock, so two askers don't see each other.
 pub fn app_running(dir: &Path) -> bool {
     lock_file(dir, "app.lock").is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))

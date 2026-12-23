@@ -464,7 +464,7 @@ pub fn NotesDrawer() -> impl IntoView {
                         store.show_versions(root, path, true);
                     }
                 }>{icon_view("clock", "")}</button>
-                <button class="icon-btn small" id="notes-close" title="Close notes (Alt+N)" on:click=move |_| store.toggle_notes(Some(false))>{icon_view("x", "")}</button>
+                <button class="icon-btn small" id="notes-close" title=move || store.tip("Close notes", "companion-note") on:click=move |_| store.toggle_notes(Some(false))>{icon_view("x", "")}</button>
             </div>
             <div class="notes-tabs" role="tablist" aria-label="Drawer sections">
                 <button class="notes-tab" class:active=move || active_tab.get() == NotesTab::Note

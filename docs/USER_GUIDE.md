@@ -1145,8 +1145,13 @@ Unsaved text is stored a few seconds after you type. If the app or the computer 
 **When you need it:** you want a full history of your notes, a copy on a server, or the same notes on two computers. If you
 only want to undo a mistake, the [version history](#15-keeping-your-work-safe) is enough.
 
-If your library is a Git repository, the branch button in the icon rail shows what changed. If it isn't one, the
-panel offers **Create repository**. You need [Git](https://git-scm.com) on your computer.
+The branch button in the icon rail opens the Source control panel. You need [Git](https://git-scm.com) on your
+computer.
+
+**Which repository you see.** Your library can be a repository, or it can have repositories in its folders. The panel
+shows the repository of the file or folder that you have open. If there is more than one, you can also choose one from
+the list at the top. If there is no repository at all, the panel offers **Create repository**. It makes the repository
+in the library folder.
 
 ![The source control panel](screenshots/guide/git.png)
 
@@ -1155,11 +1160,22 @@ panel offers **Create repository**. You need [Git](https://git-scm.com) on your 
 1. Click a file to see its changes.
 2. Point at a file to stage it or discard its changes. If you stage nothing, everything is committed.
 3. Type a message and press **Commit all changes**.
-4. **Pull** gets commits from the server and **Push** sends yours.
+4. **Pull** gets commits from the server and **Push** sends yours. The number on a button, such as **Pull 2**, says how
+   many commits wait.
 
 ![The changes in one file](screenshots/guide/git-diff.png)
 
-**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you.
+**Check for new commits.** Press the refresh button at the top of the panel. NoteDeck then asks the server, and the
+numbers are up to date. It does not ask the server by itself. If it cannot reach the server, the panel says so and
+still shows what is on your computer.
+
+**See the history.** The list under your changes shows the commits, newest first. **Load more** shows older ones.
+**Not pushed** marks a commit that is only on your computer. Commits that wait on the server are in the group
+**To pull**. Click a commit to see its full message, author, date and files. Click a file to see what that commit
+changed in it.
+
+**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you. This setting is only for the
+repository of the library folder, not for repositories in folders inside it.
 
 **Connect a server (once).** NoteDeck can't make the repository on the server for you. Make an empty one, for example on
 GitHub, then type this in a terminal in your library folder, with your own address:
@@ -1204,7 +1220,94 @@ press **Apply**.
 ![Appearance settings](screenshots/guide/settings-appearance.png)
 
 Choose light, dark or the theme of your system, and whether document pages are dimmed in the dark theme. **Import
-theme…** loads your own colours and fonts from a JSON file; see [themes/README.md](../themes/README.md).
+theme…** loads your own colours and fonts from a JSON file.
+
+#### Make your own theme
+
+1. Under **Custom themes**, click **What the JSON file looks like**.
+2. Click **Save example file…** and choose where to save it.
+3. Open the file in any text editor. Change `name` and the colours, then save.
+4. Click **Import theme…** and choose your file. NoteDeck starts to use it at once.
+
+To change a theme later, edit the file and import it again. A theme with the same `name` is replaced. NoteDeck keeps its
+own copy, so you can move or delete the file afterwards.
+
+This is the example:
+
+```json
+{
+  "name": "My theme",
+  "base": "light",
+  "colors": {
+    "bg": "#f6f1e7",
+    "sidebar": "#efe8da",
+    "surface": "#fcf9f2",
+    "sunken": "#e9e1d0",
+    "hover": "rgba(80, 55, 30, 0.06)",
+    "active": "rgba(80, 55, 30, 0.12)",
+    "selected": "rgba(80, 55, 30, 0.09)",
+    "text": "#2b2520",
+    "textMuted": "#5c5248",
+    "textFaint": "#7d7266",
+    "border": "#e2d9c8",
+    "borderStrong": "#cdc0a9",
+    "accent": "#8a4b2a",
+    "accentText": "#ffffff",
+    "accentSoft": "rgba(138, 75, 42, 0.14)",
+    "danger": "#b42318",
+    "warn": "#a15c07",
+    "ok": "#3f7d32",
+    "highlight": "#f6dd8b",
+    "highlightText": "#2b2520",
+    "highlightActive": "#e9a23b"
+  },
+  "fonts": {
+    "ui": "IBM Plex Sans, Inter, sans-serif",
+    "mono": "IBM Plex Mono, JetBrains Mono, monospace"
+  },
+  "radius": 8
+}
+```
+
+Keep the quotes, commas and brackets. JSON files cannot hold comments.
+
+| Key | Meaning |
+|---|---|
+| `name` | Needed. The name shown in Settings, up to 48 characters |
+| `base` | `"light"` or `"dark"`: the built-in theme that yours starts from. Without it, dark |
+| `colors` | The colours in the table below. Leave one out to keep the colour of the base theme |
+| `fonts.ui` | Font of menus and buttons: names separated by commas. The font must be installed |
+| `fonts.mono` | Font of code, where all letters are equally wide |
+| `radius` | How round the corners are: a number from 0 (square) to 16. Without it, 8 |
+
+| Key in `colors` | What it colours |
+|---|---|
+| `bg` | Page background |
+| `sidebar` | Sidebar, top bar and status bar |
+| `surface` | Menus, windows and text boxes |
+| `sunken` | Area behind PDF pages and slides, and code boxes |
+| `hover` | Row or button under the mouse |
+| `active` | Chosen search result or task tab |
+| `selected` | The open file in the sidebar, and buttons that are switched on |
+| `text` | Main text |
+| `textMuted` | Less important text |
+| `textFaint` | Faint text, such as hints |
+| `border` | Thin lines |
+| `borderStrong` | Stronger lines, such as box edges |
+| `accent` | Main buttons and the outline of the active box |
+| `accentText` | Text on main buttons |
+| `accentSoft` | Light tint of the accent colour |
+| `danger` | Errors and delete buttons |
+| `warn` | Warnings, such as unsaved changes |
+| `ok` | Success messages, such as saved |
+| `highlight` | Search results |
+| `highlightText` | Text of search results |
+| `highlightActive` | The search result you are on |
+
+A colour can be written as `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` or `hsla()` with numbers, or as
+one of these words: `transparent`, `black`, `white`, `gray`, `grey`, `silver`, `red`, `maroon`, `orange`, `gold`,
+`yellow`, `green`, `olive`, `teal`, `navy`, `blue`, `purple`, `brown`, `tan`, `beige`, `ivory`, `linen`, `wheat`. A wrong
+value stops the import, and the message says which key is wrong.
 
 ### Editor
 
@@ -1298,9 +1401,34 @@ The **What's new** button at the top right shows the version and its changes.
 
 ## 19. Keyboard shortcuts
 
-Press `F1` in the app to see this list.
+Press `F1` in the app to see your shortcuts. The tables below show the keys you start with.
 
 ![The shortcuts window](screenshots/guide/shortcuts.png)
+
+### Change or create a shortcut
+
+1. Open **Settings > Keyboard shortcuts**. You can also press `F1` and then **Change shortcuts…**.
+2. Find the command. Type a name or a key in the filter box to make the list shorter.
+3. Press **Change**, or **Set key** if the command says **Not set**.
+4. Press the new keys. Press `Escape` if you want to cancel.
+
+The new key works at once, in every open window.
+
+- **Add** gives the command one more key. A command can have up to four.
+- **Remove** leaves the command without a key.
+- **Reset** gives the command its first key again. **Reset all…** does this for every command.
+
+Commands under **More commands**, such as **Open tasks** or **Open calendar**, have no key until you set one.
+
+### Which keys you can use
+
+- Use `Ctrl` or `Alt` with another key, or one of `F1` to `F12`.
+- `Escape`, and `Tab` or `Enter` on their own, can't be used.
+- `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z` and `Ctrl+1` to `Ctrl+9` keep their normal use.
+- If another command already has the key, NoteDeck asks whether to move it. Two commands never share a key.
+- Some keys belong to the editor and the viewers, such as `Ctrl+B` for bold. You can't change those. NoteDeck warns
+  you if you pick one of them for a command.
+- In the text editor, `Ctrl+S`, `Ctrl+F` and `Ctrl+E` keep working even if you give these commands other keys.
 
 **General**
 

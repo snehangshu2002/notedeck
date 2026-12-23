@@ -18,11 +18,15 @@
 //! or nothing happens; what git has only gets a warning. Where a file and a folder have changed
 //! places, git would delete what is there without a word, so that stops both, unless a pull has
 //! it in the index ([`check_in_place`]). All the looking is done in `ReadOnly` mode.
+//!
+//! A library can hold several repositories: every command takes the folder of one, relative to
+//! the library ("" for the library folder itself, which may be inside a bigger repository).
+//! The commit history is read in `ReadOnly` mode too. Auto-sync is for the folder "" only.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -31,10 +35,43 @@ use crate::commands::{keeper, tell_history};
 use crate::history::{Keeper, Unkept};
 use crate::library::is_editable;
 use crate::remote::shell_quote;
-use crate::state::{AppState, Loc};
-use notedeck_types::{GitFile, GitStatus};
+use crate::state::{self, AppState};
+use notedeck_types::{GitChange, GitCommit, GitCommitInfo, GitFile, GitLog, GitRepos, GitStatus};
 
 type R<T> = Result<T, String>;
+
+/// Where git runs: the folder of a repository (or of the library).
+enum Loc {
+    Local(PathBuf),
+    /// An SSH library and the folder in it ("" for the library's own).
+    Remote(Arc<crate::remote::RemoteLib>, String),
+}
+
+impl Loc {
+    fn read_opt(&self, rel: &str) -> R<Option<Vec<u8>>> {
+        match self {
+            Loc::Local(dir) => state::Loc::Local(dir.clone()).read_opt(rel),
+            Loc::Remote(lib, folder) => lib.read_opt(&join(folder, rel)),
+        }
+    }
+}
+
+impl From<state::Loc> for Loc {
+    fn from(loc: state::Loc) -> Loc {
+        match loc {
+            state::Loc::Local(dir) => Loc::Local(dir),
+            state::Loc::Remote(lib) => Loc::Remote(lib, String::new()),
+        }
+    }
+}
+
+fn join(folder: &str, rel: &str) -> String {
+    if folder.is_empty() {
+        rel.to_string()
+    } else {
+        format!("{folder}/{rel}")
+    }
+}
 
 /// Shortest allowed auto-sync interval.
 const MIN_INTERVAL: u32 = 15;
@@ -78,9 +115,46 @@ pub struct GitSync {
     locks: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
     /// Outcome of the last automatic sync per library: (ok, message, unix time).
     last: Mutex<HashMap<u32, (bool, String, i64)>>,
+    /// Repositories found in each library; scanned when first asked and on Refresh.
+    repos: Mutex<HashMap<u32, Vec<String>>>,
+    /// Rings when the auto-sync settings change.
+    alarm: Alarm,
+}
+
+/// What the auto-sync thread sleeps on. Ringing it wakes it; it never wakes by itself unless
+/// it was given a time to.
+#[derive(Default)]
+struct Alarm {
+    rings: Mutex<u64>,
+    bell: Condvar,
+}
+
+impl Alarm {
+    fn count(&self) -> u64 {
+        *self.rings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ring(&self) {
+        *self.rings.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.bell.notify_all();
+    }
+
+    /// Sleep until it has rung since `seen` was counted, or for `timeout`.
+    fn wait(&self, seen: u64, timeout: Option<Duration>) {
+        let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+        let quiet = |n: &mut u64| *n == seen;
+        match timeout {
+            Some(t) => drop(self.bell.wait_timeout_while(rings, t, quiet).unwrap_or_else(|e| e.into_inner())),
+            None => drop(self.bell.wait_while(rings, quiet).unwrap_or_else(|e| e.into_inner())),
+        }
+    }
 }
 
 impl GitSync {
+    pub fn wake(&self) {
+        self.alarm.ring();
+    }
+
     fn lock_for(&self, root: u32) -> Arc<Mutex<()>> {
         self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(root).or_default().clone()
     }
@@ -212,10 +286,10 @@ fn look(loc: &Loc, paths: &[String]) -> R<Vec<There>> {
                 }
             })
             .collect()),
-        Loc::Remote(lib) => {
+        Loc::Remote(lib, folder) => {
             let mut found = Vec::new();
             for some in paths.chunks(AT_ONCE) {
-                let out = ssh(lib, remote_look_script(&lib.base()?, some))?;
+                let out = ssh(lib, remote_look_script(&lib.abs(folder)?, some))?;
                 let answers: Vec<There> = out.stdout.lines().map(there).collect();
                 if !out.ok || answers.len() != some.len() {
                     return Err(format!("Cannot check the repository on the server: {}", last_lines(&out.stderr)));
@@ -338,7 +412,7 @@ fn ssh(lib: &crate::remote::RemoteLib, script: String) -> R<Out> {
 fn run(loc: &Loc, mode: Mode, args: &[&str]) -> R<Out> {
     match loc {
         Loc::Local(dir) => command_output(local_git(dir, mode, args), NO_GIT).map(decoded),
-        Loc::Remote(lib) => ssh(lib, remote_script(&lib.base()?, mode, args)),
+        Loc::Remote(lib, folder) => ssh(lib, remote_script(&lib.abs(folder)?, mode, args)),
     }
 }
 
@@ -347,7 +421,7 @@ fn blob(loc: &Loc, id: &str) -> R<Vec<u8>> {
     let args = ["cat-file", "blob", id];
     let out = match loc {
         Loc::Local(dir) => command_output(local_git(dir, Mode::ReadOnly, &args), NO_GIT)?,
-        Loc::Remote(lib) => ssh_output(lib, remote_script(&lib.base()?, Mode::ReadOnly, &args))?,
+        Loc::Remote(lib, folder) => ssh_output(lib, remote_script(&lib.abs(folder)?, Mode::ReadOnly, &args))?,
     };
     if !out.status.success() {
         return Err(last_lines(&String::from_utf8_lossy(&out.stderr)));
@@ -403,9 +477,9 @@ fn test_paths(loc: &Loc, executable: bool, paths: &[String]) -> R<Vec<bool>> {
                 p.is_file()
             })
             .collect()),
-        Loc::Remote(lib) => {
+        Loc::Remote(lib, folder) => {
             let flag = if executable { "-x" } else { "-e" };
-            let out = ssh(lib, remote_test_script(&lib.base()?, flag, paths))?;
+            let out = ssh(lib, remote_test_script(&lib.abs(folder)?, flag, paths))?;
             let found: Vec<bool> = out.stdout.lines().map(|l| l.trim() == "1").collect();
             if !out.ok || found.len() != paths.len() {
                 return Err(format!("Cannot check the repository on the server: {}", last_lines(&out.stderr)));
@@ -684,26 +758,73 @@ fn repo_status(loc: &Loc) -> R<GitStatus> {
     st.files = files;
     st.has_remote = !run_ok(loc, Mode::ReadOnly, &["remote"]).unwrap_or_default().trim().is_empty();
     st.outside_staged = outside_staged(loc, &prefix)?;
+    // Fails without a commit or with an upstream that is gone, but prints what it could.
+    let mut args = vec!["rev-parse", "HEAD"];
+    if st.upstream.is_some() {
+        args.push("@{upstream}");
+    }
+    let tips = run(loc, Mode::ReadOnly, &args)?.stdout;
+    let mut tips = tips.lines().map(str::trim).map(|l| commit_id(l).ok().map(str::to_string));
+    st.head = tips.next().flatten();
+    st.upstream_head = tips.next().flatten();
     Ok(st)
 }
 
-fn status_of(app: &AppHandle, root: u32, loc: &Loc) -> R<GitStatus> {
-    let auto = app.state::<AppState>().config.lock().unwrap_or_else(|e| e.into_inner()).git_auto_sync.contains(&root);
-    let last = app.state::<GitSync>().last.lock().unwrap_or_else(|e| e.into_inner()).get(&root).cloned();
+/// `folder` is the repository's, "" for the library folder.
+fn status_of(app: &AppHandle, root: u32, folder: &str, loc: &Loc) -> R<GitStatus> {
     let mut st = repo_status(loc)?;
-    st.auto_sync = auto;
-    st.last_sync = last.as_ref().map(|l| l.1.clone());
-    st.last_sync_ok = last.as_ref().map(|l| l.0).unwrap_or(true);
-    st.last_sync_at = last.as_ref().map(|l| l.2).unwrap_or(0);
+    // Auto-sync is for the library's own folder only.
+    if folder.is_empty() {
+        st.auto_sync = app.state::<AppState>().config.lock().unwrap_or_else(|e| e.into_inner()).git_auto_sync.contains(&root);
+        let last = app.state::<GitSync>().last.lock().unwrap_or_else(|e| e.into_inner()).get(&root).cloned();
+        st.last_sync = last.as_ref().map(|l| l.1.clone());
+        st.last_sync_ok = last.as_ref().map(|l| l.0).unwrap_or(true);
+        st.last_sync_at = last.as_ref().map(|l| l.2).unwrap_or(0);
+    } else {
+        st.last_sync_ok = true;
+    }
     Ok(st)
 }
 
-async fn with_loc<T: Send + 'static>(app: AppHandle, root: u32, f: impl FnOnce(&AppHandle, &Loc) -> R<T> + Send + 'static) -> R<T> {
+/// The repository folder in the library that the UI names, checked: inside the library, and
+/// still a repository of its own (else git would act on the one around it).
+fn repo_folder(state: &AppState, root: u32, repo: &str) -> R<(String, Loc)> {
+    let folder = crate::remote::rel_parts(repo)?.join("/");
+    let loc = state.loc(root)?;
+    if folder.is_empty() {
+        return Ok((folder, loc.into()));
+    }
+    const GONE: &str = "That folder is no longer a git repository";
+    let loc = match loc {
+        state::Loc::Local(_) => {
+            let dir = state.resolve(root, &folder)?;
+            if !dir.join(".git").exists() {
+                return Err(GONE.into());
+            }
+            Loc::Local(dir)
+        }
+        state::Loc::Remote(lib) => {
+            let library = Loc::Remote(lib.clone(), String::new());
+            if test_paths(&library, false, &[format!("{folder}/.git")])? != [true] {
+                return Err(GONE.into());
+            }
+            Loc::Remote(lib, folder.clone())
+        }
+    };
+    Ok((folder, loc))
+}
+
+async fn with_loc<T: Send + 'static>(
+    app: AppHandle,
+    root: u32,
+    repo: Option<String>,
+    f: impl FnOnce(&AppHandle, &str, &Loc) -> R<T> + Send + 'static,
+) -> R<T> {
     tauri::async_runtime::spawn_blocking(move || {
-        let loc = app.state::<AppState>().loc(root)?;
         let lock = app.state::<GitSync>().lock_for(root);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        f(&app, &loc)
+        let (folder, loc) = repo_folder(&app.state::<AppState>(), root, repo.as_deref().unwrap_or(""))?;
+        f(&app, &folder, &loc)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -751,6 +872,10 @@ fn diff(loc: &Loc, path: &str, staged: bool) -> R<String> {
             out = run(loc, Mode::ReadOnly, &args)?.stdout;
         }
     }
+    Ok(cap_diff(out))
+}
+
+fn cap_diff(mut out: String) -> String {
     if out.len() > MAX_DIFF {
         let mut cut = MAX_DIFF;
         while !out.is_char_boundary(cut) {
@@ -759,7 +884,7 @@ fn diff(loc: &Loc, path: &str, staged: bool) -> R<String> {
         out.truncate(cut);
         out.push_str("\n… (diff truncated)\n");
     }
-    Ok(out)
+    out
 }
 
 /// Stage `paths`, or with none everything in the library.
@@ -1184,22 +1309,330 @@ fn commit(loc: &Loc, identity: &[String], message: &str, include_outside: bool) 
     Ok(head.trim().to_string())
 }
 
+/// How deep below the library folder repositories are looked for.
+const SCAN_DEPTH: usize = 4;
+/// Bounds of one scan, for a library that is something like a whole home folder.
+const SCAN_FOLDERS: usize = 20_000;
+const SCAN_REPOS: usize = 200;
+
+/// Folders with `.git` at or below `root`, without following links or entering ignored folders.
+fn scan_folders(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), String::new(), 0usize)]);
+    let mut seen = 0;
+    while let Some((dir, rel, depth)) = queue.pop_front() {
+        if dir.join(".git").exists() {
+            found.push(rel.clone());
+            if found.len() >= SCAN_REPOS {
+                break;
+            }
+        }
+        seen += 1;
+        if depth >= SCAN_DEPTH || seen >= SCAN_FOLDERS {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if entry.file_type().is_ok_and(|t| t.is_dir()) && !crate::library::is_ignored_dir(&name) {
+                queue.push_back((entry.path(), join(&rel, &name), depth + 1));
+            }
+        }
+    }
+    found
+}
+
+/// The `find` line that does the same on a server. It prints each `.git` it finds.
+fn remote_scan_script(base: &str) -> String {
+    // A repository at depth n has its `.git` at depth n+1. Names with a dot are hidden.
+    let ignored = ["node_modules", "target", "venv", "dist", "build", "__pycache__"].map(|n| format!(" -o -name {n}")).concat();
+    format!(
+        "cd {} && find . -maxdepth {} -name .git -print0 -prune -o -type d \\( -name '.?*'{ignored} \\) -prune",
+        shell_quote(base),
+        SCAN_DEPTH + 1
+    )
+}
+
+fn parse_scan(out: &str) -> Vec<String> {
+    out.split_terminator('\0')
+        .filter_map(|p| p.strip_prefix("./"))
+        .filter_map(|p| if p == ".git" { Some(String::new()) } else { p.strip_suffix("/.git").map(str::to_string) })
+        .take(SCAN_REPOS)
+        .collect()
+}
+
+/// The repositories of a library, sorted; "" also when the library is inside a bigger one.
+fn find_repos(loc: &Loc) -> R<Vec<String>> {
+    let mut found = match loc {
+        Loc::Local(dir) => scan_folders(dir),
+        // A folder that can't be read makes `find` fail after listing the rest.
+        Loc::Remote(lib, folder) => parse_scan(&ssh(lib, remote_scan_script(&lib.abs(folder)?))?.stdout),
+    };
+    let inside = run(loc, Mode::ReadOnly, &["rev-parse", "--is-inside-work-tree"])?;
+    if inside.ok && inside.stdout.trim() == "true" {
+        found.push(String::new());
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// The nearest folder with `.git` that contains `path` (a file or folder of the library).
+fn nearest_repo(loc: &Loc, path: &str) -> R<Option<String>> {
+    let path = crate::remote::rel_parts(path)?.join("/");
+    let mut folders: Vec<&str> = if path.is_empty() { Vec::new() } else { lineage(&path).collect() };
+    folders.reverse();
+    folders.push("");
+    if let Loc::Local(dir) = loc {
+        folders.retain(|f| state::safe_join(dir, f).is_ok());
+    }
+    let marks: Vec<String> = folders.iter().map(|f| join(f, ".git")).collect();
+    let found = test_paths(loc, false, &marks)?;
+    Ok(folders.iter().zip(found).find(|(_, there)| *there).map(|(f, _)| f.to_string()))
+}
+
+/// Commits listed at once.
+const LOG_PAGE: usize = 50;
+/// Most commits listed as waiting to be pulled.
+const INCOMING_MAX: usize = 200;
+/// Most files listed for one commit.
+const COMMIT_FILES: usize = 1000;
+
+/// A commit id that came from outside: hex digits only, so git can't take it for an option.
+fn commit_id(id: &str) -> R<&str> {
+    if (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err("Invalid commit id".into())
+    }
+}
+
+fn log_entries(loc: &Loc, range: &[&str]) -> R<Vec<GitCommit>> {
+    let mut args = vec![
+        "log",
+        "-z",
+        "--no-show-signature",
+        "--no-decorate",
+        "--encoding=UTF-8",
+        "--format=%H%x00%h%x00%an%x00%at%x00%P%x00%s",
+    ];
+    args.extend_from_slice(range);
+    args.push("--");
+    let raw = run_ok(loc, Mode::ReadOnly, &args)?;
+    let fields: Vec<&str> = raw.split_terminator('\0').collect();
+    Ok(fields
+        .chunks_exact(6)
+        .map(|c| GitCommit {
+            id: c[0].into(),
+            short: c[1].into(),
+            author: c[2].into(),
+            date: c[3].parse().unwrap_or(0),
+            merge: c[4].contains(' '),
+            subject: c[5].into(),
+            unpushed: false,
+        })
+        .collect())
+}
+
+/// A page of the history, newest first, from HEAD or, for later pages, from where the first began.
+fn log_page(loc: &Loc, from: Option<&str>, skip: usize) -> R<GitLog> {
+    let head = match from {
+        Some(id) => commit_id(id)?.to_string(),
+        None => match rev(loc, "HEAD")? {
+            Some(head) => head,
+            None => return Ok(GitLog::default()),
+        },
+    };
+    let upstream = rev(loc, "@{upstream}")?;
+    // What no remote has: compared with the upstream, else with every remote branch.
+    let unpushed = match &upstream {
+        Some(up) => run_ok(loc, Mode::ReadOnly, &["rev-list", &format!("{up}..{head}"), "--"])?,
+        None if !run_ok(loc, Mode::ReadOnly, &["remote"])?.trim().is_empty() => {
+            run_ok(loc, Mode::ReadOnly, &["rev-list", &head, "--not", "--remotes", "--"])?
+        }
+        None => String::new(),
+    };
+    let unpushed: HashSet<&str> = unpushed.lines().collect();
+    let mut commits = log_entries(loc, &["-n", &(LOG_PAGE + 1).to_string(), &format!("--skip={skip}"), &head])?;
+    let more = commits.len() > LOG_PAGE;
+    commits.truncate(LOG_PAGE);
+    for c in &mut commits {
+        c.unpushed = unpushed.contains(c.id.as_str());
+    }
+    let mut incoming = match &upstream {
+        Some(up) if skip == 0 => log_entries(loc, &["-n", &(INCOMING_MAX + 1).to_string(), &format!("{head}..{up}")])?,
+        _ => Vec::new(),
+    };
+    let incoming_more = incoming.len() > INCOMING_MAX;
+    incoming.truncate(INCOMING_MAX);
+    let shallow = run_ok(loc, Mode::ReadOnly, &["rev-parse", "--is-shallow-repository"])?.trim() == "true";
+    Ok(GitLog { commits, incoming, incoming_more, more, shallow, head })
+}
+
+/// The trees to compare for a commit: its first parent and itself, or for one without a parent
+/// (the first, or where a shallow clone ends) itself against nothing.
+fn commit_trees(loc: &Loc, id: &str) -> R<Vec<String>> {
+    let id = commit_id(id)?;
+    let line = run_ok(loc, Mode::ReadOnly, &["log", "-1", "--no-show-signature", "--format=%H %P", &format!("{id}^{{commit}}"), "--"])?;
+    let mut ids = line.split_whitespace();
+    let commit = ids.next().ok_or("That commit was not found")?.to_string();
+    Ok(match ids.next() {
+        Some(parent) => vec![parent.to_string(), commit],
+        None => vec!["--root".to_string(), commit],
+    })
+}
+
+/// `--name-status -z` output: the status, then the path (two paths for a rename or copy).
+fn parse_changes(raw: &str) -> Vec<GitChange> {
+    let mut records = raw.split_terminator('\0');
+    let mut found = Vec::new();
+    while let (Some(status), Some(first)) = (records.next(), records.next()) {
+        let status = status.trim_start_matches('\n').chars().take(1).collect::<String>();
+        let (path, orig) = if status == "R" || status == "C" {
+            let Some(path) = records.next() else { break };
+            (path, Some(first.to_string()))
+        } else {
+            (first, None)
+        };
+        found.push(GitChange { path: path.to_string(), status, orig });
+    }
+    found
+}
+
+fn commit_info(loc: &Loc, id: &str) -> R<GitCommitInfo> {
+    let spec = format!("{}^{{commit}}", commit_id(id)?);
+    let format = "--format=%H%x00%h%x00%an%x00%ae%x00%at%x00%P%x00%B";
+    let raw = run_ok(loc, Mode::ReadOnly, &["log", "-1", "--no-show-signature", "--encoding=UTF-8", format, &spec, "--"])?;
+    let fields: Vec<&str> = raw.splitn(7, '\0').collect();
+    let [full, short, author, email, date, parents, message] = fields[..] else {
+        return Err("Cannot read that commit".into());
+    };
+    let trees = commit_trees(loc, full)?;
+    let mut args = vec!["diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"];
+    args.extend(DIFF_FLAGS);
+    args.extend(refs(&trees));
+    args.push("--");
+    let mut files = parse_changes(&run_ok(loc, Mode::ReadOnly, &args)?);
+    let truncated = files.len() > COMMIT_FILES;
+    files.truncate(COMMIT_FILES);
+    Ok(GitCommitInfo {
+        id: full.into(),
+        short: short.into(),
+        author: author.into(),
+        email: email.into(),
+        date: date.parse().unwrap_or(0),
+        message: message.trim_end().into(),
+        parents: parents.split_whitespace().count() as u32,
+        files,
+        truncated,
+        prefix: show_prefix(loc)?,
+    })
+}
+
+/// The diff of one file of a commit; `path` and `orig` are relative to the repository's top.
+fn commit_diff(loc: &Loc, id: &str, path: &str, orig: Option<&str>) -> R<String> {
+    let trees = commit_trees(loc, id)?;
+    let specs: Vec<String> = orig.into_iter().chain([path]).map(|p| format!(":(top,literal){p}")).collect();
+    let mut args = vec!["diff-tree", "-r", "-p", "-M", "--no-color", "--no-commit-id"];
+    args.extend(DIFF_FLAGS);
+    args.extend(refs(&trees));
+    args.push("--");
+    args.extend(refs(&specs));
+    Ok(cap_diff(run_ok(loc, Mode::ReadOnly, &args)?))
+}
+
+/// Ask the remote what is new, so that the counts are true. Like Pull, this runs what the
+/// repository configures for a fetch: only ever on a click.
+fn fetch(loc: &Loc) -> R<()> {
+    if run_ok(loc, Mode::ReadOnly, &["remote"])?.trim().is_empty() {
+        return Ok(());
+    }
+    let out = run(loc, Mode::User, &["fetch", "--quiet"])?;
+    if out.ok {
+        Ok(())
+    } else {
+        Err(last_lines(&out.stderr))
+    }
+}
+
+/// The library's repositories and the one around `path`. The list is kept until `rescan`.
 #[tauri::command]
-pub async fn git_status(app: AppHandle, root: u32) -> R<GitStatus> {
-    with_loc(app, root, move |app, loc| status_of(app, root, loc)).await
+pub async fn git_repos(app: AppHandle, root: u32, path: Option<String>, rescan: bool) -> R<GitRepos> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let loc = Loc::from(app.state::<AppState>().loc(root)?);
+        let sync = app.state::<GitSync>();
+        let cached = sync.repos.lock().unwrap_or_else(|e| e.into_inner()).get(&root).cloned();
+        let mut repos = match cached.filter(|_| !rescan) {
+            Some(repos) => repos,
+            None => find_repos(&loc)?,
+        };
+        let current = match &path {
+            Some(path) => nearest_repo(&loc, path)?,
+            None => None,
+        };
+        // One made or cloned since the scan, or deeper than it looks.
+        if let Some(c) = current.as_ref().filter(|c| !repos.contains(c)) {
+            repos.push(c.clone());
+            repos.sort();
+        }
+        sync.repos.lock().unwrap_or_else(|e| e.into_inner()).insert(root, repos.clone());
+        Ok(GitRepos { repos, current })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn git_fetch(app: AppHandle, root: u32, repo: Option<String>) -> R<()> {
+    with_loc(app, root, repo, move |app, _, loc| {
+        let fetched = fetch(loc);
+        changed(app, root);
+        fetched
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_log(app: AppHandle, root: u32, repo: Option<String>, from: Option<String>, skip: u32) -> R<GitLog> {
+    with_loc(app, root, repo, move |_, _, loc| log_page(loc, from.as_deref(), skip as usize)).await
+}
+
+#[tauri::command]
+pub async fn git_commit_info(app: AppHandle, root: u32, repo: Option<String>, id: String) -> R<GitCommitInfo> {
+    with_loc(app, root, repo, move |_, _, loc| commit_info(loc, &id)).await
+}
+
+#[tauri::command]
+pub async fn git_commit_diff(
+    app: AppHandle,
+    root: u32,
+    repo: Option<String>,
+    id: String,
+    path: String,
+    orig: Option<String>,
+) -> R<String> {
+    for p in orig.iter().chain([&path]) {
+        crate::remote::rel_parts(p)?;
+    }
+    with_loc(app, root, repo, move |_, _, loc| commit_diff(loc, &id, &path, orig.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_status(app: AppHandle, root: u32, repo: Option<String>) -> R<GitStatus> {
+    with_loc(app, root, repo, move |app, folder, loc| status_of(app, root, folder, loc)).await
 }
 
 /// Diff of one file: staged (`index`) or unstaged changes; untracked files show as all new.
 #[tauri::command]
-pub async fn git_diff(app: AppHandle, root: u32, path: String, staged: bool) -> R<String> {
+pub async fn git_diff(app: AppHandle, root: u32, repo: Option<String>, path: String, staged: bool) -> R<String> {
     check_paths(std::slice::from_ref(&path))?;
-    with_loc(app, root, move |_, loc| diff(loc, &path, staged)).await
+    with_loc(app, root, repo, move |_, _, loc| diff(loc, &path, staged)).await
 }
 
 #[tauri::command]
-pub async fn git_stage(app: AppHandle, root: u32, paths: Vec<String>) -> R<()> {
+pub async fn git_stage(app: AppHandle, root: u32, repo: Option<String>, paths: Vec<String>) -> R<()> {
     check_paths(&paths)?;
-    with_loc(app, root, move |app, loc| {
+    with_loc(app, root, repo, move |app, _, loc| {
         stage(loc, &paths)?;
         changed(app, root);
         Ok(())
@@ -1208,9 +1641,9 @@ pub async fn git_stage(app: AppHandle, root: u32, paths: Vec<String>) -> R<()> {
 }
 
 #[tauri::command]
-pub async fn git_unstage(app: AppHandle, root: u32, paths: Vec<String>) -> R<()> {
+pub async fn git_unstage(app: AppHandle, root: u32, repo: Option<String>, paths: Vec<String>) -> R<()> {
     check_paths(&paths)?;
-    with_loc(app, root, move |app, loc| {
+    with_loc(app, root, repo, move |app, _, loc| {
         unstage(loc, &paths)?;
         changed(app, root);
         Ok(())
@@ -1220,13 +1653,13 @@ pub async fn git_unstage(app: AppHandle, root: u32, paths: Vec<String>) -> R<()>
 
 /// Throw away unstaged changes of tracked files (untracked files are left alone).
 #[tauri::command]
-pub async fn git_discard(app: AppHandle, root: u32, paths: Vec<String>) -> R<()> {
+pub async fn git_discard(app: AppHandle, root: u32, repo: Option<String>, paths: Vec<String>) -> R<()> {
     check_paths(&paths)?;
     if paths.is_empty() {
         return Err("Choose the files to discard".into());
     }
-    with_loc(app, root, move |app, loc| {
-        discard(loc, &paths, &keeper(&app.state::<AppState>(), root)?)?;
+    with_loc(app, root, repo, move |app, folder, loc| {
+        discard(loc, &paths, &keeper(&app.state::<AppState>(), root)?.under(folder))?;
         changed(app, root);
         Ok(())
     })
@@ -1236,12 +1669,18 @@ pub async fn git_discard(app: AppHandle, root: u32, paths: Vec<String>) -> R<()>
 /// Commit what is staged; with nothing staged, commit every change (like most editors).
 /// Files staged outside the library are only committed with `include_outside`.
 #[tauri::command]
-pub async fn git_commit(app: AppHandle, root: u32, message: String, include_outside: Option<bool>) -> R<String> {
+pub async fn git_commit(
+    app: AppHandle,
+    root: u32,
+    repo: Option<String>,
+    message: String,
+    include_outside: Option<bool>,
+) -> R<String> {
     let message = message.trim().to_string();
     if message.is_empty() {
         return Err("Write a commit message".into());
     }
-    with_loc(app, root, move |app, loc| {
+    with_loc(app, root, repo, move |app, _, loc| {
         let head = commit(loc, &identity_args(app, loc), &message, include_outside == Some(true));
         changed(app, root);
         head
@@ -1381,9 +1820,9 @@ fn last_lines(s: &str) -> String {
 }
 
 #[tauri::command]
-pub async fn git_pull(app: AppHandle, root: u32) -> R<String> {
-    with_loc(app, root, move |app, loc| {
-        let keeper = keeper(&app.state::<AppState>(), root)?;
+pub async fn git_pull(app: AppHandle, root: u32, repo: Option<String>) -> R<String> {
+    with_loc(app, root, repo, move |app, folder, loc| {
+        let keeper = keeper(&app.state::<AppState>(), root)?.under(folder);
         let r = pull(loc, Mode::User, &identity_args(app, loc), &keeper);
         tell_history(app, &keeper);
         changed(app, root);
@@ -1394,8 +1833,8 @@ pub async fn git_pull(app: AppHandle, root: u32) -> R<String> {
 }
 
 #[tauri::command]
-pub async fn git_push(app: AppHandle, root: u32) -> R<String> {
-    with_loc(app, root, move |app, loc| {
+pub async fn git_push(app: AppHandle, root: u32, repo: Option<String>) -> R<String> {
+    with_loc(app, root, repo, move |app, _, loc| {
         let st = repo_status(loc)?;
         let r = push(loc, Mode::User, st.upstream.is_some());
         changed(app, root);
@@ -1406,8 +1845,9 @@ pub async fn git_push(app: AppHandle, root: u32) -> R<String> {
 
 #[tauri::command]
 pub async fn git_init(app: AppHandle, root: u32) -> R<()> {
-    with_loc(app, root, move |app, loc| {
+    with_loc(app, root, None, move |app, _, loc| {
         run_ok(loc, Mode::User, &["init", "-q"])?;
+        app.state::<GitSync>().repos.lock().unwrap_or_else(|e| e.into_inner()).remove(&root);
         changed(app, root);
         Ok(())
     })
@@ -1428,6 +1868,7 @@ pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: 
         }
     }
     state.save_config()?;
+    app.state::<GitSync>().wake();
     changed(&app, root);
     Ok(())
 }
@@ -1488,7 +1929,7 @@ fn sync_steps(loc: &Loc, identity: &[String], keeper: &Keeper, pulled: &mut bool
 }
 
 fn auto_sync_once(app: &AppHandle, root: u32) -> R<Option<String>> {
-    let loc = app.state::<AppState>().loc(root)?;
+    let loc = Loc::from(app.state::<AppState>().loc(root)?);
     let lock = app.state::<GitSync>().lock_for(root);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut pulled = false;
@@ -1500,23 +1941,39 @@ fn auto_sync_once(app: &AppHandle, root: u32) -> R<Option<String>> {
     result
 }
 
+/// The libraries to sync now; each is next due one `interval` after `now`. Turned-off ones are
+/// forgotten, and a shorter interval applies to those already waiting.
+fn due(enabled: &[u32], next: &mut HashMap<u32, Instant>, now: Instant, interval: Duration) -> Vec<u32> {
+    next.retain(|r, _| enabled.contains(r));
+    for at in next.values_mut() {
+        *at = (*at).min(now + interval);
+    }
+    let due: Vec<u32> = enabled.iter().copied().filter(|r| next.get(r).is_none_or(|at| now >= *at)).collect();
+    next.extend(due.iter().map(|r| (*r, now + interval)));
+    due
+}
+
+/// How long the auto-sync thread can sleep; `None`: until something changes.
+fn sleep_for(next: &HashMap<u32, Instant>, now: Instant) -> Option<Duration> {
+    next.values().min().map(|at| at.saturating_duration_since(now))
+}
+
 pub fn start_auto_sync(app: AppHandle) {
     std::thread::spawn(move || {
         let mut next: HashMap<u32, Instant> = HashMap::new();
+        // Once, so that the first sync doesn't compete with the app starting.
+        std::thread::sleep(Duration::from_secs(3));
         loop {
-            std::thread::sleep(Duration::from_secs(3));
+            // Counted before the settings are read, so that no change in between is missed.
+            let seen = app.state::<GitSync>().alarm.count();
             let (roots, interval) = {
                 let st = app.state::<AppState>();
                 let c = st.config.lock().unwrap_or_else(|e| e.into_inner());
-                (c.git_auto_sync.clone(), c.git_sync_interval.max(MIN_INTERVAL))
+                let roots: Vec<u32> =
+                    c.git_auto_sync.iter().copied().filter(|id| c.roots.iter().any(|r| r.id == *id)).collect();
+                (roots, c.git_sync_interval.max(MIN_INTERVAL))
             };
-            next.retain(|r, _| roots.contains(r));
-            for root in roots {
-                let due = next.get(&root).is_none_or(|t| Instant::now() >= *t);
-                if !due {
-                    continue;
-                }
-                next.insert(root, Instant::now() + Duration::from_secs(interval as u64));
+            for root in due(&roots, &mut next, Instant::now(), Duration::from_secs(interval as u64)) {
                 let result = auto_sync_once(&app, root);
                 let now = crate::db::now();
                 let entry = match result {
@@ -1537,6 +1994,7 @@ pub fn start_auto_sync(app: AppHandle) {
                 }
                 changed(&app, root);
             }
+            app.state::<GitSync>().alarm.wait(seen, sleep_for(&next, Instant::now()));
         }
     });
 }
@@ -2885,5 +3343,296 @@ mod tests {
             assert!(err.contains("topic.md is now a folder") && err.contains("Nothing was changed"), "{extra}: {err}");
             assert_eq!(state(&a), before, "{extra}");
         }
+    }
+
+    /// A library that is no repository, holding `projects/app`, a clone of a bare remote, and
+    /// `other`, another clone of it outside the library.
+    fn nested() -> (Tmp, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (t, bare, a, b) = pair();
+        let lib = t.0.join("lib");
+        let app = lib.join("projects/app");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::rename(&a, &app).unwrap();
+        (t, bare, lib, app, b)
+    }
+
+    fn state_of(t: &Tmp, lib: &std::path::Path) -> AppState {
+        AppState::for_test(&t.0.join("state"), &[lib])
+    }
+
+    #[test]
+    fn finds_nested_repositories() {
+        let (t, _bare, lib, _app, _b) = nested();
+        repo(&lib.join("second"));
+        // A worktree or submodule has a file.
+        write(&lib, "linked/.git", "gitdir: ../second/.git\n");
+        for hidden in ["node_modules/dep", ".cache/x", "target/y", "a/b/c/d/e"] {
+            repo(&lib.join(hidden));
+        }
+        write(&lib, "projects/app/sub/note.md", "x\n");
+        let loc = Loc::Local(lib.clone());
+        assert_eq!(find_repos(&loc).unwrap(), ["linked", "projects/app", "second"]);
+        for (path, want) in [
+            ("projects/app/sub/note.md", Some("projects/app")),
+            ("projects/app", Some("projects/app")),
+            ("projects", None),
+            ("", None),
+            // Deeper than the scan goes, but found from the open file.
+            ("a/b/c/d/e/f.md", Some("a/b/c/d/e")),
+        ] {
+            assert_eq!(nearest_repo(&loc, path).unwrap().as_deref(), want, "{path}");
+        }
+        assert!(nearest_repo(&loc, "../x").is_err());
+
+        // The same through the command line used on a server.
+        let out = Command::new("sh").arg("-c").arg(remote_scan_script(lib.to_str().unwrap())).output().unwrap();
+        let mut found = parse_scan(&String::from_utf8_lossy(&out.stdout));
+        found.sort();
+        assert_eq!(found, ["linked", "projects/app", "second"], "{}", String::from_utf8_lossy(&out.stderr));
+
+        // A library inside a repository is listed as "" too.
+        let inner = lib.join("projects/app/sub");
+        assert_eq!(find_repos(&Loc::Local(inner)).unwrap(), [""]);
+
+        let state = state_of(&t, &lib);
+        assert_eq!(repo_folder(&state, 1, "projects/app/").unwrap().0, "projects/app");
+        assert_eq!(repo_folder(&state, 1, "").unwrap().0, "");
+        for bad in ["..", "projects/../..", "projects", "no/such", "/etc"] {
+            assert!(repo_folder(&state, 1, bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(t.0.join("b"), lib.join("out")).unwrap();
+            assert!(repo_folder(&state, 1, "out").is_err(), "leads out of the library");
+        }
+    }
+
+    #[test]
+    fn status_commit_pull_and_push_in_a_nested_repository() {
+        let (t, bare, lib, app, b) = nested();
+        let state = state_of(&t, &lib);
+        let (folder, loc) = repo_folder(&state, 1, "projects/app").unwrap();
+        assert_eq!(folder, "projects/app");
+        write(&app, "f", "mine\n");
+        let st = repo_status(&loc).unwrap();
+        assert!(st.is_repo && st.outside_staged.is_empty());
+        assert_eq!(st.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["f"]);
+        assert_eq!(st.head.as_deref(), Some(head(&app).trim()));
+        assert_eq!(st.upstream_head, st.head);
+        assert!(diff(&loc, "f", false).unwrap().contains("+mine"));
+        commit(&loc, &[], "from the panel", false).unwrap();
+
+        save(&b, "g", "theirs\n");
+        git(&b, &["push", "-q"]);
+        // Not seen until a fetch.
+        assert_eq!(repo_status(&loc).unwrap().behind, 0);
+        fetch(&loc).unwrap();
+        let st = repo_status(&loc).unwrap();
+        assert_eq!((st.ahead, st.behind), (1, 1));
+        let log = log_page(&loc, None, 0).unwrap();
+        let waiting: Vec<&str> = log.incoming.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(waiting, ["g"]);
+        let marks: Vec<(&str, bool)> = log.commits.iter().map(|c| (c.subject.as_str(), c.unpushed)).collect();
+        assert_eq!(marks, [("from the panel", true), ("g", false), ("f", false)]);
+
+        pull(&loc, Mode::User, &[], &Kept::new(&lib).keeper.clone().under(&folder)).unwrap();
+        assert_eq!(read(&app, "g"), "theirs\n");
+        push(&loc, Mode::User, true).unwrap();
+        assert_eq!(head(&bare), head(&app));
+        assert!(log_page(&loc, None, 0).unwrap().commits.iter().all(|c| !c.unpushed));
+
+        git(&app, &["remote", "set-url", "origin", t.0.join("gone").to_str().unwrap()]);
+        assert!(fetch(&loc).is_err());
+        assert_eq!(log_page(&loc, None, 0).unwrap().commits.len(), 4);
+    }
+
+    #[test]
+    fn history_is_kept_under_the_library_path_of_a_nested_repository() {
+        let (t, _bare, lib, app, b) = nested();
+        let state = state_of(&t, &lib);
+        let (folder, loc) = repo_folder(&state, 1, "projects/app").unwrap();
+        let kept = Kept::new(&lib);
+        let keeper = kept.keeper.clone().under(&folder);
+
+        write(&app, "f", "discard me\n");
+        discard(&loc, &["f".into()], &keeper).unwrap();
+        assert_eq!(read(&app, "f"), "one\n");
+        assert_eq!(kept.reasons("projects/app/f"), ["git-discard"]);
+        assert!(kept.reasons("f").is_empty());
+
+        // An uncommitted edit, and an ignored file that the pull would overwrite.
+        write(&app, ".git/info/exclude", "secret.txt\n");
+        write(&app, "secret.txt", "only here\n");
+        write(&app, "f", "uncommitted\n");
+        save(&b, "secret.txt", "theirs\n");
+        git(&b, &["push", "-q"]);
+        pull(&loc, Mode::User, &[], &keeper).unwrap();
+        assert_eq!(read(&app, "secret.txt"), "theirs\n");
+        assert_eq!(kept.reasons("projects/app/f"), ["git-pull", "git-discard"]);
+        assert_eq!(kept.reasons("projects/app/secret.txt"), ["git-pull"]);
+        assert!(kept.reasons("secret.txt").is_empty());
+    }
+
+    #[test]
+    fn lists_history_in_pages() {
+        let t = Tmp::new();
+        let a = t.0.join("a");
+        repo(&a);
+        let loc = Loc::Local(a.clone());
+        assert_eq!(log_page(&loc, None, 0).unwrap(), GitLog::default());
+        for n in 0..LOG_PAGE + 3 {
+            git(&a, &["commit", "-q", "--allow-empty", "-m", &format!("c{n}")]);
+        }
+        let first = log_page(&loc, None, 0).unwrap();
+        assert_eq!((first.commits.len(), first.more, first.shallow), (LOG_PAGE, true, false));
+        assert_eq!(first.commits[0].subject, format!("c{}", LOG_PAGE + 2));
+        // With no remote nothing is "not pushed".
+        assert!(!first.commits[0].unpushed);
+        // A commit made meanwhile does not move the next page.
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        let next = log_page(&loc, Some(&first.head), first.commits.len()).unwrap();
+        let subjects: Vec<&str> = next.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!((subjects, next.more), (vec!["c2", "c1", "c0"], false));
+
+        // Detached, and a shallow clone.
+        git(&a, &["checkout", "-q", "--detach", "HEAD~1"]);
+        assert_eq!(log_page(&loc, None, 0).unwrap().commits[0].subject, format!("c{}", LOG_PAGE + 2));
+        git(&a, &["checkout", "-q", "main"]);
+        let url = format!("file://{}", a.display());
+        git(&t.0, &["clone", "-q", "--depth", "1", &url, "shallow"]);
+        let loc = Loc::Local(t.0.join("shallow"));
+        let log = log_page(&loc, None, 0).unwrap();
+        assert_eq!((log.commits.len(), log.shallow, log.more), (1, true, false));
+        commit_info(&loc, &log.commits[0].id).unwrap();
+    }
+
+    #[test]
+    fn shows_commits_with_merges_and_unusual_text() {
+        let t = Tmp::new();
+        let a = t.0.join("a");
+        repo(&a);
+        write(&a, "sub/a[1] <b>.md", "one\n");
+        git(&a, &["add", "-A"]);
+        let message = "fix <script> \"q\" %H %x00 ünï 🎉\ttab\n\nbody line\n--not-an-option";
+        git(&a, &["commit", "-q", "-m", message, "--author", "O'Brien \"é\" <o@x>"]);
+        let loc = Loc::Local(a.clone());
+        let first = log_page(&loc, None, 0).unwrap().commits.remove(0);
+        assert_eq!(first.subject, "fix <script> \"q\" %H %x00 ünï 🎉\ttab");
+
+        // The first commit.
+        let info = commit_info(&loc, &first.short).unwrap();
+        assert_eq!((info.message.as_str(), info.parents, info.email.as_str()), (message, 0, "o@x"));
+        assert_eq!(info.files, [GitChange { path: "sub/a[1] <b>.md".into(), status: "A".into(), orig: None }]);
+        assert!(commit_diff(&loc, &info.id, &info.files[0].path, None).unwrap().contains("+one"));
+
+        // A rename, seen from a library that is a subfolder.
+        git(&a, &["mv", "sub/a[1] <b>.md", "sub/new.md"]);
+        git(&a, &["commit", "-q", "-m", "", "--allow-empty-message"]);
+        let sub = Loc::Local(a.join("sub"));
+        let info = commit_info(&sub, head(&a).trim()).unwrap();
+        assert_eq!((info.prefix.as_str(), info.message.as_str()), ("sub/", ""));
+        let f = &info.files[0];
+        assert_eq!((f.status.as_str(), f.path.as_str(), f.orig.as_deref()), ("R", "sub/new.md", Some("sub/a[1] <b>.md")));
+        assert!(commit_diff(&sub, &info.id, &f.path, f.orig.as_deref()).unwrap().contains("rename to sub/new.md"));
+        assert_eq!(log_page(&sub, None, 0).unwrap().commits[0].subject, "");
+
+        // A merge is compared with its first parent.
+        git(&a, &["checkout", "-q", "-b", "other"]);
+        save(&a, "from-other", "o\n");
+        git(&a, &["checkout", "-q", "main"]);
+        save(&a, "on-main", "m\n");
+        git(&a, &["merge", "-q", "--no-edit", "other"]);
+        let top = log_page(&loc, None, 0).unwrap().commits.remove(0);
+        assert!(top.merge);
+        let info = commit_info(&loc, &top.id).unwrap();
+        assert_eq!(info.parents, 2);
+        assert_eq!(info.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["from-other"]);
+        assert!(commit_diff(&loc, &top.id, "from-other", None).unwrap().contains("+o"));
+
+        for bad in ["", "HEAD", "-1", "--all", "main", "abc", "abcd..ef01", "zzzz", &"a".repeat(65)] {
+            assert!(commit_info(&loc, bad).is_err(), "{bad:?}");
+            assert!(commit_diff(&loc, bad, "on-main", None).is_err(), "{bad:?}");
+            assert!(log_page(&loc, Some(bad), 0).is_err(), "{bad:?}");
+        }
+        assert!(commit_info(&loc, "0123456789").is_err(), "no such commit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_commits_runs_nothing_the_repository_names() {
+        let t = Tmp::new();
+        let a = t.0.join("a");
+        repo(&a);
+        save(&a, ".gitattributes", "*.txt diff=evil\n");
+        save(&a, "x.txt", "one\n");
+        // A commit with a signature, for git to want to check.
+        let raw = git(&a, &["cat-file", "commit", "HEAD"]);
+        let signed = raw.replacen("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n", 1);
+        write(&t.0, "signed", &signed);
+        let id = git(&a, &["hash-object", "-t", "commit", "-w", t.0.join("signed").to_str().unwrap()]);
+        git(&a, &["update-ref", "HEAD", id.trim()]);
+        let marker = t.0.join("ran");
+        let tool = t.0.join("tool");
+        script(&tool, &format!("touch '{}'", marker.display()));
+        for key in ["gpg.program", "diff.external", "diff.evil.textconv", "diff.evil.command", "core.fsmonitor"] {
+            git(&a, &["config", key, tool.to_str().unwrap()]);
+        }
+        git(&a, &["config", "log.showSignature", "true"]);
+        try_git(&a, &["log", "-1"]);
+        assert!(marker.exists(), "plain git runs it");
+        std::fs::remove_file(&marker).unwrap();
+
+        let loc = Loc::Local(a.clone());
+        let log = log_page(&loc, None, 0).unwrap();
+        assert_eq!(log.commits[0].subject, "x.txt");
+        commit_info(&loc, &log.head).unwrap();
+        assert!(commit_diff(&loc, &log.head, "x.txt", None).unwrap().contains("+one"));
+        repo_status(&loc).unwrap();
+        find_repos(&loc).unwrap();
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn auto_sync_thread_sleeps_until_something_is_due() {
+        let (start, minute) = (Instant::now(), Duration::from_secs(60));
+        let mut next = HashMap::new();
+        // Nothing turned on: nothing to do and no time to wake at.
+        assert!(due(&[], &mut next, start, minute).is_empty());
+        assert_eq!(sleep_for(&next, start), None);
+        // Turned on: due at once, then in an interval.
+        assert_eq!(due(&[1], &mut next, start, minute), [1]);
+        assert_eq!(sleep_for(&next, start), Some(minute));
+        // Another one is turned on: only it is due, and the sleep ends with the first.
+        let later = start + Duration::from_secs(20);
+        assert_eq!(due(&[1, 2], &mut next, later, minute), [2]);
+        assert_eq!(sleep_for(&next, later), Some(Duration::from_secs(40)));
+        // A shorter interval applies to those waiting.
+        assert!(due(&[1, 2], &mut next, later, Duration::from_secs(15)).is_empty());
+        assert_eq!(sleep_for(&next, later), Some(Duration::from_secs(15)));
+        // Turned off.
+        assert!(due(&[], &mut next, later, minute).is_empty());
+        assert_eq!(sleep_for(&next, later), None);
+    }
+
+    #[test]
+    fn alarm_wakes_the_sleeper() {
+        let alarm = Arc::new(Alarm::default());
+        // A ring between counting and waiting is not lost.
+        let seen = alarm.count();
+        alarm.ring();
+        alarm.wait(seen, None);
+        let seen = alarm.count();
+        let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (a, w) = (alarm.clone(), woke.clone());
+        let sleeper = std::thread::spawn(move || {
+            a.wait(seen, None);
+            w.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!woke.load(std::sync::atomic::Ordering::SeqCst));
+        alarm.ring();
+        sleeper.join().unwrap();
+        // With a time, it wakes by itself.
+        alarm.wait(alarm.count(), Some(Duration::from_millis(10)));
     }
 }

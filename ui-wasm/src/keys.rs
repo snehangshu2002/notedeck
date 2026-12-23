@@ -1,185 +1,103 @@
 //! Global keyboard shortcuts and window-level handlers.
 //!
-//! `SHORTCUTS` is the one list of them: it drives the key handling and the help window (F1).
-//! Keys that belong to a viewer are listed there without an action.
+//! `notedeck_types::shortcuts` lists the commands, their default keys and the fixed viewer keys;
+//! the user's changes are in `Config::shortcuts`. Key handling and the help window (F1) use the
+//! result of the two, and `run_action` is what each command does.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use leptos::ev;
 use leptos::leptos_dom::helpers::{window_event_listener, window_event_listener_untyped};
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use notedeck_types::shortcuts::{effective, Combo, Command, Overrides, When, GROUPS, TAB_GROUP, VIEWER_KEYS};
 
 use crate::dialogs::{cancel_modal, close_menu, menu_open, modal_open};
 use crate::state::{Current, Store};
 use crate::util::{closest, icon_view, query, spawn, timeout, toast};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum When {
-    /// Before the editor or viewer sees the key.
-    First,
-    /// Unless the editor or viewer used the key.
-    Free,
-    /// Only while no text is being edited.
-    NotTyping,
+type Keys = Rc<Vec<(&'static Command, Vec<Combo>)>>;
+
+thread_local! {
+    /// The keys in use, worked out again only when the changes are others.
+    static CACHE: RefCell<Option<(Overrides, Keys)>> = const { RefCell::new(None) };
 }
 
-#[derive(Clone, Copy)]
-enum Act {
-    /// Handled by a viewer; listed for the help window only.
-    Viewer,
-    /// Returns false when there is nothing to do, which leaves the key alone.
-    Run(When, fn(Store) -> bool),
-    /// Ctrl+1 to Ctrl+9.
-    Digit(fn(Store, usize) -> bool),
+fn keys_for(changes: &Overrides) -> Keys {
+    CACHE.with_borrow_mut(|cache| match cache {
+        Some((seen, keys)) if seen == changes => keys.clone(),
+        _ => {
+            let keys: Keys = Rc::new(effective(changes));
+            *cache = Some((changes.clone(), keys.clone()));
+            keys
+        }
+    })
 }
 
-pub struct Shortcut {
-    /// Alternatives separated by " / ".
-    pub keys: &'static str,
-    pub label: &'static str,
-    act: Act,
+fn first_key(changes: &Overrides, id: &str) -> Option<String> {
+    keys_for(changes).iter().find(|(c, _)| c.id == id).and_then(|(_, k)| k.first()).map(Combo::format)
 }
 
-const fn run(keys: &'static str, label: &'static str, when: When, f: fn(Store) -> bool) -> Shortcut {
-    Shortcut { keys, label, act: Act::Run(when, f) }
+/// Do what a command does. False when there is nothing to do, which leaves the key alone.
+fn run_action(s: Store, id: &str) -> bool {
+    match id {
+        "search" => s.open_search(),
+        "new-note" => {
+            let Some((root, dir)) = s.drop_target() else { return false };
+            spawn(async move { s.new_note(root, &dir).await });
+        }
+        "open-file" => spawn(async move { s.open_file().await }),
+        "open-folder" => spawn(async move { s.add_root().await }),
+        "today" => spawn(async move { s.open_today().await }),
+        "rename" => {
+            let Some(Current::Entry { root, path, .. }) = s.current.get_untracked() else { return false };
+            if path.is_empty() {
+                return false;
+            }
+            spawn(async move { s.rename_entry(root, &path).await });
+        }
+        "shortcuts" => s.open_shortcuts(),
+        "next-tab" => s.cycle_tab(1),
+        "prev-tab" => s.cycle_tab(-1),
+        "close-tab" => {
+            let Some(i) = untrack(|| s.active_tab()) else { return s.tabs.with_untracked(|t| !t.is_empty()) };
+            spawn(async move { s.close_tab(i).await });
+        }
+        "reopen-tab" => spawn(async move { s.reopen_closed_tab().await }),
+        "back" => spawn(async move { s.nav_history(-1).await }),
+        "forward" => spawn(async move { s.nav_history(1).await }),
+        "view-edit" => {
+            let on = !s.edit.get_untracked();
+            spawn(async move { s.set_edit(on).await });
+        }
+        "find" => return s.open_find(),
+        "companion-note" => {
+            if !s.is_file_open() {
+                return false;
+            }
+            s.toggle_notes(None);
+        }
+        "toggle-sidebar" | "sidebar-not-typing" => s.toggle_sidebar(),
+        "focus-mode" => s.toggle_zen(),
+        "save" => spawn(async move {
+            s.save(false).await;
+        }),
+        "toggle-favorite" => {
+            if !s.is_file_open() {
+                return false;
+            }
+            spawn(async move { s.toggle_favorite_current().await });
+        }
+        // The others are commands of the search palette, under the same ids.
+        _ => {
+            s.close_search();
+            crate::search::run_command(s, id);
+        }
+    }
+    true
 }
-
-const fn viewer(keys: &'static str, label: &'static str) -> Shortcut {
-    Shortcut { keys, label, act: Act::Viewer }
-}
-
-use When::*;
-
-pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
-    (
-        "General",
-        &[
-            run("Ctrl+K / Ctrl+P", "Search and commands", Free, |s| {
-                s.open_search();
-                true
-            }),
-            run("Ctrl+N", "New note in the current folder", Free, |s| {
-                let Some((root, dir)) = s.drop_target() else { return false };
-                spawn(async move { s.new_note(root, &dir).await });
-                true
-            }),
-            run("Ctrl+O", "Open a file", Free, |s| {
-                spawn(async move { s.open_file().await });
-                true
-            }),
-            run("Ctrl+Shift+O", "Add a folder as library", Free, |s| {
-                spawn(async move { s.add_root().await });
-                true
-            }),
-            run("Alt+D", "Today's note", First, |s| {
-                spawn(async move { s.open_today().await });
-                true
-            }),
-            run("F2", "Rename the open file", Free, |s| {
-                let Some(Current::Entry { root, path, .. }) = s.current.get_untracked() else { return false };
-                if path.is_empty() {
-                    return false;
-                }
-                spawn(async move { s.rename_entry(root, &path).await });
-                true
-            }),
-            run("F1 / Ctrl+/", "Keyboard shortcuts", Free, |s| {
-                s.open_shortcuts();
-                true
-            }),
-        ],
-    ),
-    (
-        "Tabs and history",
-        &[
-            run("Ctrl+Tab / Ctrl+PageDown", "Next tab", First, |s| {
-                s.cycle_tab(1);
-                true
-            }),
-            run("Ctrl+Shift+Tab / Ctrl+PageUp", "Previous tab", First, |s| {
-                s.cycle_tab(-1);
-                true
-            }),
-            Shortcut { keys: "Ctrl+1 to 9", label: "Go to a tab (9: the last one)", act: Act::Digit(go_to_nth) },
-            run("Ctrl+W", "Close the tab", First, |s| {
-                let Some(i) = untrack(|| s.active_tab()) else { return s.tabs.with_untracked(|t| !t.is_empty()) };
-                spawn(async move { s.close_tab(i).await });
-                true
-            }),
-            run("Ctrl+Shift+T", "Reopen the last closed tab", First, |s| {
-                spawn(async move { s.reopen_closed_tab().await });
-                true
-            }),
-            run("Alt+Left", "Back", First, |s| {
-                spawn(async move { s.nav_history(-1).await });
-                true
-            }),
-            run("Alt+Right", "Forward", First, |s| {
-                spawn(async move { s.nav_history(1).await });
-                true
-            }),
-        ],
-    ),
-    (
-        "View",
-        &[
-            run("Ctrl+E", "Switch between view and edit", Free, |s| {
-                let on = !s.edit.get_untracked();
-                spawn(async move { s.set_edit(on).await });
-                true
-            }),
-            run("Ctrl+F", "Find in the document", Free, |s| s.open_find()),
-            run("Alt+N", "Companion note", Free, |s| {
-                if !s.is_file_open() {
-                    return false;
-                }
-                s.toggle_notes(None);
-                true
-            }),
-            run("Ctrl+\\", "Show or hide the sidebar", First, |s| {
-                s.toggle_sidebar();
-                true
-            }),
-            run("Ctrl+B", "The same, while not editing text", NotTyping, |s| {
-                s.toggle_sidebar();
-                true
-            }),
-            run("F11", "Focus mode", First, |s| {
-                s.toggle_zen();
-                true
-            }),
-            viewer("Ctrl+Plus / Ctrl+Minus / Ctrl+0", "Zoom a PDF or picture in, out, to fit"),
-            viewer("Ctrl+Wheel", "Zoom a PDF or picture at the pointer"),
-        ],
-    ),
-    (
-        "Editing",
-        &[
-            run("Ctrl+S", "Save", Free, |s| {
-                spawn(async move {
-                    s.save(false).await;
-                });
-                true
-            }),
-            viewer("Ctrl+E", "Markdown: switch between Live, Split and Source"),
-            viewer("Ctrl+B / Ctrl+I", "Markdown and LaTeX: bold, italic"),
-            viewer("Ctrl+K", "Markdown: link"),
-            viewer("Ctrl+`", "Markdown: code"),
-            viewer("Ctrl+M", "LaTeX: inline math"),
-            viewer("Ctrl+Enter", "Markdown: tick a task. LaTeX: compile. Notebook: run the cell"),
-            viewer("Ctrl+J", "LaTeX: show this line in the PDF"),
-            viewer("F12", "LaTeX: go to the file, label or citation"),
-            viewer("Ctrl+Alt+1 / Ctrl+Alt+2 / Ctrl+Alt+3", "LaTeX: source, both, PDF"),
-            viewer("Ctrl+Alt+O", "LaTeX: contents and files"),
-            viewer("Click / Ctrl+Click", "LaTeX: in the PDF, go to the word in the source (click: beside the source)"),
-            viewer("Shift+Enter", "Notebook: run the cell and go to the next"),
-            viewer("Alt+Enter", "Notebook: run the cell and add one below"),
-            viewer("F2 / Enter", "Spreadsheet: edit the cell"),
-            viewer("Ctrl+C / Ctrl+X / Ctrl+V", "Spreadsheet: copy, cut, paste cells"),
-            viewer("Ctrl+Z / Ctrl+Y", "Spreadsheet: undo, redo"),
-        ],
-    ),
-];
 
 fn go_to_nth(s: Store, n: usize) -> bool {
     let len = s.tabs.with_untracked(|t| t.len());
@@ -207,39 +125,22 @@ impl Press {
         Press { key: e.key().to_lowercase(), code: e.code(), ctrl: e.ctrl_key() || e.meta_key(), shift: e.shift_key(), alt: e.alt_key() }
     }
 
-    fn matches(&self, combo: &str) -> bool {
-        let (mut ctrl, mut shift, mut alt, mut key) = (false, false, false, String::new());
-        for part in combo.split('+') {
-            match part {
-                "Ctrl" => ctrl = true,
-                "Shift" => shift = true,
-                "Alt" => alt = true,
-                "Left" => key = "arrowleft".into(),
-                "Right" => key = "arrowright".into(),
-                k => key = k.to_lowercase(),
-            }
-        }
-        // Symbols such as "/" need Shift on some keyboards.
-        let symbol = key.len() == 1 && !key.as_bytes()[0].is_ascii_alphanumeric();
-        self.key == key && self.ctrl == ctrl && self.alt == alt && (self.shift == shift || symbol)
+    fn matches(&self, combo: &Combo) -> bool {
+        combo.matches(&self.key, self.ctrl, self.shift, self.alt)
     }
 }
 
 /// Run the shortcut for a key press. True when there was one.
 fn dispatch(store: Store, p: &Press, typing: bool, phase: impl Fn(When) -> bool) -> bool {
-    for s in SHORTCUTS.iter().flat_map(|(_, list)| list.iter()) {
-        match s.act {
-            Act::Run(when, f) if phase(when) && !(when == NotTyping && typing) => {
-                if s.keys.split(" / ").any(|c| p.matches(c)) {
-                    return f(store);
-                }
-            }
-            Act::Digit(f) if phase(First) && p.ctrl && !p.shift && !p.alt => {
-                if let Some(n) = p.code.strip_prefix("Digit").and_then(|d| d.parse().ok()).filter(|n| *n > 0) {
-                    return f(store, n);
-                }
-            }
-            _ => {}
+    let keys = store.config.with_untracked(|c| keys_for(&c.shortcuts));
+    for (c, combos) in keys.iter() {
+        if phase(c.when) && !(c.when == When::NotTyping && typing) && combos.iter().any(|k| p.matches(k)) {
+            return run_action(store, c.id);
+        }
+    }
+    if phase(When::First) && p.ctrl && !p.shift && !p.alt {
+        if let Some(n) = p.code.strip_prefix("Digit").and_then(|d| d.parse().ok()).filter(|n| *n > 0) {
+            return go_to_nth(store, n);
         }
     }
     false
@@ -263,15 +164,24 @@ pub fn from_frame(store: Store, get: impl Fn(&str) -> JsValue) {
 pub fn install(store: Store) {
     // First chance: shortcuts that must also work where the editor has its own use for the key.
     let first = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        // While a new key is recorded, nothing else gets to see the press.
+        if store.recording.get_untracked().is_some() {
+            crate::shortcuts_page::record_key(store, &e);
+            return;
+        }
         if store.shortcuts_open.get_untracked() {
             e.stop_propagation();
-            if e.key() == "Escape" || e.key() == "F1" {
+            let p = Press::of(&e);
+            let closes = store.config.with_untracked(|c| keys_for(&c.shortcuts))
+                .iter()
+                .any(|(c, k)| c.id == "shortcuts" && k.iter().any(|k| p.matches(k)));
+            if e.key() == "Escape" || closes {
                 e.prevent_default();
                 store.shortcuts_open.set(false);
             }
             return;
         }
-        if !modal_open() && !store.bulk_open.get_untracked() && dispatch(store, &Press::of(&e), false, |w| w == First) {
+        if !modal_open() && !store.bulk_open.get_untracked() && dispatch(store, &Press::of(&e), false, |w| w == When::First) {
             e.prevent_default();
             e.stop_propagation();
         }
@@ -280,6 +190,18 @@ pub fn install(store: Store) {
         let _ = w.add_event_listener_with_callback_and_bool("keydown", first.as_ref().unchecked_ref(), true);
     }
     first.forget();
+
+    // Changed in another window (or this one).
+    spawn(async move {
+        let _ = crate::tauri::listen("shortcuts-changed", move |p: JsValue| {
+            if let Ok(changes) = serde_wasm_bindgen::from_value::<Overrides>(p) {
+                if store.config.with_untracked(|c| c.shortcuts != changes) {
+                    store.config.update(|c| c.shortcuts = changes);
+                }
+            }
+        })
+        .await;
+    });
 
     let h = window_event_listener(ev::keydown, move |e| on_key(store, e));
     on_cleanup(move || h.remove());
@@ -432,7 +354,7 @@ fn on_key(store: Store, e: web_sys::KeyboardEvent) {
         let ev: &web_sys::Event = e.as_ref();
         closest(ev, "input, textarea, select, [contenteditable=\"true\"], .editor").is_some()
     };
-    if dispatch(store, &Press::of(&e), typing, |w| w != First) {
+    if dispatch(store, &Press::of(&e), typing, |w| w != When::First) {
         e.prevent_default();
     }
 }
@@ -454,6 +376,24 @@ fn escape(store: Store) {
 }
 
 impl Store {
+    /// The first key of a command, for tooltips; follows changes.
+    pub fn key_of(self, id: &str) -> Option<String> {
+        self.config.with(|c| first_key(&c.shortcuts, id))
+    }
+
+    /// The same, for menus and messages made on the spot.
+    pub fn key_of_untracked(self, id: &str) -> Option<String> {
+        self.config.with_untracked(|c| first_key(&c.shortcuts, id))
+    }
+
+    /// "Back (Alt+Left)", or just the label when the command has no key.
+    pub fn tip(self, label: &str, id: &str) -> String {
+        match self.key_of(id) {
+            Some(k) => format!("{label} ({k})"),
+            None => label.to_string(),
+        }
+    }
+
     /// The help window listing every shortcut (F1).
     pub fn open_shortcuts(self) {
         self.close_search();
@@ -483,8 +423,25 @@ impl Store {
 }
 
 /// `Ctrl+K` as key caps.
-fn key_caps(combo: &'static str) -> impl IntoView {
-    combo.split('+').map(|k| view! { <kbd>{k}</kbd> }).collect_view()
+pub fn key_caps(combo: &str) -> impl IntoView {
+    combo.split('+').map(|k| view! { <kbd>{k.to_string()}</kbd> }).collect_view()
+}
+
+/// Alternatives such as `["Ctrl+K", "Ctrl+P"]` as key caps with "or" between.
+fn alternatives(keys: Vec<String>) -> impl IntoView {
+    keys.into_iter().enumerate().map(|(i, c)| view! {
+        {(i > 0).then(|| view! { <span class="or">"or"</span> })}
+        <span class="combo">{key_caps(&c)}</span>
+    }).collect_view()
+}
+
+fn help_row(label: &'static str, keys: Vec<String>) -> impl IntoView {
+    view! {
+        <div>
+            <dt>{label}</dt>
+            <dd>{if keys.is_empty() { view! { <span class="or">"Not set"</span> }.into_any() } else { alternatives(keys).into_any() }}</dd>
+        </div>
+    }
 }
 
 #[component]
@@ -493,6 +450,7 @@ pub fn ShortcutsHelp() -> impl IntoView {
     let close = move || store.shortcuts_open.set(false);
     move || {
         store.shortcuts_open.get().then(|| {
+            let keys = store.config.with(|c| keys_for(&c.shortcuts));
             view! {
                 <div class="modal-backdrop" on:mousedown=move |ev| {
                     if ev.target() == ev.current_target() { close(); }
@@ -500,24 +458,33 @@ pub fn ShortcutsHelp() -> impl IntoView {
                     <div class="modal shortcuts" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
                         <div class="shortcuts-head">
                             <h2 id="shortcuts-title">"Keyboard shortcuts"</h2>
+                            <button class="btn small" id="shortcuts-change" on:click=move |_| {
+                                close();
+                                store.open_settings_at("shortcuts");
+                            }>"Change shortcuts\u{2026}"</button>
                             <button class="icon-btn" id="shortcuts-close" title="Close (Esc)" aria-label="Close" on:click=move |_| close()>{icon_view("x", "")}</button>
                         </div>
                         <div class="shortcuts-groups">
-                            {SHORTCUTS.iter().map(|(group, list)| view! {
-                                <section>
-                                    <h3>{*group}</h3>
-                                    <dl>
-                                        {list.iter().map(|s| view! {
-                                            <div>
-                                                <dt>{s.label}</dt>
-                                                <dd>{s.keys.split(" / ").enumerate().map(|(i, c)| view! {
-                                                    {(i > 0).then(|| view! { <span class="or">"or"</span> })}
-                                                    <span class="combo">{key_caps(c)}</span>
-                                                }).collect_view()}</dd>
-                                            </div>
-                                        }).collect_view()}
-                                    </dl>
-                                </section>
+                            {GROUPS.iter().map(|&group| {
+                                // Commands without a key are listed only if they had one by default.
+                                let commands = keys.iter()
+                                    .filter(|(c, k)| c.group == group && !(k.is_empty() && c.keys.is_empty()))
+                                    .map(|(c, k)| help_row(c.label, k.iter().map(Combo::format).collect()))
+                                    .collect_view();
+                                let digits = (group == TAB_GROUP).then(|| help_row("Go to a tab (9: the last one)", vec!["Ctrl+1 to 9".into()]));
+                                let fixed: Vec<_> = VIEWER_KEYS.iter().filter(|f| f.0 == group).collect();
+                                let empty = digits.is_none() && fixed.is_empty()
+                                    && keys.iter().all(|(c, k)| c.group != group || k.is_empty() && c.keys.is_empty());
+                                (!empty).then(|| view! {
+                                    <section>
+                                        <h3>{group}</h3>
+                                        <dl>
+                                            {commands}
+                                            {digits}
+                                            {fixed.into_iter().map(|&(_, k, label)| help_row(label, k.split(" / ").map(String::from).collect())).collect_view()}
+                                        </dl>
+                                    </section>
+                                })
                             }).collect_view()}
                         </div>
                     </div>
@@ -531,31 +498,10 @@ pub fn ShortcutsHelp() -> impl IntoView {
 mod tests {
     use super::*;
 
-    fn press(key: &str, ctrl: bool, shift: bool, alt: bool) -> Press {
-        Press { key: key.to_lowercase(), code: String::new(), ctrl, shift, alt }
-    }
-
     #[test]
-    fn combos_match_exactly() {
-        assert!(press("K", true, false, false).matches("Ctrl+K"));
-        assert!(!press("K", true, true, false).matches("Ctrl+K"));
-        assert!(press("T", true, true, false).matches("Ctrl+Shift+T"));
-        assert!(!press("t", true, false, false).matches("Ctrl+Shift+T"));
-        assert!(press("ArrowLeft", false, false, true).matches("Alt+Left"));
-        assert!(press("PageDown", true, false, false).matches("Ctrl+PageDown"));
-        assert!(press("\\", true, false, false).matches("Ctrl+\\"));
-        // Shift+7 on a German keyboard.
-        assert!(press("/", true, true, false).matches("Ctrl+/"));
-        assert!(press("F11", false, false, false).matches("F11"));
-    }
-
-    #[test]
-    fn no_shortcut_has_two_actions() {
-        let mut seen = std::collections::HashSet::new();
-        for s in SHORTCUTS.iter().flat_map(|(_, l)| l.iter()).filter(|s| !matches!(s.act, Act::Viewer)) {
-            for k in s.keys.split(" / ") {
-                assert!(seen.insert(k), "{k} is bound twice");
-            }
-        }
+    fn a_press_matches_a_combination() {
+        let p = Press { key: "arrowleft".into(), code: String::new(), ctrl: false, shift: false, alt: true };
+        assert!(p.matches(&Combo::parse("Alt+Left").unwrap()));
+        assert!(!p.matches(&Combo::parse("Ctrl+Left").unwrap()));
     }
 }

@@ -737,11 +737,11 @@ fn changes_of_one_series_keep_their_order_and_fold_only_the_latest() {
 #[test]
 fn a_calendar_request_is_taken_only_by_the_process_that_syncs() {
     let engine = super::engine::Engine::default();
-    assert!(!engine.wait_calendar(|| true));
+    assert!(!engine.wait_calendar(|| true, || true));
     engine.request_calendar();
     // Another process leaves it for the one that syncs.
-    assert!(!engine.wait_calendar(|| false));
-    assert!(engine.wait_calendar(|| true));
+    assert!(!engine.wait_calendar(|| true, || false));
+    assert!(engine.wait_calendar(|| true, || true));
     assert!(!engine.take_calendar_request());
 }
 

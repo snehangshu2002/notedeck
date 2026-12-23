@@ -4,8 +4,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 use yaml_rust2::parser::{Event, Parser};
@@ -42,6 +44,7 @@ pub fn run_in_background(job: impl FnOnce() + Send + 'static) {
     let queue = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
         std::thread::spawn(move || {
+            lower_priority();
             for job in rx {
                 // A panic must not stop the indexing of the other libraries.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
@@ -51,6 +54,98 @@ pub fn run_in_background(job: impl FnOnce() + Send + 'static) {
         tx
     });
     let _ = queue.send(Box::new(job));
+}
+
+/// The indexing thread (and the helpers it starts) takes the processor after everything else.
+fn lower_priority() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: a plain system call; on Linux it changes only the calling thread.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+    }
+}
+
+/// How long after the window is up the first full index begins.
+const AFTER_UI: Duration = Duration::from_secs(3);
+/// It begins at the latest this long after the start, also when no window ever says it is up.
+const AT_LATEST: Duration = Duration::from_secs(20);
+
+/// Holds the first full index back until the app is up.
+pub struct Gate {
+    opens: Mutex<Instant>,
+    changed: Condvar,
+}
+
+impl Gate {
+    pub fn closed_for(limit: Duration) -> Self {
+        Gate { opens: Mutex::new(Instant::now() + limit), changed: Condvar::new() }
+    }
+
+    /// Open after `delay`, unless it opens earlier anyway.
+    pub fn open_in(&self, delay: Duration) {
+        let mut at = self.opens.lock().unwrap_or_else(|e| e.into_inner());
+        *at = (*at).min(Instant::now() + delay);
+        self.changed.notify_all();
+    }
+
+    pub fn wait(&self) {
+        let mut at = self.opens.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            at = self.changed.wait_timeout(at, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+fn start_gate() -> &'static Gate {
+    static GATE: OnceLock<Gate> = OnceLock::new();
+    GATE.get_or_init(|| Gate::closed_for(AT_LATEST))
+}
+
+/// Jobs queued from here on wait until the app is up. Called once, at start.
+pub fn hold_until_ui_is_up() {
+    run_in_background(|| start_gate().wait());
+}
+
+/// The window has shown what it opens with.
+pub fn ui_is_up() {
+    start_gate().open_in(AFTER_UI);
+}
+
+/// The user asked for something that is to be indexed: no more waiting.
+pub fn index_now() {
+    start_gate().open_in(Duration::ZERO);
+}
+
+/// When the user last asked for something, in milliseconds since the first such moment.
+static LAST_ACTION: AtomicU64 = AtomicU64::new(0);
+/// A full index pauses until the user has been quiet this long ...
+const QUIET_MS: u64 = 150;
+/// ... but not longer than this at a time, so constant typing cannot stop it.
+const GIVE_WAY_MS: u64 = 1_000;
+
+fn millis() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// A command the user is waiting for is running: full indexes step aside.
+pub fn user_is_waiting() {
+    LAST_ACTION.store(millis(), Ordering::Relaxed);
+}
+
+fn give_way() {
+    let began = millis();
+    loop {
+        let (now, last) = (millis(), LAST_ACTION.load(Ordering::Relaxed));
+        if last == 0 || now.saturating_sub(last) >= QUIET_MS || now - began >= GIVE_WAY_MS {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// Full scan: index new/changed files, drop deleted ones, and resolve link targets. Tags and
@@ -81,17 +176,24 @@ pub fn index_root(root: &Path, db: &Db, adjacent: bool) -> (Vec<keep::Stamped>, 
             }
         }
         seen.insert(rel);
+        give_way();
         index_file_inner(root, db, entry.path(), false);
     }
-    let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    // The lock is taken for one step at a time, so that a click in between is not held up.
+    let lock = || db.lock().unwrap_or_else(|e| e.into_inner());
     let mut gone = Vec::new();
     for path in known.difference(&seen) {
+        let conn = lock();
         gone.extend(db::file_stamp(&conn, path).map(|(m, s)| (path.clone(), m, s)));
         let _ = db::remove_index(&conn, path);
     }
-    let _ = keep::follow_moves(&mut conn, root, adjacent, &gone, &fresh);
-    let _ = keep::restore_returned(&mut conn, root, adjacent, |p| keep::local_stamp(root, p));
-    resolve_all_links(&mut conn);
+    {
+        let mut conn = lock();
+        let _ = keep::follow_moves(&mut conn, root, adjacent, &gone, &fresh);
+        let _ = keep::restore_returned(&mut conn, root, adjacent, |p| keep::local_stamp(root, p));
+    }
+    give_way();
+    resolve_all_links(&mut lock());
     (gone, fresh)
 }
 
@@ -1439,6 +1541,35 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jobs_behind_a_closed_gate_wait_and_keep_their_order() {
+        let gate = std::sync::Arc::new(Gate::closed_for(Duration::from_secs(60)));
+        let (tx, rx) = channel();
+        let (held, done) = (gate.clone(), tx.clone());
+        let worker = std::thread::spawn(move || {
+            held.wait();
+            done.send("index").unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "nothing runs while it is closed");
+        let began = Instant::now();
+        gate.open_in(Duration::from_millis(150));
+        tx.send("ui up").unwrap();
+        assert_eq!(rx.recv().unwrap(), "ui up");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "index");
+        assert!(began.elapsed() >= Duration::from_millis(150), "only after the delay");
+        worker.join().unwrap();
+        // A later, longer delay does not close it again.
+        gate.open_in(Duration::from_secs(60));
+        gate.wait();
+    }
+
+    #[test]
+    fn a_gate_nobody_opens_opens_by_itself() {
+        let began = Instant::now();
+        Gate::closed_for(Duration::from_millis(100)).wait();
+        assert!(began.elapsed() >= Duration::from_millis(100));
+    }
 
     #[test]
     fn a_parser_that_panics_does_not_stop_the_indexing() {

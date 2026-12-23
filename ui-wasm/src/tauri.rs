@@ -188,9 +188,44 @@ struct SetTagsArgs<'a> {
     tags: &'a [String],
 }
 
-/// Replace the tags on a file.
-pub async fn set_tags(root: u32, path: &str, tags: &[String]) -> Result<(), String> {
-    invoke_unit("set_tags", &SetTagsArgs { root, path, tags }).await
+thread_local! {
+    /// The end of the last tag or favorite change that was started.
+    static LAST_MARK: std::cell::RefCell<Option<crate::util::Receiver<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Held while a change of tags or favorites is under way.
+struct MarkTurn(Option<crate::util::Sender<()>>);
+
+impl Drop for MarkTurn {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            tx.send(());
+        }
+    }
+}
+
+/// The backend runs commands side by side, and a change of tags replaces the whole list: they
+/// are sent one after another, in the order they were asked for.
+async fn mark_turn() -> MarkTurn {
+    let (tx, rx) = crate::util::oneshot();
+    let turn = MarkTurn(Some(tx));
+    let before = LAST_MARK.with(|l| l.borrow_mut().replace(rx));
+    if let Some(before) = before {
+        before.await;
+    }
+    turn
+}
+
+/// Replace the tags on a file. Returns the tags it has then.
+pub async fn set_tags(root: u32, path: &str, tags: &[String]) -> Result<Vec<String>, String> {
+    let _turn = mark_turn().await;
+    invoke("set_tags", &SetTagsArgs { root, path, tags }).await
+}
+
+/// Returns whether the file is a favorite now.
+pub async fn toggle_favorite(root: u32, path: &str) -> Result<bool, String> {
+    let _turn = mark_turn().await;
+    invoke("toggle_favorite", &serde_json::json!({"root": root, "path": path})).await
 }
 
 #[derive(Serialize)]

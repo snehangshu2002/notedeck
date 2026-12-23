@@ -117,6 +117,8 @@ fn main() {
             google::commands::start(app.handle().clone());
             reminders::start(app.handle().clone());
             updates::start(app.handle());
+            // Watching starts now; the full indexes wait until the window shows its content.
+            indexer::hold_until_ui_is_up();
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -191,6 +193,7 @@ fn main() {
         export::export_pandoc,
         export::export_docx,
         export::export_png,
+        export::save_theme_example,
         commands::word_stats,
         commands::markdown_css,
         commands::set_preview,
@@ -280,6 +283,11 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        git::git_repos,
+        git::git_fetch,
+        git::git_log,
+        git::git_commit_info,
+        git::git_commit_diff,
         desktop::daily_today,
         desktop::daily_templates,
         desktop::daily_expand,
@@ -327,6 +335,7 @@ fn main() {
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
+        commands::ui_ready,
         debug_log,
     ]);
 
@@ -388,6 +397,7 @@ fn main() {
         export::export_pandoc,
         export::export_docx,
         export::export_png,
+        export::save_theme_example,
         commands::word_stats,
         commands::markdown_css,
         commands::set_preview,
@@ -477,6 +487,11 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        git::git_repos,
+        git::git_fetch,
+        git::git_log,
+        git::git_commit_info,
+        git::git_commit_diff,
         desktop::daily_today,
         desktop::daily_templates,
         desktop::daily_expand,
@@ -524,6 +539,7 @@ fn main() {
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
+        commands::ui_ready,
     ]);
 
     let app = builder
@@ -532,6 +548,8 @@ fn main() {
     app.run(|handle, event| {
         match event {
             tauri::RunEvent::Exit => end_children(handle),
+            // Also after the computer slept, which stops timers.
+            tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(true), .. } => updates::wake(handle),
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                 handle.state::<kernel::KernelManager>().shutdown_window(&label);
                 handle.state::<unsaved::Unsaved>().set(&label, None);

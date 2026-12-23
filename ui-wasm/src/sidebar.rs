@@ -21,6 +21,7 @@ use crate::util::{
     add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
     icon, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
 };
+use crate::actions::Shown;
 use crate::dialogs::{context_menu, CtxItem};
 use crate::folder_views::FolderMode;
 
@@ -58,7 +59,7 @@ pub fn ActivityRail() -> impl IntoView {
                     class="rail-btn"
                     class:active=files_active
                     id="rail-files"
-                    title="Files (Ctrl+\\)"
+                    title=move || store.tip("Files", "toggle-sidebar")
                     aria-label="Files"
                     hidden=hidden("files")
                     on:click=move |_| store.show_pane("files")
@@ -85,7 +86,7 @@ pub fn ActivityRail() -> impl IntoView {
                     class="rail-btn"
                     id="rail-today"
                     hidden=hidden("today")
-                    title="Today's note (Alt+D)"
+                    title=move || store.tip("Today's note", "today")
                     aria-label="Today's note"
                     on:click=move |_| spawn(async move { store.open_today().await })
                 >{icon_view("note", "")}</button>
@@ -305,7 +306,7 @@ pub fn Sidebar() -> impl IntoView {
                                 context_menu(x, y, tree_options(store));
                             }>{icon_view("more", "")}</button>
                     </span>
-                    <button id="btn-collapse-sidebar" class="icon-btn small" title="Hide sidebar (Ctrl+\\)" aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
+                    <button id="btn-collapse-sidebar" class="icon-btn small" title=move || store.tip("Hide sidebar", "toggle-sidebar") aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
                         {icon_view("panelLeft", "")}
                     </button>
                 </div>
@@ -377,9 +378,9 @@ fn add_items(store: Store) -> Vec<CtxItem> {
 /// Ways to open a library or a single file.
 pub fn open_items(store: Store) -> Vec<CtxItem> {
     vec![
-        CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint("Ctrl+Shift+O"),
+        CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint(store.key_of_untracked("open-folder").unwrap_or_default()),
         CtxItem::new("Open folder over SSH\u{2026}", "server", move || store.show_ssh_panel()),
-        CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint("Ctrl+O"),
+        CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint(store.key_of_untracked("open-file").unwrap_or_default()),
     ]
 }
 
@@ -498,22 +499,6 @@ fn TreeFilter() -> impl IntoView {
             <button class="icon-btn small" title="Close filter (Esc)" aria-label="Close filter" on:click=move |_| store.toggle_tree_filter()>{icon_view("x", "")}</button>
         </div>
     }
-}
-
-/// The nodes whose name contains every word, with the folders on the way to them. A folder
-/// that matches keeps everything inside.
-fn filter_nodes(nodes: &[Node], words: &[String]) -> Vec<Node> {
-    nodes
-        .iter()
-        .filter_map(|n| {
-            let name = n.name.to_lowercase();
-            if words.iter().all(|w| name.contains(w.as_str())) {
-                return Some(n.clone());
-            }
-            let kids = filter_nodes(n.children.as_deref()?, words);
-            (!kids.is_empty()).then(|| Node { children: Some(kids), ..n.clone() })
-        })
-        .collect()
 }
 
 /// Context menu of a tree row, which is outlined while the menu is open.
@@ -648,41 +633,84 @@ fn SideSection(id: &'static str, title: &'static str, open: bool, count: Signal<
 
 // ------------------------------------------------------------------ trees
 
-#[component]
-fn TreeRows(root: u32, nodes: Vec<Node>, depth: u32) -> AnyView {
-    let store = crate::state::use_store();
-    nodes
-        .into_iter()
-        .map(|n| {
-            let k = key(root, &n.path);
-            let is_dir = n.is_dir;
-            let kc = k.clone();
-            let is_open = Memo::new(move |_| is_dir && (filtering(store) || store.expanded.with(|e| e.contains(&kc))));
-            let (k2, k3) = (k.clone(), k.clone());
-            let active = move || store.current.with(|c| c.as_ref().and_then(Current::key).as_deref() == Some(k2.as_str()));
-            let kb = move || store.kb_focus.with(|f| *f == k3);
-            let kind = n.kind.clone();
-            let children = n.children.clone().unwrap_or_default();
-            view! {
-                <li style=format!("--depth:{depth}")>
-                    <div class="row" class:active=active class=("kb-focus", kb)
-                        data-root=root data-path=n.path.clone() data-dir=if is_dir { "1" } else { "0" } data-kind=n.kind.clone()
-                        title=n.name.clone()>
-                        {kind_icon_view(kind, move || is_open.get())}
-                        <span class="label">{n.name.clone()}</span>
-                        {is_dir.then(|| view! { <span class="twisty" class:open=move || is_open.get()>{icon_view("chevron", "")}</span> })}
-                    </div>
-                    {move || is_open.get().then(|| {
-                        if children.is_empty() {
-                            return empty_row(depth + 1, "Empty").into_any();
-                        }
-                        view! { <ul><TreeRows root=root nodes=children.clone() depth=depth + 1/></ul> }.into_any()
-                    })}
-                </li>
-            }
+/// What a tree row shows of its entry. Size and date are not among it, so a saved file changes
+/// no row.
+#[derive(Clone, PartialEq)]
+struct RowData {
+    name: String,
+    path: String,
+    kind: String,
+    is_dir: bool,
+}
+
+/// The shown entries of one folder of one library. Each open folder has its own list, so a
+/// change on disk redraws only the rows that changed.
+fn folder_rows(store: Store, root: u32, path: String, words: Memo<Vec<String>>) -> Memo<Vec<RowData>> {
+    Memo::new(move |_| {
+        let hide_build = !store.show_build.get();
+        words.with(|words| {
+            store.trees.with(|t| {
+                let Some(tree) = t.get(&root) else { return Vec::new() };
+                Shown { hide_build, words }
+                    .entries(tree, &path)
+                    .into_iter()
+                    .map(|n| RowData { name: n.name.clone(), path: n.path.clone(), kind: n.kind.clone(), is_dir: n.is_dir })
+                    .collect()
+            })
         })
-        .collect_view()
+    })
+}
+
+/// The rows of a folder, or `empty` when there are none.
+fn tree_list(root: u32, rows: Memo<Vec<RowData>>, depth: u32, words: Memo<Vec<String>>, empty: impl Fn() -> &'static str + Send + 'static) -> impl IntoView {
+    let none = Memo::new(move |_| rows.with(Vec::is_empty));
+    move || {
+        if none.get() {
+            return empty_row(depth, empty()).into_any();
+        }
+        view! {
+            <ul>
+                <For
+                    each=move || rows.get()
+                    key=|r| (r.path.clone(), r.kind.clone(), r.is_dir)
+                    children=move |r| view! { <TreeRow root=root row=r depth=depth words=words/> }
+                />
+            </ul>
+        }
         .into_any()
+    }
+}
+
+#[component]
+fn TreeRow(root: u32, row: RowData, depth: u32, words: Memo<Vec<String>>) -> AnyView {
+    let store = crate::state::use_store();
+    let RowData { name, path, kind, is_dir } = row;
+    let k = key(root, &path);
+    let kc = k.clone();
+    let is_open = Memo::new(move |_| is_dir && (filtering(store) || store.expanded.with(|e| e.contains(&kc))));
+    let (k2, k3) = (k.clone(), k);
+    let active = move || store.current.with(|c| c.as_ref().and_then(Current::key).as_deref() == Some(k2.as_str()));
+    let kb = move || store.kb_focus.with(|f| *f == k3);
+    let folder = path.clone();
+    // Read before `kind` and `name` are given away.
+    let (data_kind, title) = (kind.clone(), name.clone());
+    view! {
+        <li style=format!("--depth:{depth}")>
+            <div class="row" class:active=active class=("kb-focus", kb)
+                data-root=root data-path=path data-dir=if is_dir { "1" } else { "0" } data-kind=data_kind
+                title=title>
+                {kind_icon_view(kind, move || is_open.get())}
+                <span class="label">{name}</span>
+                {is_dir.then(|| view! { <span class="twisty" class:open=move || is_open.get()>{icon_view("chevron", "")}</span> })}
+            </div>
+            // Only an open folder has its rows made.
+            {move || is_open.get().then(|| {
+                let rows = folder_rows(store, root, folder.clone(), words);
+                tree_list(root, rows, depth + 1, words, || "Empty")
+            })}
+        </li>
+    }
+    .into_any()
 }
 
 /// A line of text where the children would be, on the same connector line.
@@ -718,6 +746,7 @@ fn Trees() -> impl IntoView {
         cur
     });
     let roots = Memo::new(move |_| store.config.with(|c| c.roots.clone()));
+    let words = Memo::new(move |_| store.tree_filter.with(|f| f.to_lowercase().split_whitespace().map(String::from).collect::<Vec<_>>()));
     move || {
         let list = roots.get();
         if list.is_empty() {
@@ -743,13 +772,11 @@ fn Trees() -> impl IntoView {
                 let id = r.id;
                 let rk = key(id, "");
                 let (rk2, rk3) = (rk.clone(), rk);
-                let nodes = Memo::new(move |_| {
-                    let mut nodes = store.trees.with(|t| t.get(&id).cloned().unwrap_or_default());
-                    if !store.show_build.get() {
-                        nodes = crate::actions::without_build_files(nodes);
-                    }
-                    let words: Vec<String> = store.tree_filter.with(|f| f.to_lowercase().split_whitespace().map(String::from).collect());
-                    if words.is_empty() { nodes } else { filter_nodes(&nodes, &words) }
+                let files = Memo::new(move |_| {
+                    let hide_build = !store.show_build.get();
+                    words.with(|words| {
+                        store.trees.with(|t| t.get(&id).map_or(0, |nodes| Shown { hide_build, words }.count(nodes, false)))
+                    })
                 });
                 let open = Memo::new(move |_| filtering(store) || !store.collapsed_roots.with(|c| c.contains(&id)));
                 let loaded = Memo::new(move |_| store.trees.with(|t| t.contains_key(&id)));
@@ -759,15 +786,14 @@ fn Trees() -> impl IntoView {
                     <div class="tree-root">
                         <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=r.path.clone()>
                             {icon_view(if r.path.starts_with("ssh://") { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
-                            <span class="count" title="Files">{move || nodes.with(|n| count_files(n))}</span>
+                            <span class="count" title="Files">{move || files.get()}</span>
                             <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
                         </div>
                         {move || open.get().then(|| {
-                            if nodes.with(|n| n.is_empty()) {
-                                let text = if !loaded.get() { "Loading\u{2026}" } else if filtering(store) { "No matching files" } else { "Empty" };
-                                return empty_row(1, text).into_any();
-                            }
-                            view! { <ul><TreeRows root=id nodes=nodes.get() depth=1/></ul> }.into_any()
+                            let rows = folder_rows(store, id, String::new(), words);
+                            tree_list(id, rows, 1, words, move || {
+                                if !loaded.get() { "Loading\u{2026}" } else if filtering(store) { "No matching files" } else { "Empty" }
+                            })
                         })}
                     </div>
                 }
