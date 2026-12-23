@@ -4,6 +4,11 @@ What changed in each version of NoteDeck, newest first.
 
 ## Unreleased
 
+### Sharing
+
+- **Share folder** puts a folder in a private GitHub repository, and **Join shared folder** gets it on another computer. In a shared folder NoteDeck commits and sends your saved edits by itself, joins changes from both people, and asks when you both changed the same words.
+- An information button at the bottom of the icon rail opens the user guide on the website. In the sharing windows it opens the page about shared folders.
+
 ### Updates
 
 - NoteDeck now tells you when a newer version is out. It checks shortly after it starts and every 12 hours, and sends nothing about you or your notes. **Settings > Updates** shows your version, has **Check now**, and can switch the checks off.

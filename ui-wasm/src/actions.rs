@@ -104,7 +104,7 @@ fn free_name(base: &str, taken: &[String]) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| free(n)).unwrap_or_default()
 }
 
-fn copy_text(text: &str, done: &str) {
+pub(crate) fn copy_text(text: &str, done: &str) {
     let ok = web_sys::window()
         .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
         .and_then(|cb| crate::util::js_call(&cb, "writeText", &[text.into()]))
@@ -246,6 +246,13 @@ impl Store {
                 if let Some(abs) = self.abs_path(r, &p) {
                     copy_text(&abs, "Path copied");
                 }
+            }));
+        }
+        if t.is_dir && !self.is_remote_root(r) {
+            let p = p.clone();
+            items.push(CtxItem::new("Share folder\u{2026}", "external", move || {
+                let p = p.clone();
+                spawn(async move { self.share_folder(r, p).await });
             }));
         }
         if !is_root {

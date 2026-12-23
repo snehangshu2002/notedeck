@@ -4542,3 +4542,11 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .modal textarea { box-sizing: border-box; width: 100%; min-height: 72px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; font-weight: 400; outline: none; }
 .modal textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .modal textarea:disabled, .modal input:disabled { opacity: .6; }
+
+/* Shared folders: the passages both sides changed. */
+pre.clash { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow: auto; }
+
+/* The information button that opens the website. */
+.modal .help-btn { float: right; margin: -4px -4px 0 8px; }
+.git-auto-row { display: flex; align-items: center; gap: 4px; }
+.git-auto-row[hidden] { display: none; }

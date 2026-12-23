@@ -484,6 +484,7 @@ pub fn Home() -> impl IntoView {
                     <div class="row-btns">
                         <button class="btn small" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}" Open a file\u{2026}"</button>
                         <button class="btn small" on:click=move |_| store.show_ssh_panel()>{icon_view("server", "")}" Open over SSH\u{2026}"</button>
+                        <button class="btn small" on:click=move |_| spawn(async move { store.join_shared().await })>{icon_view("import", "")}" Join shared folder\u{2026}"</button>
                     </div>
                     <p class="muted small">"You can also drag a folder onto this window."</p>
                 </div>

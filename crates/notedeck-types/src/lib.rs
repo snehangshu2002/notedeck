@@ -84,6 +84,9 @@ pub struct Config {
     pub adjacent_sidecars: bool,
     /// Libraries whose git repository is pulled and pushed automatically.
     pub git_auto_sync: Vec<u32>,
+    /// Shared folders: saved changes are also committed automatically.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub git_auto_commit: Vec<u32>,
     /// Seconds between automatic git syncs.
     pub git_sync_interval: u32,
     /// Main documents chosen for LaTeX projects or files (latex).
@@ -300,6 +303,7 @@ impl Default for Config {
             custom_themes: Vec::new(),
             adjacent_sidecars: false,
             git_auto_sync: Vec::new(),
+            git_auto_commit: Vec::new(),
             git_sync_interval: 60,
             latex_mains: Vec::new(),
             history_days: HISTORY_DAYS,
@@ -360,6 +364,14 @@ pub struct GitStatus {
     #[serde(default)]
     pub outside_staged: Vec<String>,
     pub auto_sync: bool,
+    /// Saved changes are committed automatically; `can_auto_commit`: the folder allows it.
+    #[serde(default)]
+    pub auto_commit: bool,
+    #[serde(default)]
+    pub can_auto_commit: bool,
+    /// Both sides changed the same thing: a question is waiting.
+    #[serde(default)]
+    pub question: bool,
     /// What the last automatic sync did, or why it failed.
     pub last_sync: Option<String>,
     pub last_sync_ok: bool,
@@ -1024,6 +1036,35 @@ pub struct NbSetupEvent {
     pub error: Option<String>,
 }
 
+/// Both sides of a shared folder changed the same thing.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct MergeQuestion {
+    /// The two commits it is about.
+    pub head: String,
+    pub upstream: String,
+    pub files: Vec<MergeFile>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct MergeFile {
+    pub path: String,
+    /// "text" | "binary" | "deleted by me" | "deleted by them"
+    pub kind: String,
+    /// Clashing text as (mine, theirs).
+    pub passages: Vec<(String, String)>,
+}
+
+/// What "Share folder" is about to do.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ShareCheck {
+    /// Set when the folder is shared already: nothing needs to be sent.
+    pub link: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+    /// Companion note files saved next to the files (a setting): they are sent too.
+    pub notes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1080,6 +1121,12 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"shortcuts":{"save":[],"open-tasks":["Alt+T"]}}"#).unwrap();
         assert_eq!(c.shortcuts["open-tasks"], ["Alt+T"]);
         assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn old_config_loads_without_auto_commit() {
+        let c: Config = serde_json::from_str(r#"{"git_auto_sync":[3]}"#).unwrap();
+        assert!(c.git_auto_commit.is_empty());
     }
 
     #[test]

@@ -161,6 +161,8 @@ pub struct ModalSpec {
     pub wide: bool,
     /// A click beside it does not close it: it holds what was typed before.
     pub sticky: bool,
+    /// A page of the website that explains this: shows an information button by the title.
+    pub help: Option<&'static str>,
     submit: Option<Submit>,
 }
 
@@ -178,6 +180,7 @@ impl ModalSpec {
             filter: None,
             wide: false,
             sticky: false,
+            help: None,
             submit: None,
         }
     }
@@ -894,6 +897,7 @@ fn ModalView(state: ModalState) -> impl IntoView {
                 ev.prevent_default();
                 finish_modal(primary.as_ref());
             }>
+                {spec.help.map(help_button)}
                 <h2>{spec.title.clone()}</h2>
                 {(!msg.is_empty()).then(|| view! { <p class="modal-msg" inner_html=msg></p> })}
                 {fields}
@@ -903,6 +907,26 @@ fn ModalView(state: ModalState) -> impl IntoView {
                 <div class="modal-actions">{buttons}</div>
             </form>
         </div>
+    }
+}
+
+const WEBSITE: &str = "https://snehangshu2002.github.io/notedeck/";
+
+/// Open a page of NoteDeck's website, such as "docs.html", in the browser.
+pub fn open_help(page: &'static str) {
+    spawn(async move {
+        let args = serde_json::json!({ "url": format!("{WEBSITE}{page}") });
+        if let Err(e) = crate::tauri::invoke_unit("plugin:opener|open_url", &args).await {
+            toast(e, "error");
+        }
+    });
+}
+
+/// The information button that opens a page of the website.
+pub fn help_button(page: &'static str) -> impl IntoView {
+    view! {
+        <button type="button" class="icon-btn small help-btn" title="How this works (opens the website)"
+            aria-label="How this works (opens the website)" on:click=move |_| open_help(page)>{icon_view("info", "")}</button>
     }
 }
 

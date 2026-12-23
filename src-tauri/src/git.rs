@@ -1,5 +1,6 @@
 //! Git source control for a library: status, diffs, stage/unstage, commit, pull and push,
-//! plus optional automatic pull/push on a timer (never automatic commits).
+//! plus optional automatic pull/push on a timer. Commits are made by itself only for shared
+//! folders that have it switched on (`git/shared.rs`).
 //!
 //! It runs the installed `git`, so the user's config, credentials and SSH keys apply. For SSH
 //! libraries git runs on the server (`ssh host 'cd <folder> && git …'`); commits made there
@@ -37,6 +38,8 @@ use crate::library::is_editable;
 use crate::remote::shell_quote;
 use crate::state::{self, AppState};
 use notedeck_types::{GitChange, GitCommit, GitCommitInfo, GitFile, GitLog, GitRepos, GitStatus};
+
+pub(crate) mod shared;
 
 type R<T> = Result<T, String>;
 
@@ -117,6 +120,8 @@ pub struct GitSync {
     last: Mutex<HashMap<u32, (bool, String, i64)>>,
     /// Repositories found in each library; scanned when first asked and on Refresh.
     repos: Mutex<HashMap<u32, Vec<String>>>,
+    /// What a shared folder is asking about, per library.
+    questions: Mutex<HashMap<u32, notedeck_types::MergeQuestion>>,
     /// Rings when the auto-sync settings change.
     alarm: Alarm,
 }
@@ -155,13 +160,13 @@ impl GitSync {
         self.alarm.ring();
     }
 
-    fn lock_for(&self, root: u32) -> Arc<Mutex<()>> {
+    pub(crate) fn lock_for(&self, root: u32) -> Arc<Mutex<()>> {
         self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(root).or_default().clone()
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Mode {
+pub(crate) enum Mode {
     /// Looking at the repository: nothing it configures may run, and nothing is written.
     ReadOnly,
     /// Fetch, pull and push done by auto-sync, with nobody watching.
@@ -170,11 +175,11 @@ enum Mode {
     User,
 }
 
-struct Out {
-    ok: bool,
+pub(crate) struct Out {
+    pub(crate) ok: bool,
     code: Option<i32>,
-    stdout: String,
-    stderr: String,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// The full argument list and environment of one git call.
@@ -203,7 +208,7 @@ fn command_output(mut cmd: Command, what: &str) -> R<Output> {
     cmd.output().map_err(|e| format!("{what} ({e})"))
 }
 
-fn decoded(out: Output) -> Out {
+pub(crate) fn decoded(out: Output) -> Out {
     Out {
         ok: out.status.success(),
         code: out.status.code(),
@@ -212,7 +217,7 @@ fn decoded(out: Output) -> Out {
     }
 }
 
-fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> Command {
+pub(crate) fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> Command {
     let (argv, env) = invocation(mode, args);
     let mut cmd = Command::new("git");
     cmd.current_dir(dir).args(argv).envs(env);
@@ -780,6 +785,9 @@ fn status_of(app: &AppHandle, root: u32, folder: &str, loc: &Loc) -> R<GitStatus
         st.last_sync = last.as_ref().map(|l| l.1.clone());
         st.last_sync_ok = last.as_ref().map(|l| l.0).unwrap_or(true);
         st.last_sync_at = last.as_ref().map(|l| l.2).unwrap_or(0);
+        st.can_auto_commit = shared::is_top(loc);
+        st.auto_commit = app.state::<AppState>().config.lock().unwrap_or_else(|e| e.into_inner()).git_auto_commit.contains(&root);
+        st.question = st.auto_commit && app.state::<GitSync>().questions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&root);
     } else {
         st.last_sync_ok = true;
     }
@@ -828,6 +836,12 @@ async fn with_loc<T: Send + 'static>(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Look for repositories again when next asked: one was just made in this library.
+pub(crate) fn forget_repos(app: &AppHandle, root: u32) {
+    app.state::<GitSync>().repos.lock().unwrap_or_else(|e| e.into_inner()).remove(&root);
+    changed(app, root);
 }
 
 fn changed(app: &AppHandle, root: u32) {
@@ -1813,7 +1827,7 @@ fn first_line(s: &str, fallback: &str) -> String {
     s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(fallback).to_string()
 }
 
-fn last_lines(s: &str) -> String {
+pub(crate) fn last_lines(s: &str) -> String {
     let lines: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("hint:")).collect();
     let n = lines.len();
     lines[n.saturating_sub(3)..].join(" ")
@@ -1855,13 +1869,27 @@ pub async fn git_init(app: AppHandle, root: u32) -> R<()> {
 }
 
 /// Turn automatic pull/push on or off for a library, and set the interval (seconds, all libraries).
+/// `commit`: also commit by itself (shared folders); it goes off with auto-sync.
 #[tauri::command]
-pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: bool, interval: Option<u32>) -> R<()> {
+pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: bool, interval: Option<u32>, commit: Option<bool>) -> R<()> {
+    let commit = if enabled { commit } else { Some(false) };
+    if commit == Some(true) && state.remote(root).is_some() {
+        return Err("This isn't available for libraries opened over SSH".into());
+    }
+    if commit == Some(false) {
+        app.state::<GitSync>().questions.lock().unwrap_or_else(|e| e.into_inner()).remove(&root);
+    }
     {
         let mut c = state.config.lock().unwrap_or_else(|e| e.into_inner());
         c.git_auto_sync.retain(|r| *r != root);
         if enabled {
             c.git_auto_sync.push(root);
+        }
+        if let Some(on) = commit {
+            c.git_auto_commit.retain(|r| *r != root);
+            if on {
+                c.git_auto_commit.push(root);
+            }
         }
         if let Some(i) = interval {
             c.git_sync_interval = i.clamp(MIN_INTERVAL, 24 * 3600);
@@ -1878,7 +1906,10 @@ pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: 
 /// `pulled` is set once a pull has been tried, which may have changed files even if it failed.
 /// Nobody is watching, so what the version history has to say becomes part of the result.
 fn auto_sync(loc: &Loc, identity: &[String], keeper: &Keeper, pulled: &mut bool) -> R<Option<String>> {
-    let result = sync_steps(loc, identity, keeper, pulled);
+    with_notice(sync_steps(loc, identity, keeper, pulled), keeper)
+}
+
+fn with_notice(result: R<Option<String>>, keeper: &Keeper) -> R<Option<String>> {
     let Some(warning) = keeper.take_notice() else { return result };
     match result {
         Ok(Some(done)) => Ok(Some(format!("{done}. {warning}"))),
@@ -1934,7 +1965,28 @@ fn auto_sync_once(app: &AppHandle, root: u32) -> R<Option<String>> {
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut pulled = false;
     let history = keeper(&app.state::<AppState>(), root)?;
-    let result = auto_sync(&loc, &identity_args(app, &loc), &history, &mut pulled);
+    let commits = app.state::<AppState>().config.lock().unwrap_or_else(|e| e.into_inner()).git_auto_commit.contains(&root);
+    let result = if commits && shared::is_top(&loc) {
+        let mut ask = None;
+        let result = with_notice(shared::round(&loc, &history, &mut pulled, &mut ask), &history);
+        let sync = app.state::<GitSync>();
+        let mut open = sync.questions.lock().unwrap_or_else(|e| e.into_inner());
+        match ask {
+            Some(question) => {
+                // Told once: a question that only moved on is not news.
+                if open.insert(root, question).is_none() {
+                    let _ = app.emit("git-question", root);
+                }
+            }
+            None if result.is_ok() => {
+                open.remove(&root);
+            }
+            None => {}
+        }
+        result
+    } else {
+        auto_sync(&loc, &identity_args(app, &loc), &history, &mut pulled)
+    };
     if pulled {
         let _ = app.emit("library-changed", root);
     }

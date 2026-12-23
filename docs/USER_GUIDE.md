@@ -142,7 +142,9 @@ lecture notes or a letter. Your own [templates](#templates) are listed too.
 
 **The icon rail, from top to bottom:** Files, Source control, Remote (SSH), Today's note, Folder as a
 table, Link graph, Tasks, Calendar. Below the gap: Favorites, Recent files, Tags, *Show or hide
-sidebar icons*, light/dark theme and Settings.
+sidebar icons*, light/dark theme, User guide (the information icon; it opens this guide on the website) and
+Settings. The sharing windows have the same icon, and there it opens the
+[page about shared folders](https://snehangshu2002.github.io/notedeck/share.html).
 
 **More room for your text**
 
@@ -1206,7 +1208,7 @@ changed in it.
 
 ![A commit with its author, date and changed files](screenshots/guide/git-commit.png)
 
-**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you. This setting is only for the
+**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you, except in a shared folder (see below). This setting is only for the
 repository of the library folder, not for repositories in folders inside it.
 
 **Connect a server (once).** NoteDeck can't make the repository on the server for you. Make an empty one, for example on
@@ -1217,6 +1219,36 @@ git remote add origin https://github.com/you/my-notes.git
 ```
 
 **On two computers:** press **Pull** before you start and **Push** when you finish.
+
+**Share a folder with another person**
+
+New to Git or GitHub? [Share a folder, step by step](https://snehangshu2002.github.io/notedeck/share.html) has the full
+setup. The information button in the sharing windows opens the same page.
+
+1. On GitHub, make a new private repository. Leave it empty.
+2. In NoteDeck, right-click a folder or a library and choose **Share folder**.
+3. Paste the address of the repository and press **Share**. NoteDeck shows a link.
+4. On GitHub, add the other person under **Settings > Collaborators**.
+5. The other person accepts the invitation, chooses **Join shared folder**, pastes the link and picks a place on their
+   computer.
+
+Git on each computer must already be signed in to GitHub, and must know your name and email.
+
+![The Share folder window](screenshots/guide/share-dialog.png)
+
+**What happens then.** In a shared folder NoteDeck commits your saved edits by itself, then pulls and pushes them. You
+do not press anything. Everyone who has access can also see old versions of the files. To stop it, untick **Commit my
+changes automatically** in the Source control panel (or **Pull and push automatically**).
+
+**When two people change the same thing.** Changes in different places, also different words of one line, are joined.
+If you both changed the same words, NoteDeck shows a message with a **Choose** button. For each file pick **Keep
+mine**, **Keep theirs** or **Keep both**. Until you choose, your files stay as they are and nothing is sent. Joining
+needs Git 2.38 or newer.
+
+![Choosing what to keep when both changed the same words](screenshots/guide/share-choose.png)
+
+The `.notedeck` folder (tags and companion notes) is not sent. Libraries opened over SSH, folders that are already in a
+Git repository, and files over 100 MB cannot be shared.
 
 ---
 

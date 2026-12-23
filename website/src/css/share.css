@@ -1,0 +1,16 @@
+/* The page about shared folders. It builds on update.css. */
+.share h1{margin-bottom:22px}
+.share .lead{font-size:18px;margin-bottom:14px}
+.share .note{margin:0 0 28px;padding:14px 20px;border:1.5px solid var(--ink);border-left:8px solid var(--accent);border-radius:12px;background:var(--card)}
+.share h2{scroll-margin-top:96px}
+.share ol{margin:8px 0 0;padding-left:22px}
+.share p+p,.share ul+p,.share ol+p{margin-top:12px}
+.share .card>h3:first-of-type{margin-top:16px}
+.share .shot{display:block;margin:18px 0 8px;border:var(--outline);border-radius:14px;overflow:hidden;background:var(--card);box-shadow:var(--stamp-sm)}
+.share .shot img{display:block;width:100%;height:auto}
+.share .fine{font-size:13.5px}
+.share dt{margin-top:18px;font-weight:600}
+.share dd{margin:4px 0 0;color:var(--muted)}
+.share>.fine{margin-bottom:24px}
+.share h3{line-height:1.25}
+.share .cmd pre{white-space:pre-wrap;overflow-wrap:anywhere}

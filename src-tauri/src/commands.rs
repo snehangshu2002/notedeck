@@ -324,7 +324,7 @@ fn find_containing_root(roots: &[Root], file_abs: &std::path::Path) -> Option<(R
     best.map(|(_, root, rel)| (root, rel))
 }
 
-fn add_root_path(app: &AppHandle, state: &AppState, path: &std::path::Path) -> R<Root> {
+pub(crate) fn add_root_path(app: &AppHandle, state: &AppState, path: &std::path::Path) -> R<Root> {
     let path = fs::canonicalize(path).map_err(|_| "Folder not found".to_string())?;
     if !path.is_dir() {
         return Err("Not a folder".into());
@@ -461,6 +461,7 @@ pub fn remove_root(
         c.roots.retain(|r| r.id != id);
         c.mcp_access.retain(|a| a.root != id);
         c.git_auto_sync.retain(|r| *r != id);
+        c.git_auto_commit.retain(|r| *r != id);
     }
     state.save_config()?;
     sync.wake();

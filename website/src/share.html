@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Share a folder with NoteDeck</title>
+<meta name="description" content="How to share a folder of notes with another person in NoteDeck, step by step. No experience with Git needed.">
+<link rel="icon" href="img/icon.png">
+<!--THEME-->
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/update.css">
+<link rel="stylesheet" href="css/share.css">
+</head>
+<body>
+<!--ICONS-->
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+<!--NAV-->
+<main id="main" class="update share">
+
+<h1>Share a <em class="serif">folder</em></h1>
+<p class="note"><b>Coming with the next version.</b> You need a NoteDeck newer than 0.3.1.</p>
+<p class="lead">You can work on one folder of notes together with another person. Each of you has a copy on your own computer. NoteDeck sends your saved edits and gets theirs by itself, through a private <b>repository (a folder on GitHub)</b>.</p>
+<p class="fine">Click a picture to see it larger. Click the copy button to copy a command.</p>
+
+<section class="card">
+  <h2>What you need</h2>
+  <ul>
+    <li>NoteDeck on each computer.</li>
+    <li>A free GitHub account for each person.</li>
+    <li>Two free programs on each computer: <b>Git</b> (keeps track of changes) and <b>GitHub CLI</b> (signs you in to GitHub).</li>
+    <li>An internet connection to send and receive. You can write without one.</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2 id="setup">Part 1: once on each computer</h2>
+  <p>Both people do this. You type the commands into a <b>terminal</b>: a window where you type a command and press Enter. On Linux, open the app called Terminal. On Windows, open the Start menu and type <b>Terminal</b> or <b>PowerShell</b>.</p>
+
+  <h3>a. Make a GitHub account</h3>
+  <p>Sign up for free at <a href="https://github.com/signup">github.com/signup</a>. Skip this if you have an account.</p>
+
+  <h3>b. Install Git</h3>
+  <p>Get it from <a href="https://git-scm.com/downloads">git-scm.com/downloads</a>. On Ubuntu, Debian and Mint, run this:</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="git-install" aria-label="Copy the command that installs Git">Copy</button><pre tabindex="0" aria-label="Command that installs Git"><code id="git-install">sudo apt install git</code></pre></div>
+  <p>Then check the version. It must be <b>2.38 or newer</b>, or NoteDeck cannot join your changes with theirs.</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="git-version" aria-label="Copy the command that shows the Git version">Copy</button><pre tabindex="0" aria-label="Command that shows the Git version"><code id="git-version">git --version</code></pre></div>
+
+  <h3>c. Install GitHub CLI and sign in</h3>
+  <p><b>Linux:</b> follow <a href="https://github.com/cli/cli/blob/trunk/docs/install_linux.md">the steps for your system</a>.<br><b>Windows:</b> run this command, or get it from <a href="https://cli.github.com">cli.github.com</a>.</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="gh-install" aria-label="Copy the command that installs GitHub CLI on Windows">Copy</button><pre tabindex="0" aria-label="Command that installs GitHub CLI on Windows"><code id="gh-install">winget install --id GitHub.cli</code></pre></div>
+  <p>Close the terminal, open a new one, and sign in:</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="gh-login" aria-label="Copy the sign-in command">Copy</button><pre tabindex="0" aria-label="Sign-in command"><code id="gh-login">gh auth login</code></pre></div>
+  <p>It asks some questions. Answer like this:</p>
+  <ol>
+    <li>Where: <b>GitHub.com</b></li>
+    <li>Protocol: <b>HTTPS</b></li>
+    <li>"Authenticate Git with your GitHub credentials?": <b>Yes</b></li>
+    <li>How to sign in: <b>Login with a web browser</b></li>
+    <li>Copy the code it shows, press Enter, and paste the code in the browser.</li>
+  </ol>
+
+  <h3>d. Tell Git who you are</h3>
+  <p>Put your own name and email between the quotes. The people you share with can see this name and email.</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="git-who" aria-label="Copy the name and email commands">Copy</button><pre tabindex="0" aria-label="Name and email commands"><code id="git-who">git config --global user.name "Your Name"
+git config --global user.email "you@example.com"</code></pre></div>
+  <p>Now close NoteDeck and open it again.</p>
+</section>
+
+<section class="card">
+  <h2 id="share">Part 2: the person who shares</h2>
+  <h3>1. Make an empty private repository</h3>
+  <ol>
+    <li>Open <a href="https://github.com/new">github.com/new</a>.</li>
+    <li>Type a name.</li>
+    <li>Choose <b>Private</b>.</li>
+    <li>Do <b>not</b> add a README, .gitignore or license. The repository must be empty.</li>
+    <li>Press <b>Create repository</b>.</li>
+    <li>Copy the address from the browser. It looks like <code>https://github.com/you/name</code>.</li>
+  </ol>
+
+  <h3>2. Share the folder in NoteDeck</h3>
+  <p>Right-click the folder and choose <b>Share folder</b>.</p>
+  <!--PIC share-menu-->
+  <p>Paste the address and press <b>Share</b>.</p>
+  <!--PIC share-dialog-->
+
+  <h3>3. Copy the link</h3>
+  <p>Press <b>Copy link</b>.</p>
+  <!--PIC share-link-->
+
+  <h3>4. Invite the other person</h3>
+  <p>On GitHub, open the repository. Go to <b>Settings</b>, then <b>Collaborators</b>, then <b>Add people</b>. Type their GitHub name or email. A person you add can read and change the files.</p>
+
+  <h3>5. Send them the link</h3>
+  <p>Use email or a chat, as you like.</p>
+</section>
+
+<section class="card">
+  <h2 id="join">Part 3: the person who joins</h2>
+  <p>First do <a href="#setup">Part 1</a> on your computer.</p>
+  <h3>1. Accept the invitation</h3>
+  <p>GitHub sends you an email. You also find the invitation at <a href="https://github.com/notifications">github.com/notifications</a>.</p>
+  <h3>2. Join in NoteDeck</h3>
+  <p>Click the library name at the top left and choose <b>Join shared folder</b>.</p>
+  <!--PIC share-join-menu-->
+  <p>Paste the link and press <b>Choose place and join</b>. Pick where the folder goes on your computer.</p>
+  <!--PIC share-join-->
+  <p>The folder opens as its own library.</p>
+</section>
+
+<section class="card">
+  <h2 id="daily">Part 4: every day</h2>
+  <p>Just edit and save. NoteDeck does the rest: it <b>commits</b> (notes down your saved changes), sends them and gets the other person's changes. This happens about once a minute while you are both online. You can also work offline.</p>
+  <p>Changes in different places are joined.</p>
+  <h3>When you both changed the same words</h3>
+  <p>NoteDeck shows a message. Press <b>Choose</b>.</p>
+  <!--PIC share-message-->
+  <p>For each file pick <b>Keep mine</b>, <b>Keep theirs</b> or <b>Keep both</b>, then press <b>Save choices</b>. Nothing changes until you choose.</p>
+  <!--PIC share-choose-->
+  <p><b>Is the message gone?</b> Open a file of the shared library, then open the <b>Source control</b> panel (the branch button in the icon rail on the left). <b>Choose</b> stays there.</p>
+  <p>Pictures, PDF and Office files cannot be joined. Keep one of the two, or both.</p>
+  <p><b>To stop automatic sending,</b> untick <b>Commit my changes automatically</b> in the Source control panel.</p>
+</section>
+
+<section class="card">
+  <h2>Good to know</h2>
+  <ul>
+    <li><b>Private</b> means that only people you add can get in. The link alone gives no access.</li>
+    <li>Everyone with access can see old versions of the files.</li>
+    <li>If you remove someone, they get no new changes and can send none. They keep the copy they have.</li>
+    <li>Tags and companion notes are not sent. NoteDeck keeps them in a hidden folder named <code>.notedeck</code>.</li>
+    <li>You cannot share files over 100 MB, libraries opened over SSH (on another computer), or folders that are already in a Git repository.</li>
+    <li>This is not live typing: you do not see each other's cursor. For that, use <a href="docs.html#17-folders-on-another-computer-ssh">a folder over SSH</a>.</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2 id="problems">If something goes wrong</h2>
+  <dl>
+    <dt>"Git is not installed (or cannot be run). Install Git, then try again."</dt>
+    <dd>Do <a href="#setup">step b</a>, then close NoteDeck and open it again.</dd>
+    <dt>"Git does not know your name and email yet."</dt>
+    <dd>Do <a href="#setup">step d</a>.</dd>
+    <dt>"You are not signed in to GitHub in Git, or you have no access to this repository."</dt>
+    <dd>Check the address. Accept the invitation from GitHub. Sign in with <code>gh auth login</code> (step c).</dd>
+    <dt>"Write the address as https://github.com/owner/repository"</dt>
+    <dd>Copy the address of the repository's main page from the browser.</dd>
+    <dt>"The repository is not empty."</dt>
+    <dd>Make a new repository. Add no README, .gitignore or license.</dd>
+    <dt>"The repository is empty."</dt>
+    <dd>You tried to join too early. The other person must use <b>Share folder</b> first.</dd>
+    <dt>"Cannot reach GitHub. Check your internet connection."</dt>
+    <dd>Connect to the internet and try again.</dd>
+    <dt>"This folder is already in a Git repository, so it cannot be shared from here."</dt>
+    <dd>Share a different folder, or copy the files into a new folder and share that one.</dd>
+    <dt>"... is a Git repository of its own. A folder with repositories in it cannot be shared."</dt>
+    <dd>Move the named folder out, then share again.</dd>
+    <dt>"GitHub does not take files over 100 MB."</dt>
+    <dd>Move the files named in the message out of the folder.</dd>
+    <dt>"There are no files to share in this folder."</dt>
+    <dd>Put at least one file in the folder.</dd>
+    <dt>"... already exists. Choose another place."</dt>
+    <dd>There is a folder with that name already. Join again and pick another place.</dd>
+    <dt>"Joining changes needs Git 2.38 or newer. Please update Git."</dt>
+    <dd>Install a newer Git (step b).</dd>
+  </dl>
+</section>
+</main>
+<!--FOOT-->
+<script src="js/site.js"></script>
+</body>
+</html>

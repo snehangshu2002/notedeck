@@ -25,7 +25,7 @@ REPO = "https://github.com/snehangshu2002/notedeck"
 FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter notebooks", "HTML",
            "CSV", "OpenDocument", "Images", "Text and code"]
 
-# (tab, heading, text, picture, picture description, guide section)
+# (tab, heading, text, picture, picture description, guide section or page of the site)
 TOUR = [
     ("PDF", "Highlight in four colours", "Mark a sentence and add a comment. Highlights are kept beside the PDF, so the file itself never changes.",
      "pdf-highlights", "A PDF with highlighted sentences, listed in a panel on the right", "pdf"),
@@ -43,6 +43,8 @@ TOUR = [
      "calendar-month", "The month view of the calendar", "the-calendar"),
     ("Git", "Your history, commit by commit", "Coming with the next version: see all commits, what is not pushed yet and what waits on the server, and open any commit with its changes.",
      "git", "The source control panel with changes and commits", "16-source-control-with-git"),
+    ("Sharing", "One folder, two people", "Coming with the next version: share a folder through a private GitHub repository. NoteDeck sends and joins your saved edits, and asks when you both changed the same words.",
+     "share-link", "The link of a shared folder, ready to copy", "share.html"),
     ("Shortcuts", "Keys that suit you", "Coming with the next version: change the keys of every command, or add keys to commands that have none.",
      "settings-shortcuts", "The settings page with all keyboard shortcuts", "change-or-create-a-shortcut"),
     ("AI access", "Let your AI client help", "Coming with the next version: Claude, Cursor, VS Code and others can work on the libraries you choose. It is off until you switch it on.",
@@ -58,6 +60,7 @@ FAQ = [
     ("How do I get updates?", 'Versions newer than 0.3.1 tell you when there is one. Version 0.3.1 and older have no update check, so update those once by hand. See <a href="update.html">how to update</a>.'),
     ("Do I need to install LaTeX or Python?", "LaTeX works without a separate installation; the first document downloads the packages it needs. To run notebooks you need Python with <code>ipykernel</code>, or NoteDeck can set it up through uv."),
     ("Can I edit Word and PowerPoint files?", "No, these open read-only. You can read, search, tag and annotate them, and open them in your usual program to edit."),
+    ("Can I work on a folder with someone else?", 'Yes, with a version newer than 0.3.1. You share the folder through a private repository on GitHub, and NoteDeck sends and joins your saved edits. It is not live typing. See <a href="share.html">how to share a folder</a>.'),
     ("Is there a macOS version?", "No. There are installers for Windows 10/11 and 64-bit Linux."),
     ("Can I sync my notes between computers?", 'Yes, with Git, Syncthing, Dropbox or a similar tool. Leave the <code>.notedeck</code> folder out of file sync, because sync tools can damage its database. The guide explains <a href="docs.html#20-where-your-data-is-kept">what is stored where</a>.'),
 ]
@@ -95,8 +98,9 @@ def home_page():
     for i, (tab, title, text, pic, alt, link) in enumerate(TOUR):
         tabs.append(f'<button type="button" role="tab" id="tab-{i}" aria-controls="panel-{i}" '
                     f'aria-selected="{"false" if i else "true"}"{" tabindex=-1" if i else ""}>{tab}</button>')
+        href, more = (link, "See how to set it up") if link.endswith(".html") else (f"docs.html#{link}", "Read more in the guide")
         panels.append(f'<div class="card tour-panel" role="tabpanel" id="panel-{i}" aria-labelledby="tab-{i}"{" hidden" if i else ""}>'
-                      f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p><a href="docs.html#{link}">Read more in the guide</a></div>'
+                      f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p><a href="{href}">{more}</a></div>'
                       f'{shot_img(pic, alt)}</div>')
     faq = "\n".join(f'<details class="card reveal"><summary>{q}</summary><p>{a}</p></details>' for q, a in FAQ)
     page = read(SRC / "index.html")
@@ -136,6 +140,24 @@ def update_page():
     page = read(SRC / "update.html")
     page = page.replace("<!--APT-->", read(SRC / "parts/apt.html").strip()).replace("<!--CHANGES-->", latest_changes())
     return shell(page, home="index.html")
+
+
+# The pictures of share.html, which names them as <!--PIC name-->.
+SHARE_PICS = {
+    "share-menu": "The menu of a folder, with the entry Share folder",
+    "share-dialog": "The Share folder window with a repository address filled in and the button Share",
+    "share-link": "The window Folder shared, with the link and the button Copy link",
+    "share-join-menu": "The menu of the library name, with the entry Join shared folder",
+    "share-join": "The Join shared folder window with a link filled in and the button Choose place and join",
+    "share-message": "A message that you both changed the same text, with a Choose button",
+    "share-choose": "The window Choose what to keep, showing my text, their text and the choice Keep both",
+}
+
+
+def share_page():
+    def picture(m):
+        return f'<a class="shot" href="img/guide/{m[1]}.png">{shot_img(m[1], SHARE_PICS[m[1]])}</a>'
+    return shell(re.sub(r"<!--PIC ([a-z-]+)-->", picture, read(SRC / "share.html")), home="index.html")
 
 
 def guide(apt_online):
@@ -245,7 +267,7 @@ def main():
     ap.add_argument("--apt-online", action="store_true", help="leave out the note that the apt repository isn't online yet")
     args = ap.parse_args()
     pages = {"index.html": home_page(), "docs.html": docs_page(args.apt_online),
-             "update.html": update_page()}  # fail before touching dist
+             "update.html": update_page(), "share.html": share_page()}  # fail before touching dist
     if DIST.exists():
         shutil.rmtree(DIST)
     for d in ("css", "js", "fonts", "img"):

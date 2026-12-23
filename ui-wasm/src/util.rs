@@ -84,6 +84,7 @@ pub fn icon_paths(name: &str) -> &'static str {
         "sparkle" => r##"<path d="m12 3 2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z"/>"##,
         "plug" => r##"<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>"##,
         // sidebar, dialogs and git panel
+        "info" => r##"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>"##,
         "minus" => r##"<path d="M5 12h14"/>"##,
         "filter" => r##"<path d="M3 6h18M7 12h10M10 18h4"/>"##,
         "collapseAll" => r##"<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>"##,

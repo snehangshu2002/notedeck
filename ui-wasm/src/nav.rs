@@ -321,6 +321,18 @@ impl Store {
             }
         })
         .await;
+        if crate::tauri::window_target().is_none() {
+            let _ = crate::tauri::listen("git-question", move |p: JsValue| {
+                if let Some(root) = p.as_f64() {
+                    spawn(self.tell_question(root as u32));
+                }
+            })
+            .await;
+            // The first sync can be faster than this window.
+            for root in self.config.with_untracked(|c| c.git_auto_commit.clone()) {
+                spawn(self.tell_question(root));
+            }
+        }
         self.bind_os_drop().await;
     }
 

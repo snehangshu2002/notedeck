@@ -47,6 +47,7 @@ mod google;
 mod history;
 mod docx;
 mod pptx;
+mod share;
 mod sheets;
 mod spool;
 mod synctex;
@@ -273,6 +274,9 @@ fn main() {
         collab::collab_join,
         collab::collab_send,
         collab::collab_leave,
+        share::share_check,
+        share::share_folder,
+        share::join_folder,
         git::git_status,
         git::git_diff,
         git::git_stage,
@@ -283,6 +287,8 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        git::shared::git_question,
+        git::shared::git_answer,
         git::git_repos,
         git::git_fetch,
         git::git_log,
@@ -477,6 +483,9 @@ fn main() {
         collab::collab_join,
         collab::collab_send,
         collab::collab_leave,
+        share::share_check,
+        share::share_folder,
+        share::join_folder,
         git::git_status,
         git::git_diff,
         git::git_stage,
@@ -487,6 +496,8 @@ fn main() {
         git::git_push,
         git::git_init,
         git::git_set_auto,
+        git::shared::git_question,
+        git::shared::git_answer,
         git::git_repos,
         git::git_fetch,
         git::git_log,

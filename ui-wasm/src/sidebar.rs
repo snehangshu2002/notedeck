@@ -174,6 +174,8 @@ pub fn ActivityRail() -> impl IntoView {
                             let _ = crate::tauri::invoke_unit("set_settings", &serde_json::json!({"theme": next})).await;
                         });
                     }>{move || icon_view(if is_dark() { "sun" } else { "moon" }, "")}</button>
+                <button class="rail-btn" id="rail-help" title="User guide (opens the website)" aria-label="User guide (opens the website)"
+                    on:click=move |_| crate::dialogs::open_help("docs.html")>{icon_view("info", "")}</button>
                 <button class="rail-btn" id="rail-settings" title="Settings" aria-label="Settings"
                     on:click=move |_| spawn(async move { store.open_settings().await })>{icon_view("gear", "")}</button>
             </div>
@@ -380,6 +382,7 @@ pub fn open_items(store: Store) -> Vec<CtxItem> {
     vec![
         CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint(store.key_of_untracked("open-folder").unwrap_or_default()),
         CtxItem::new("Open folder over SSH\u{2026}", "server", move || store.show_ssh_panel()),
+        CtxItem::new("Join shared folder\u{2026}", "import", move || spawn(async move { store.join_shared().await })),
         CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint(store.key_of_untracked("open-file").unwrap_or_default()),
     ]
 }
@@ -758,6 +761,9 @@ fn Trees() -> impl IntoView {
                         </button>
                         <button class="btn small" id="side-open-file" on:click=move |_| spawn(async move { store.open_file().await })>
                             {icon_view("file", "")}"Open file\u{2026}"
+                        </button>
+                        <button class="btn small" id="side-join" on:click=move |_| spawn(async move { store.join_shared().await })>
+                            {icon_view("import", "")}"Join shared folder\u{2026}"
                         </button>
                         <button class="btn small" id="side-add-remote" on:click=move |_| store.show_ssh_panel()>
                             {icon_view("server", "")}"Open over SSH\u{2026}"

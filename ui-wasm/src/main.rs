@@ -31,6 +31,7 @@ mod presence;
 mod recovery;
 mod search;
 mod settings;
+mod share;
 mod shortcuts_page;
 mod sidebar;
 mod ssh_panel;

@@ -153,7 +153,7 @@ Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
 | **Annotate** | PDF highlights, a companion note for any file, tags and favorites |
 | **Organize** | Folder tables and galleries, tasks, calendar, saved searches, find and replace in all files |
 | **Keep safe** | Version history, crash recovery, and a question instead of an overwrite when a file changed elsewhere |
-| **Work together** | Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
+| **Work together** | Shared folders, Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
 
 <details>
 <summary><b>Full feature list</b></summary>
@@ -196,7 +196,8 @@ Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
 | **SSH libraries** | Open a folder on another computer (`user@host:/path`, "Over SSH" in the sidebar) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
 | **Live co-editing** | In SSH libraries, everyone who opens the same Markdown, LaTeX or text file edits it together, with named cursors (from `git config user.name`). A small relay is copied to the server automatically (Linux x86_64/ARM64). |
 | **Version history** | NoteDeck keeps earlier versions of what it changes, outside the library. *Version history…* in a file's menu (or the clock button in the notes drawer) lists them, shows the differences, restores one or saves it as a copy. 30 days and 1 GB by default, changeable in Settings. |
-| **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (never automatic commits). Runs on the server for SSH libraries. |
+| **Shared folders** | *Share folder* puts a folder in a private GitHub repository and *Join shared folder* gets it on another computer. Saved edits are sent and joined by themselves; you choose when both changed the same words. Needs Git 2.38 or newer and a GitHub account ([step by step](https://snehangshu2002.github.io/notedeck/share.html)). |
+| **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (commits by itself only where you switch that on, as in shared folders). Runs on the server for SSH libraries. |
 | **Interface** | Tabs, activity rail, command palette (`Ctrl+K`), outline, light, dark, system and custom JSON themes. |
 
 </details>

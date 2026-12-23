@@ -47,6 +47,7 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file" },
     CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen" },
     CmdDef { id: "open-ssh", label: "Open folder over SSH\u{2026}", icon: "server" },
+    CmdDef { id: "join-shared", label: "Join shared folder\u{2026}", icon: "import" },
     CmdDef { id: "home", label: "Go to the home screen", icon: "library" },
     CmdDef { id: "shortcuts", label: "Keyboard shortcuts", icon: "list" },
     CmdDef { id: "settings", label: "Open settings", icon: "settings" },
@@ -183,6 +184,7 @@ pub(crate) fn run_command(store: Store, id: &str) {
         "open-file" => spawn(async move { store.open_file().await }),
         "open-folder" => spawn(async move { store.add_root().await }),
         "open-ssh" => store.show_ssh_panel(),
+        "join-shared" => spawn(async move { store.join_shared().await }),
         "home" => spawn(async move {
             if store.confirm_leave().await {
                 store.show_home();

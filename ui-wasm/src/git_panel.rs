@@ -603,6 +603,9 @@ pub fn GitPanel() -> impl IntoView {
         let push_label = if st.ahead > 0 { format!("Push {}", st.ahead) } else { "Push".into() };
         let (pull_repo, push_repo, unstage_repo, stage_repo) = (repo.clone(), repo.clone(), repo.clone(), repo.clone());
         let auto = st.auto_sync;
+        let auto_commit = st.auto_commit;
+        let offer_commit = has_remote && repo.is_empty() && auto && st.can_auto_commit;
+        let question = st.question;
         let last = st.last_sync.clone().map(|m| (m, st.last_sync_ok));
         let n_outside = st.outside_staged.len();
         let n_staged = staged.len();
@@ -645,7 +648,7 @@ pub fn GitPanel() -> impl IntoView {
             {move || fetch_error.get().map(|e| view! {
                 <p class="git-last git-err" role="alert">"The remote could not be checked, so the counts may be old. "{e}</p>
             })}
-            <label class="git-auto" hidden=!has_remote || !repo.is_empty() title="Fetch, pull and push on a timer. Changes are never committed for you.">
+            <label class="git-auto" hidden=!has_remote || !repo.is_empty() title="Fetch, pull and push on a timer">
                 <input type="checkbox" prop:checked=auto on:change=move |ev| {
                     let on = event_target_checked(&ev);
                     spawn_local(async move {
@@ -657,6 +660,26 @@ pub fn GitPanel() -> impl IntoView {
                 }/>
                 " Pull and push automatically"
             </label>
+            <div class="git-auto-row" hidden=!offer_commit>
+            <label class="git-auto" title="Commit saved changes by itself, then pull and push. Everyone with access sees old versions too.">
+                <input type="checkbox" prop:checked=auto_commit on:change=move |ev| {
+                    let on = event_target_checked(&ev);
+                    spawn_local(async move {
+                        if let Err(e) = invoke_unit("git_set_auto", &json!({"root": r, "enabled": true, "commit": on})).await {
+                            toast_err(e);
+                        }
+                        refresh();
+                    });
+                }/>
+                " Commit my changes automatically"
+            </label>
+            {crate::dialogs::help_button(crate::share::GUIDE)}
+            </div>
+            {question.then(|| view! {
+                <p class="git-last git-err" role="alert">"You and someone else changed the same thing. "
+                    <button class="btn small" on:click=move |_| spawn_local(store.choose_versions(r))>"Choose"</button>
+                </p>
+            })}
             {last.map(|(m, ok)| view! { <p class=if ok { "git-last muted" } else { "git-last git-err" }>{m}</p> })}
             <textarea class="git-msg" rows="2" placeholder="Commit message (Ctrl+Enter)"
                 prop:value=move || message.get()
