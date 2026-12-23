@@ -304,7 +304,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[cfg(unix)]
     #[test]
     fn ipykernel_is_not_looked_for_in_the_current_folder() {
         use std::os::unix::fs::PermissionsExt;
@@ -316,6 +315,7 @@ mod tests {
         let _ = fs::remove_dir_all(&bin);
     }
 
+    #[cfg(unix)]
     #[test]
     fn has_ipykernel_sees_a_later_install_and_tells_venvs_apart() {
         use std::os::unix::fs::{symlink, PermissionsExt};
