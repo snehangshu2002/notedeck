@@ -601,12 +601,17 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
 > **The first time takes longer.** The engine downloads the packages it needs from the internet. After
 > that they are kept on your computer.
 
+- Type `\` for suggestions: commands, environments, and your own labels, citations and macros. Type `/` at the start of
+  a line or after a space for a menu of things to insert. `Enter` or `Tab` accepts; `Tab` then goes to the next field.
 - `Ctrl+Enter` or **Compile** makes a full build, with bibliography.
-- `Ctrl+J` shows the current line in the PDF. `Ctrl+click` in the PDF goes to the source.
+- `Ctrl+J` shows the current line in the PDF.
+- With the source and the PDF side by side, click a word in the PDF to go to it in the source. When only
+  the PDF is shown, double-click the word. `Ctrl+click` works in both.
 - `F12` goes to the file, label or citation under the cursor.
 - The three layout buttons show the source, both, or the PDF (`Ctrl+Alt+1`, `2`, `3`).
 - **Projects with many files:** open any chapter and you still see the whole document. The menu with the
-  file name chooses the main file. `Ctrl+Alt+O` lists the sections and files.
+  file name chooses the main file. The **File outline** on the left lists
+  the sections: click one to go there, or its arrow to fold it. `Ctrl+Alt+O` shows or hides it.
 - Mistakes are listed under the text; click one to go to its line.
 - **⋯** has **Save the PDF next to the source**, the compiler log and more. Until you save the PDF,
   nothing is written into your folder.
@@ -1245,7 +1250,7 @@ Press `F1` in the app to see this list.
 | `Ctrl+J` | LaTeX: show this line in the PDF |
 | `F12` | LaTeX: go to the file, label or citation |
 | `Ctrl+Alt+1`, `2`, `3` | LaTeX: source, both, PDF |
-| `Ctrl+Alt+O` | LaTeX: contents and files |
+| `Ctrl+Alt+O` | LaTeX: file outline and files |
 | `Shift+Enter` | Notebook: run the cell and go to the next |
 | `Alt+Enter` | Notebook: run the cell and add one below |
 | `F2` or `Enter` | Spreadsheet: edit the cell |

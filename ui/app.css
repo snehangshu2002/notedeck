@@ -2370,6 +2370,75 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .tex-tab.active { background: var(--bg-selected); color: var(--fg); }
 .tex-outline-list { flex: 1; overflow: auto; padding: 0 6px 8px; }
 .tex-outline-list[hidden] { display: none; }
+/* The outline tree: the header folds all of it, a chevron one branch. */
+.tex-outline-fold {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 28px;
+  margin: 0 6px 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg);
+  font: 600 13px/1.4 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.tex-outline-fold[hidden] { display: none; }
+.tex-outline-row {
+  --step: 14px;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  padding-left: calc(var(--step) * var(--depth, 0));
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+}
+/* A guide line under the chevron of every entry above. */
+.tex-outline-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--step) * var(--depth, 0));
+  background: repeating-linear-gradient(to right, transparent 0 9px, var(--border-strong) 9px 10px, transparent 10px var(--step));
+  pointer-events: none;
+}
+.tex-outline-fold:hover, .tex-outline-row:hover { background: var(--bg-hover); color: var(--fg); }
+.tex-outline-row.here { background: var(--bg-active); color: var(--fg); }
+.tex-outline-twisty {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+}
+button.tex-outline-twisty { cursor: pointer; }
+button.tex-outline-twisty:hover { color: var(--fg); }
+.tex-outline-twisty .ic { width: 13px; height: 13px; }
+.tex-outline-twisty.open .ic { transform: rotate(90deg); }
+.tex-outline-title {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px 4px 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: 13px/1.4 var(--sans);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.tex-outline-fold:focus-visible, .tex-outline-twisty:focus-visible, .tex-outline-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tex-outline-item {
   display: block;
   width: 100%;
@@ -2385,7 +2454,6 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.tex-outline-item.top { color: var(--fg); font-weight: 500; }
 .tex-outline-item:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
 .tex-outline-item.here { background: var(--bg-selected); color: var(--fg); }
 .tex-outline-item.file { display: flex; gap: 6px; color: var(--fg); }
@@ -2512,6 +2580,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   z-index: 5;
 }
 @keyframes synctex-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+/* The source line a click in the PDF (or a problem, the contents…) went to. */
+.tex-edit-area .nd-editor-host .nd-reveal-line { animation: tex-line-flash 1.2s ease-out; }
+@keyframes tex-line-flash { 0%, 40% { background-color: color-mix(in srgb, var(--mark-active) 28%, transparent); } 100% { background-color: transparent; } }
 
 /* ---------------------------------------------------------- CodeMirror 6 editor host & modes */
 .nd-cm-host {

@@ -62,6 +62,8 @@ extern "C" {
     fn clear_find(this: &PdfCore);
     #[wasm_bindgen(method, js_name = inverseAt)]
     fn inverse_at(this: &PdfCore, x: f64, y: f64, target: &web_sys::Element) -> JsValue;
+    #[wasm_bindgen(method, js_name = textAt)]
+    fn text_at(this: &PdfCore, x: f64, y: f64, target: &web_sys::Element) -> JsValue;
     #[wasm_bindgen(method, js_name = showLocation)]
     fn show_location(this: &PdfCore, page: u32, x: f64, y: f64, w: f64, h: f64) -> bool;
     #[wasm_bindgen(method, js_name = setHighlights)]
@@ -392,6 +394,17 @@ impl PdfHandle {
         }
         let a = js_sys::Array::from(&v);
         Some((a.get(0).as_f64()? as u32, a.get(1).as_f64()?, a.get(2).as_f64()?))
+    }
+
+    /// The page text before and after a click, or None when it is not on text.
+    pub fn text_at(&self, client_x: f64, client_y: f64, target: &web_sys::Element) -> Option<(String, String)> {
+        let core = self.0.core.borrow();
+        let v = core.as_ref()?.text_at(client_x, client_y, target);
+        if v.is_null() || v.is_undefined() {
+            return None;
+        }
+        let a = js_sys::Array::from(&v);
+        Some((a.get(0).as_string()?, a.get(1).as_string()?))
     }
 
     /// SyncTeX forward search: scroll to the place and flash a marker. False when the page isn't there.

@@ -491,6 +491,49 @@ export class PdfCore {
     return [page, x, pageH - y];
   }
 
+  /**
+   * The page text around a click: [text before it, text after it] with "\n" between lines, or
+   * null when the click is not on text.
+   */
+  textAt(x, y, target) {
+    const layer = target?.closest?.(".page[data-page-number]")?.querySelector(".textLayer");
+    if (!layer) return null;
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const nodes = [];
+    while (walker.nextNode()) {
+      const n = walker.currentNode;
+      if (n.nodeType === 3 || n.nodeName === "BR") nodes.push(n);
+    }
+    // The text under the pointer; a click just beside a line counts too.
+    let hit = null;
+    let best = Infinity;
+    for (const n of nodes) {
+      if (n.nodeType !== 3 || !n.data.trim()) continue;
+      const r = n.parentElement.getBoundingClientRect();
+      const dx = Math.max(r.left - x, x - r.right, 0);
+      const dy = Math.max(r.top - y, y - r.bottom, 0);
+      if (dx <= 6 && dy <= 3 && dx + dy < best) {
+        best = dx + dy;
+        hit = n;
+      }
+    }
+    if (!hit) return null;
+    const caret = document.caretRangeFromPoint?.(x, y);
+    let at;
+    if (caret?.startContainer === hit) {
+      at = caret.startOffset;
+    } else {
+      const r = hit.parentElement.getBoundingClientRect();
+      at = Math.round(hit.data.length * Math.max(0, Math.min(1, (x - r.left) / (r.width || 1))));
+    }
+    const text = (list) => list.map((n) => (n.nodeType === 3 ? n.data : "\n")).join("");
+    const i = nodes.indexOf(hit);
+    return [
+      (text(nodes.slice(Math.max(0, i - 200), i)) + hit.data.slice(0, at)).slice(-400),
+      (hit.data.slice(at) + text(nodes.slice(i + 1, i + 200))).slice(0, 400),
+    ];
+  }
+
   /** SyncTeX forward search: scroll to the place (bp from the page's top) and flash a marker. */
   showLocation(page, x, y, width, height) {
     const viewer = this.cur?.pdfViewer;

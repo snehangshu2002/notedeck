@@ -35,6 +35,8 @@ pub enum Event {
     /// `dir` is the first argument of `\import` and friends, or empty.
     Include { cmd: String, dir: String, name: String },
     Heading { level: u8, text: String },
+    /// `\begin{abstract}` or `\abstract{…}`.
+    Abstract,
     /// `\bibliography` / `\addbibresource` names, as written.
     Bib(String),
     Label(String),
@@ -112,6 +114,53 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && !name.contains(['\\', '#', '{', '}'])
 }
 
+/// Commands that stand for a character.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("LaTeX", "LaTeX"), ("TeX", "TeX"), ("BibTeX", "BibTeX"),
+    ("ss", "ß"), ("ae", "æ"), ("AE", "Æ"), ("oe", "œ"), ("OE", "Œ"), ("o", "ø"), ("O", "Ø"), ("aa", "å"), ("AA", "Å"),
+    ("l", "ł"), ("L", "Ł"), ("i", "ı"), ("j", "ȷ"),
+    ("dots", "…"), ("ldots", "…"), ("textellipsis", "…"), ("textendash", "–"), ("textemdash", "—"), ("textbackslash", "\\"),
+    ("textasciitilde", "~"), ("textunderscore", "_"), ("S", "§"), ("copyright", "©"), ("textregistered", "®"), ("texttrademark", "™"),
+    ("quad", " "), ("qquad", " "), ("newline", " "), ("linebreak", " "),
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ε"), ("varepsilon", "ε"), ("zeta", "ζ"), ("eta", "η"),
+    ("theta", "θ"), ("kappa", "κ"), ("lambda", "λ"), ("mu", "μ"), ("nu", "ν"), ("xi", "ξ"), ("pi", "π"), ("rho", "ρ"), ("sigma", "σ"),
+    ("tau", "τ"), ("phi", "φ"), ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω"),
+    ("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Pi", "Π"), ("Sigma", "Σ"), ("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω"),
+    ("times", "×"), ("cdot", "·"), ("pm", "±"), ("to", "→"), ("rightarrow", "→"), ("infty", "∞"), ("leq", "≤"), ("geq", "≥"), ("approx", "≈"),
+];
+
+/// The combining character of an accent command such as `\'` or `\c`.
+fn accent(cmd: &str) -> Option<char> {
+    Some(match cmd {
+        "`" => '\u{300}',
+        "'" => '\u{301}',
+        "^" => '\u{302}',
+        "~" => '\u{303}',
+        "=" => '\u{304}',
+        "u" => '\u{306}',
+        "." => '\u{307}',
+        "\"" => '\u{308}',
+        "r" => '\u{30a}',
+        "H" => '\u{30b}',
+        "v" => '\u{30c}',
+        "d" => '\u{323}',
+        "c" => '\u{327}',
+        "k" => '\u{328}',
+        _ => return None,
+    })
+}
+
+/// What an accent at `i` goes on: a group, a command such as `\i`, or one character.
+fn accent_base(s: &str, i: usize) -> Option<(String, usize)> {
+    if let Some((g, end)) = group(s, i, b'{', b'}') {
+        return Some((clean_heading(g), end));
+    }
+    let i = skip_ws(s.as_bytes(), i);
+    let c = s[i..].chars().next()?;
+    let end = i + c.len_utf8() + if c == '\\' { s[i + 1..].bytes().take_while(u8::is_ascii_alphabetic).count() } else { 0 };
+    Some((clean_heading(&s[i..end]), end))
+}
+
 /// Heading text for display: commands removed, their arguments kept.
 fn clean_heading(s: &str) -> String {
     let mut out = String::new();
@@ -123,12 +172,40 @@ fn clean_heading(s: &str) -> String {
                 let n = s[i + 1..].bytes().take_while(u8::is_ascii_alphabetic).count();
                 let cmd = &s[i + 1..i + 1 + n];
                 i += 1 + n;
+                let name = if n > 0 { cmd } else { s[i..].chars().next().map_or("", |c| &s[i..i + c.len_utf8()]) };
+                if let Some(mark) = accent(name) {
+                    if let Some((base, end)) = accent_base(s, i + name.len() - n) {
+                        let mut chars = base.chars();
+                        if let Some(c) = chars.next() {
+                            out.push(match c { 'ı' => 'i', 'ȷ' => 'j', c => c });
+                            out.push(mark);
+                        }
+                        out.push_str(chars.as_str());
+                        i = end;
+                    } else {
+                        i += name.len() - n;
+                    }
+                    continue;
+                }
+                if let Some((_, text)) = SYMBOLS.iter().find(|(c, _)| *c == cmd) {
+                    out.push_str(text);
+                    i = skip_ws(b, i);
+                    continue;
+                }
                 match cmd {
-                    // An escaped character such as `\&`; `\\` is a line break.
                     "" => {
-                        if let Some(c) = s[i..].chars().next() {
-                            out.push(if c == '\\' { ' ' } else { c });
-                            i += c.len_utf8();
+                        i += name.len();
+                        match name {
+                            // A line break, with an optional distance.
+                            "\\" => {
+                                out.push(' ');
+                                i = group(s, i, b'[', b']').map_or(i, |(_, end)| end);
+                            }
+                            // Spaces, then what doesn't print: `\-`, `\/`, `\(`…
+                            "," | ";" | ":" | ">" | " " | "\n" => out.push(' '),
+                            "!" | "-" | "/" | "@" | "(" | ")" | "[" | "]" => {}
+                            // An escaped character such as `\&`.
+                            _ => out.push_str(name),
                         }
                     }
                     // The second argument is the plain-text version.
@@ -140,15 +217,18 @@ fn clean_heading(s: &str) -> String {
                             }
                         }
                     }
-                    "label" | "footnote" | "thanks" | "index" | "vspace" | "hspace" => {
-                        if let Some((_, end)) = group(s, i, b'{', b'}') {
-                            i = end;
+                    // Not part of the text; of `\textcolor{red}{x}` and the like, only the first argument.
+                    "label" | "footnote" | "footnotetext" | "footnotemark" | "thanks" | "index" | "vspace" | "hspace" | "phantomsection" | "addtocounter" | "setcounter"
+                    | "cite" | "citep" | "citet" | "autocite" | "parencite" | "textcite" | "ref" | "eqref" | "cref" | "Cref" | "autoref" | "pageref"
+                    | "includegraphics" | "color" | "textcolor" | "colorbox" | "href" | "raisebox" | "scalebox" | "foreignlanguage" | "fontsize" => {
+                        if b.get(i) == Some(&b'*') {
+                            i += 1;
                         }
+                        i = group(s, i, b'[', b']').map_or(i, |(_, end)| end);
+                        i = group(s, i, b'[', b']').map_or(i, |(_, end)| end);
+                        i = group(s, i, b'{', b'}').map_or(i, |(_, end)| end);
                     }
-                    "LaTeX" | "TeX" | "BibTeX" => {
-                        out.push_str(cmd);
-                        i = skip_ws(b, i);
-                    }
+                    "hyperref" => i = group(s, i, b'[', b']').map_or(i, |(_, end)| end),
                     _ => {}
                 }
             }
@@ -158,6 +238,12 @@ fn clean_heading(s: &str) -> String {
                 i += 1;
             }
             _ => {
+                let typed = [("---", "—"), ("--", "–"), ("``", "“"), ("''", "”")];
+                if let Some((from, to)) = typed.iter().find(|(from, _)| s[i..].starts_with(from)) {
+                    out.push_str(to);
+                    i += from.len();
+                    continue;
+                }
                 let c = s[i..].chars().next().unwrap_or(' ');
                 out.push(c);
                 i += c.len_utf8();
@@ -169,6 +255,42 @@ fn clean_heading(s: &str) -> String {
 
 const VERBATIM: &[&str] = &["verbatim", "lstlisting", "minted", "Verbatim", "comment", "filecontents"];
 
+/// Where the definition ends whose command `cmd` ends at `i`: a `\section` in it is no heading.
+fn definition_end(s: &str, cmd: &str, i: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    // `\name` or `{name}`.
+    let target = |i: usize| {
+        let j = skip_ws(b, i);
+        if b.get(j) == Some(&b'\\') {
+            return j + 1 + b[j + 1..].iter().take_while(|c| c.is_ascii_alphabetic() || **c == b'@').count();
+        }
+        group(s, i, b'{', b'}').map_or(i, |(_, end)| end)
+    };
+    let bodies = match cmd {
+        "titleformat" | "titlespacing" => return Some(target(i)),
+        "let" => {
+            let j = skip_ws(b, target(i));
+            return Some(target(if b.get(j) == Some(&b'=') { j + 1 } else { j }));
+        }
+        "def" | "gdef" | "edef" | "xdef" => {
+            let j = target(i);
+            let open = j + s[j..].find('{')?;
+            return group(s, open, b'{', b'}').map(|(_, end)| end);
+        }
+        "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand" => 1,
+        "newenvironment" | "renewenvironment" => 2,
+        _ => return None,
+    };
+    let mut j = target(i);
+    while let Some((_, end)) = group(s, j, b'[', b']') {
+        j = end;
+    }
+    for _ in 0..bodies {
+        j = group(s, j, b'{', b'}').map_or(j, |(_, end)| end);
+    }
+    Some(j)
+}
+
 /// What a LaTeX source declares, in order, with 1-based lines.
 pub fn scan(src: &str) -> Vec<(u32, Event)> {
     let s = strip_comments(src);
@@ -176,6 +298,8 @@ pub fn scan(src: &str) -> Vec<(u32, Event)> {
     let mut out: Vec<(u32, Event)> = Vec::new();
     let (mut line, mut counted) = (1u32, 0usize);
     let mut from = 0;
+    // End of the macro definition around `pos`.
+    let mut defined = 0;
     while let Some(pos) = s[from..].find('\\').map(|p| p + from) {
         line += b[counted..pos].iter().filter(|c| **c == b'\n').count() as u32;
         counted = pos;
@@ -191,6 +315,10 @@ pub fn scan(src: &str) -> Vec<(u32, Event)> {
             after += 1;
         }
         from = after;
+        if let Some(end) = definition_end(&s, cmd, after) {
+            defined = defined.max(end);
+            continue;
+        }
         let mut add = |e: Event| out.push((line, e));
         let level = match cmd {
             "part" => Some(0),
@@ -203,18 +331,22 @@ pub fn scan(src: &str) -> Vec<(u32, Event)> {
             _ => None,
         };
         if let Some(level) = level {
-            if let Some((arg, _)) = brace_arg(&s, after) {
+            if let Some((arg, _)) = brace_arg(&s, after).filter(|_| pos >= defined) {
                 let text = clean_heading(arg);
-                // `#1` appears in macro definitions.
-                if !text.is_empty() && !arg.contains('#') {
+                // `#1` appears in macro definitions; `\#` is a character.
+                if !text.is_empty() && !arg.replace("\\#", "").contains('#') {
                     add(Event::Heading { level, text });
                 }
             }
             continue;
         }
         match cmd {
-            "verb" => {
-                if let Some(d) = s[after..].chars().next() {
+            "abstract" if pos >= defined && b.get(skip_ws(b, after)) == Some(&b'{') => add(Event::Abstract),
+            "verb" | "lstinline" => {
+                let after = group(&s, after, b'[', b']').map_or(after, |(_, end)| end);
+                if let Some((_, end)) = group(&s, after, b'{', b'}').filter(|_| cmd == "lstinline") {
+                    from = end;
+                } else if let Some(d) = s[after..].chars().next() {
                     let start = after + d.len_utf8();
                     from = s[start..].find(d).map_or(start, |e| start + e + d.len_utf8());
                 }
@@ -274,6 +406,8 @@ pub fn scan(src: &str) -> Vec<(u32, Event)> {
                 let Some((env, end)) = group(&s, after, b'{', b'}') else { continue };
                 if env == "document" {
                     add(Event::BeginDocument);
+                } else if env == "abstract" && pos >= defined {
+                    add(Event::Abstract);
                 } else if VERBATIM.contains(&env.trim_end_matches('*')) {
                     from = s[end..].find(&format!("\\end{{{env}}}")).map_or(s.len(), |e| end + e);
                 } else if env == "frame" {
@@ -722,10 +856,15 @@ impl Index {
         out.files.push(file(main, 0, "tex", false));
         let main_dir = dir_of(main);
         let mut bibs: Vec<LatexFile> = Vec::new();
+        let mut abstracts: Vec<usize> = Vec::new();
         self.visit(library_root, main, edited, &mut |rel, depth, line, e| {
             match e {
                 Event::Heading { level, text } => {
                     out.items.push(LatexHeading { level: *level, text: text.clone(), path: rel.into(), line });
+                }
+                Event::Abstract => {
+                    abstracts.push(out.items.len());
+                    out.items.push(LatexHeading { level: 2, text: "Abstract".into(), path: rel.into(), line });
                 }
                 Event::Include { cmd, dir, name } => {
                     let inc = Include { cmd: cmd.clone(), dir: dir.clone(), name: name.clone() };
@@ -754,6 +893,12 @@ impl Index {
             }
             true
         });
+        // The abstract stands beside the chapters, if there are any.
+        if out.items.iter().any(|h| h.level == 1) {
+            for i in abstracts {
+                out.items[i].level = 1;
+            }
+        }
         out.files.extend(bibs);
         // The other sources of the project's folder. At the library root that could be anything.
         let mut unused: Vec<&String> = self
@@ -1107,6 +1252,56 @@ mod tests {
             got,
             [(1, 2, "Star".to_string()), (2, 2, "A long x squared title".into()), (5, 3, "Split".into()), (8, 5, "Slide".into()), (9, 5, "Ü & ß".into())]
         );
+    }
+
+    #[test]
+    fn heading_titles_are_plain_text() {
+        for (tex, plain) in [
+            (r"\textbf{Air \textit{Pollution}} in Delhi", "Air Pollution in Delhi"),
+            (r"\texorpdfstring{$\beta$}{Beta} decay\label{s}\footnote[1]{x}", "Beta decay"),
+            (r"$\alpha$-helix, \(\Delta\)", "α-helix, Δ"),
+            (r"\textcolor{red}{Red} \href{http://a.b}{link} \color{blue}blue", "Red link blue"),
+            (r"Results \protect\cite[p.~2]{knuth}", "Results"),
+            (r"C\# \& 5\,\% \_x", "C# & 5 % _x"),
+            (r"One\\[2pt]two\vspace*{1em}", "One two"),
+            (r"Pages 1--2 --- ``so''", "Pages 1–2 — “so”"),
+            (r"Stra\ss e", "Straße"),
+            ("Caf\\'e, na\\\"{\\i}ve, \\c{c}a", "Cafe\u{301}, nai\u{308}ve, c\u{327}a"),
+            (r"\", ""),
+            (r"x\'", "x"),
+        ] {
+            assert_eq!(clean_heading(tex), plain, "{tex}");
+        }
+    }
+
+    /// Titles and levels of a one-file document.
+    fn titles(src: &str) -> Vec<(String, u8)> {
+        let d = on_disk(&[("t/main.tex", src)]);
+        Index::build(&d.0, None).outline(&d.0, "t/main.tex", None).items.into_iter().map(|h| (h.text, h.level)).collect()
+    }
+
+    #[test]
+    fn the_abstract_is_an_entry() {
+        let t = titles("\\documentclass{article}\n\\begin{document}\n\\begin{abstract}\nx\n\\end{abstract}\n\\section*{Intro}\n\\end{document}");
+        assert_eq!(t, [("Abstract".to_string(), 2), ("Intro".into(), 2)]);
+        let t = titles("\\documentclass{report}\n\\abstract{x}\n\\begin{document}\n\\chapter{One}\n\\section{Two}\n\\end{document}");
+        assert_eq!(t, [("Abstract".to_string(), 1), ("One".into(), 1), ("Two".into(), 2)]);
+        assert!(titles("% \\begin{abstract}\n\\begin{verbatim}\n\\begin{abstract}\n\\section{no}\n\\end{verbatim}\n\\abstractname").is_empty());
+    }
+
+    #[test]
+    fn definitions_are_not_headings() {
+        let src = r"\newcommand{\refs}{\section*{References}}
+\renewcommand\section{\@startsection{section}{1}{\z@}{1em}{1em}{\bfseries}}
+\renewenvironment{abstract}{\section*{Summary}}{\section*{End}}
+\newenvironment{abs}[1][x]{\begin{abstract}}{\end{abstract}}
+\def\more#1{\subsection{More}}
+\let\old=\abstract
+{\small text}
+\titlespacing\section{0pt}{1em}{1em}
+\lstinline|\section{no}| \lstinline[language=TeX]{\section{no}} \verb*+\section{no}+
+\section{C\#}";
+        assert_eq!(titles(src), [("C#".to_string(), 2)]);
     }
 
     struct Dir(PathBuf);

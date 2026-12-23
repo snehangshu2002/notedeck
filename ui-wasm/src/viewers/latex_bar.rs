@@ -1,12 +1,14 @@
 //! What surrounds the LaTeX source and PDF: the project bar (main document, formatting, build
-//! status, layout, more), the contents panel and the notice for files outside the document.
+//! status, layout, more), the outline panel and the notice for files outside the document.
 
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use leptos::leptos_dom::helpers::window_event_listener;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{ExportResult, LatexProject};
+use notedeck_types::{ExportResult, LatexHeading, LatexProject};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -22,7 +24,12 @@ use crate::util::{base_name, icon, toast};
 extern "C" {
     #[wasm_bindgen(js_name = copyText, catch)]
     async fn copy_text(text: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = observeWidth)]
+    fn observe_width(el: &web_sys::Element, cb: &Closure<dyn FnMut(f64)>) -> js_sys::Function;
 }
+
+/// Up to this width the outline lies over the text (the container query in app.css).
+const OVER_WIDTH: f64 = 620.0;
 
 /// Which panes are on screen.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -269,8 +276,8 @@ pub fn TexBar(doc: Rc<Doc>, #[prop(optional_no_strip)] edit: Option<EditActions>
             <button
                 class="icon-btn"
                 class:active=move || outline_open.get()
-                title="Contents and files of the document (Ctrl+Alt+O)"
-                aria-label="Contents and files of the document"
+                title="File outline (Ctrl+Alt+O)"
+                aria-label="File outline"
                 aria-pressed=move || if outline_open.get() { "true" } else { "false" }
                 inner_html=icon("outline", "")
                 on:click=move |_| d_out.toggle_outline()
@@ -336,7 +343,107 @@ pub fn OutsideNotice(doc: Rc<Doc>) -> impl IntoView {
     }
 }
 
-/// Contents of the whole document, and the files of the project. `go` opens a place; `cursor` is
+/// An entry of the outline tree.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Node {
+    /// Stays the same while the text around it changes (`with_ids`).
+    id: u32,
+    /// Index of the entry it is under.
+    parent: Option<usize>,
+    depth: usize,
+    /// Has entries under it.
+    branch: bool,
+    text: String,
+    path: String,
+}
+
+thread_local! {
+    /// Folded entries, kept when another file of the project is opened.
+    static FOLDED: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    /// The last outline of each document (root, main file) with the ids of its entries.
+    static IDS: RefCell<HashMap<(u32, String), Vec<(LatexHeading, u32)>>> = RefCell::new(HashMap::new());
+    static NEXT_ID: Cell<u32> = const { Cell::new(1) };
+}
+
+/// Give the headings ids, reusing those of the last outline: headings that are still there keep
+/// theirs, and so does one whose title is being typed.
+fn with_ids(old: &[(LatexHeading, u32)], new: &[LatexHeading], mut next: impl FnMut() -> u32) -> Vec<(LatexHeading, u32)> {
+    let same = |a: &LatexHeading, b: &LatexHeading| a.level == b.level && a.text == b.text && a.path == b.path;
+    let head = old.iter().zip(new).take_while(|((o, _), n)| same(o, n)).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|((o, _), n)| same(o, n)).count();
+    let mut rest: Vec<_> = old[head..old.len() - tail].iter().collect();
+    // As many as before in between: renamed in place, or moved.
+    let paired = rest.len() == new.len() - head - tail;
+    let mut ids: Vec<Option<u32>> = vec![None; new.len()];
+    for i in 0..new.len() {
+        if i < head {
+            ids[i] = Some(old[i].1);
+        } else if i >= new.len() - tail {
+            ids[i] = Some(old[old.len() - (new.len() - i)].1);
+        } else if let Some(at) = rest.iter().position(|(o, _)| same(o, &new[i])) {
+            ids[i] = Some(rest.remove(at).1);
+        }
+    }
+    for i in head..new.len() - tail {
+        if ids[i].is_none() && paired {
+            let was = old[i].1;
+            if let Some(at) = rest.iter().position(|(_, id)| *id == was) {
+                ids[i] = Some(rest.remove(at).1);
+            }
+        }
+    }
+    new.iter().cloned().zip(ids).map(|(h, id)| (h, id.unwrap_or_else(&mut next))).collect()
+}
+
+/// The tree of the headings: each is under the nearest one before it of a higher level, so a
+/// skipped level leaves no gap.
+fn tree_of(items: &[(LatexHeading, u32)]) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::with_capacity(items.len());
+    let mut open: Vec<usize> = Vec::new();
+    for (i, (h, id)) in items.iter().enumerate() {
+        while open.last().is_some_and(|p| items[*p].0.level >= h.level) {
+            open.pop();
+        }
+        let parent = open.last().copied();
+        if let Some(p) = parent {
+            out[p].branch = true;
+        }
+        out.push(Node { id: *id, parent, depth: open.len(), branch: false, text: h.text.clone(), path: h.path.clone() });
+        open.push(i);
+    }
+    out
+}
+
+/// The outermost folded entry above `i`, or `i` itself when it can be seen.
+fn visible(tree: &[Node], folded: &HashSet<u32>, i: usize) -> usize {
+    let (mut shown, mut at) = (i, i);
+    while let Some(p) = tree.get(at).and_then(|n| n.parent) {
+        if folded.contains(&tree[p].id) {
+            shown = p;
+        }
+        at = p;
+    }
+    shown
+}
+
+/// Scroll the list, and nothing else, until the row of entry `id` can be seen.
+fn reveal_row(list: &web_sys::Element, id: u32) {
+    let Ok(Some(row)) = list.query_selector(&format!("[data-id='{id}']")) else { return };
+    let (l, r) = (list.get_bounding_client_rect(), row.get_bounding_client_rect());
+    if l.height() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    let by = if r.top() < l.top() {
+        r.top() - l.top() - 24.0
+    } else if r.bottom() > l.bottom() {
+        r.bottom() - l.bottom() + 24.0
+    } else {
+        return;
+    };
+    list.set_scroll_top(list.scroll_top() + by as i32);
+}
+
+/// Outline of the whole document, and the files of the project. `go` opens a place; `cursor` is
 /// the line being edited in the open file, to mark where one is.
 #[component]
 pub fn OutlinePanel(doc: Rc<Doc>, cursor: RwSignal<u32>, go: Rc<dyn Fn(String, u32)>) -> impl IntoView {
@@ -346,14 +453,12 @@ pub fn OutlinePanel(doc: Rc<Doc>, cursor: RwSignal<u32>, go: Rc<dyn Fn(String, u
         show_files.set(files);
         crate::util::storage_set("ndTexPanel", if files { "files" } else { "contents" });
     };
-    // On Escape a panel lying over the text closes.
+    let panel = NodeRef::<leptos::html::Aside>::new();
+    // On Escape the panel closes.
     let d_close = doc.clone();
     let esc = window_event_listener(leptos::ev::keydown, move |e| {
-        let over = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.query_selector(".tex-outline").ok().flatten())
-            .is_some_and(|el| el.contains(e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()).as_ref()));
-        if e.key() == "Escape" && open.get_untracked() && over {
+        let inside = panel.get_untracked().is_some_and(|el| el.contains(e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()).as_ref()));
+        if e.key() == "Escape" && open.get_untracked() && inside {
             d_close.toggle_outline();
         }
     });
@@ -361,49 +466,122 @@ pub fn OutlinePanel(doc: Rc<Doc>, cursor: RwSignal<u32>, go: Rc<dyn Fn(String, u
     let d_open = doc.clone();
     spawn_local(async move { d_open.refresh_outline() });
 
+    // In a narrow pane it would lie over the text, so there it opens only when asked for.
+    let watch: StoredValue<Option<(js_sys::Function, Closure<dyn FnMut(f64)>)>, LocalStorage> = StoredValue::new_local(None);
+    let d_width = doc.clone();
+    panel.on_load(move |el| {
+        crate::util::request_frame(move || {
+            let Some(body) = el.parent_element() else { return };
+            let cb = Closure::<dyn FnMut(f64)>::new(move |w: f64| d_width.set_outline_over(w <= OVER_WIDTH));
+            let stop = observe_width(&body, &cb);
+            if let Some((stop, _)) = watch.try_set_value(Some((stop, cb))).flatten() {
+                let _ = stop.call0(&JsValue::NULL); // closed meanwhile
+            }
+        });
+    });
+    on_cleanup(move || {
+        if let Some((stop, _cb)) = watch.try_update_value(|w| w.take()).flatten() {
+            let _ = stop.call0(&JsValue::NULL);
+        }
+    });
+
     let doc_sv = StoredValue::new_local(doc.clone());
-    let here = Memo::new(move |_| {
+    let root = doc.ctx.root;
+    // (entries, line of each). The lines change with every line typed, the entries rarely.
+    let tree = Memo::new(move |_| {
+        outline.with(|o| {
+            let main = o.files.first().map(|f| f.path.clone()).unwrap_or_default();
+            IDS.with_borrow_mut(|all| {
+                let known = all.entry((root, main)).or_default();
+                *known = with_ids(known, &o.items, || NEXT_ID.replace(NEXT_ID.get() + 1));
+                tree_of(known)
+            })
+        })
+    });
+    let folded = RwSignal::new(FOLDED.with_borrow(|f| f.clone()));
+    let fold = move |id: u32| {
+        folded.update(|f| {
+            if !f.remove(&id) {
+                f.insert(id);
+            }
+        });
+        FOLDED.set(folded.get_untracked());
+    };
+    let rows = Memo::new(move |_| tree.with(|t| folded.with(|f| (0..t.len()).filter(|i| visible(t, f, *i) == *i).map(|i| t[i].clone()).collect::<Vec<_>>())));
+    let closed = RwSignal::new(crate::util::storage_get("ndTexOutlineFolded").as_deref() == Some("1"));
+
+    // The section being edited, and the row that stands for it.
+    let at = Memo::new(move |_| {
         let line = cursor.get();
         let p = doc_sv.with_value(|d| d.path());
-        outline.with(|o| o.items.iter().rposition(|h| h.path == p && h.line <= line))
+        outline.with(|o| {
+            let own = o.items.iter().rposition(|h| h.path == p && h.line <= line);
+            // The top of an included file belongs to the section before it.
+            own.or_else(|| o.items.iter().position(|h| h.path == p).filter(|_| line > 0 && o.files.first().is_some_and(|m| m.path != p))?.checked_sub(1))
+        })
     });
+    let here = Memo::new(move |_| {
+        let i = at.get()?;
+        tree.with(|t| folded.with(|f| t.get(visible(t, f, i)).map(|n| n.id)))
+    });
+    let list = NodeRef::<leptos::html::Div>::new();
+    let at_id = Memo::new(move |_| at.get().and_then(|i| tree.with(|t| t.get(i).map(|n| n.id))));
+    // Not on folding: the row that was clicked must stay under the pointer.
+    Effect::new(move |_| {
+        let shown = at_id.get().is_some() && open.get() && !show_files.get() && !closed.get();
+        if shown {
+            crate::util::request_frame(move || {
+                if let (Some(Some(id)), Some(Some(el))) = (here.try_get_untracked(), list.try_get_untracked()) {
+                    reveal_row(&el, id);
+                }
+            });
+        }
+    });
+
     let go_sv = StoredValue::new_local(go);
-    let panel = NodeRef::<leptos::html::Aside>::new();
     // Lying over the text (narrow pane), the panel makes room once something is picked.
     let picked = move || {
-        let over = panel.get_untracked().and_then(|el| web_sys::window()?.get_computed_style(&el).ok()?).is_some_and(|s| s.get_property_value("position").is_ok_and(|p| p == "absolute"));
-        if over {
-            doc_sv.get_value().toggle_outline();
+        let d = doc_sv.get_value();
+        if d.outline_over() {
+            d.toggle_outline();
         }
     };
-    let contents = move || {
-        let items = outline.with(|o| o.items.clone());
-        if items.is_empty() {
-            return view! { <p class="tex-outline-empty">"No sections yet"</p> }.into_any();
+    let open_entry = move |id: u32| {
+        let i = tree.with_untracked(|t| t.iter().position(|n| n.id == id));
+        let place = i.and_then(|i| outline.with_untracked(|o| o.items.get(i).map(|h| (h.path.clone(), h.line))));
+        if let Some((path, line)) = place {
+            picked();
+            (go_sv.get_value())(path, line);
         }
-        let base = items.iter().map(|h| h.level).min().unwrap_or(0);
-        items
-            .into_iter()
-            .enumerate()
-            .map(|(i, h)| {
-                let (path, line) = (h.path.clone(), h.line);
-                let depth = h.level - base;
-                view! {
-                    <button
-                        class="tex-outline-item"
-                        class:top=depth == 0
-                        class:here=move || here.get() == Some(i)
-                        style=format!("--depth:{depth}")
-                        title=format!("{} ({}:{})", h.text, base_name(&h.path), h.line)
-                        on:click=move |_| {
-                            picked();
-                            (go_sv.get_value())(path.clone(), line);
-                        }
-                    >{h.text.clone()}</button>
-                }
-            })
-            .collect_view()
-            .into_any()
+    };
+    let row = move |n: Node| {
+        let (id, depth) = (n.id, n.depth);
+        let is_open = move || !folded.with(|f| f.contains(&id));
+        let label = n.text.clone();
+        view! {
+            <div class="tex-outline-row" role="listitem" attr:aria-level=(depth + 1).to_string() class:here=move || here.get() == Some(id) style=format!("--depth:{depth}") data-id=id>
+                {if n.branch {
+                    view! {
+                        <button
+                            class="tex-outline-twisty"
+                            class:open=is_open
+                            aria-expanded=move || if is_open() { "true" } else { "false" }
+                            aria-label=format!("Entries under {label}")
+                            inner_html=icon("chevron", "")
+                            on:click=move |_| fold(id)
+                        ></button>
+                    }.into_any()
+                } else {
+                    view! { <span class="tex-outline-twisty"></span> }.into_any()
+                }}
+                <button
+                    class="tex-outline-title"
+                    title=format!("{} ({})", n.text, base_name(&n.path))
+                    aria-current=move || (here.get() == Some(id)).then_some("location")
+                    on:click=move |_| open_entry(id)
+                >{n.text.clone()}</button>
+            </div>
+        }
     };
     let files = move || {
         let files = outline.with(|o| o.files.clone());
@@ -442,14 +620,26 @@ pub fn OutlinePanel(doc: Rc<Doc>, cursor: RwSignal<u32>, go: Rc<dyn Fn(String, u
     };
     let d_x = doc.clone();
     view! {
-        <aside class="tex-outline" node_ref=panel aria-label="Contents and files of the document" hidden=move || !open.get()>
+        <aside class="tex-outline" node_ref=panel aria-label="Outline and files of the document" hidden=move || !open.get()>
             <div class="tex-outline-head">
-                <button class="tex-tab" class:active=move || !show_files.get() on:click=move |_| tab(false)>"Contents"</button>
+                <button class="tex-tab" class:active=move || !show_files.get() on:click=move |_| tab(false)>"Outline"</button>
                 <button class="tex-tab" class:active=move || show_files.get() on:click=move |_| tab(true)>"Files"</button>
                 <span class="grow"></span>
                 <button class="icon-btn small" title="Close" aria-label="Close" inner_html=icon("x", "") on:click=move |_| d_x.toggle_outline()></button>
             </div>
-            <div class="tex-outline-list" hidden=move || show_files.get()>{contents}</div>
+            <button
+                class="tex-outline-fold"
+                hidden=move || show_files.get()
+                aria-expanded=move || if closed.get() { "false" } else { "true" }
+                on:click=move |_| {
+                    closed.update(|c| *c = !*c);
+                    crate::util::storage_set("ndTexOutlineFolded", if closed.get_untracked() { "1" } else { "0" });
+                }
+            ><span class="tex-outline-twisty" class:open=move || !closed.get() inner_html=icon("chevron", "")></span>"File outline"</button>
+            <div class="tex-outline-list" node_ref=list role="list" aria-label="File outline" hidden=move || show_files.get() || closed.get()>
+                <For each=move || rows.get() key=|n| n.clone() children=row/>
+                {move || (outline.with(|o| !o.files.is_empty() && o.items.is_empty())).then(|| view! { <p class="tex-outline-empty">"No sections yet"</p> })}
+            </div>
             <div class="tex-outline-list" hidden=move || !show_files.get()>{files}</div>
         </aside>
     }

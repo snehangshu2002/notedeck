@@ -29,6 +29,7 @@ pub mod html;
 pub mod latex;
 mod latex_bar;
 mod latex_doc;
+mod latex_find;
 mod latex_keys;
 mod latex_ui;
 pub mod markdown;

@@ -38,6 +38,8 @@ extern "C" {
     fn focus(this: &EditorCore);
     #[wasm_bindgen(method, js_name = revealLine)]
     fn reveal_line(this: &EditorCore, line: u32);
+    #[wasm_bindgen(method, js_name = revealPlace)]
+    fn reveal_place(this: &EditorCore, line: u32, col: u32, len: u32);
     #[wasm_bindgen(method, js_name = getCursorLine)]
     fn get_cursor_line(this: &EditorCore) -> u32;
     #[wasm_bindgen(method, js_name = getSelectionText)]
@@ -320,6 +322,13 @@ impl EditorHandle {
     pub fn reveal_line(&self, line: u32) {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.reveal_line(line);
+        }
+    }
+
+    /// `reveal_line` with the cursor on a word of the line (UTF-16 columns).
+    pub fn reveal_place(&self, line: u32, col: u32, len: u32) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.reveal_place(line, col, len);
         }
     }
 

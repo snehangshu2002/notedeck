@@ -62,6 +62,7 @@ struct Parked {
     /// The bar as it was, so it doesn't flicker either.
     project: Option<LatexProject>,
     chip: ChipState,
+    outline: LatexOutline,
 }
 
 pub fn dir_of(path: &str) -> &str {
@@ -89,7 +90,7 @@ fn take_parked(root: u32, path: &str) -> Option<Parked> {
     })
 }
 
-fn park(root: u32, shown: Shown, pdf: ParkedPdf, project: Option<LatexProject>, chip: ChipState) {
+fn park(root: u32, shown: Shown, pdf: ParkedPdf, project: Option<LatexProject>, chip: ChipState, outline: LatexOutline) {
     let id = PARK_ID.with(|i| {
         i.set(i.get() + 1);
         i.get()
@@ -97,7 +98,7 @@ fn park(root: u32, shown: Shown, pdf: ParkedPdf, project: Option<LatexProject>, 
     PARKED.with(|p| {
         let mut p = p.borrow_mut();
         p.retain(|x| x.root != root || x.shown.main != shown.main);
-        p.push(Parked { id, root, shown, pdf, project, chip });
+        p.push(Parked { id, root, shown, pdf, project, chip, outline });
         if p.len() > MAX_PARKED {
             p.remove(0);
         }
@@ -122,6 +123,11 @@ fn store_view(root: u32, main: &str, view: &str) {
     storage_set(VIEWS_KEY, &serde_json::Value::Object(all).to_string());
 }
 
+/// The outline is shown unless it was turned off.
+fn outline_wanted() -> bool {
+    storage_get("ndTexOutline").as_deref() != Some("0")
+}
+
 pub struct Doc {
     pub ctx: ViewerCtx,
     pub pdf: PdfHandle,
@@ -133,6 +139,9 @@ pub struct Doc {
     pub has_pdf: RwSignal<bool>,
     pub outline: RwSignal<LatexOutline>,
     pub outline_open: RwSignal<bool>,
+    /// The outline has no room beside the text and would lie over it.
+    outline_over: Cell<bool>,
+    outline_seq: Cell<u32>,
     shown: RefCell<Option<Shown>>,
     /// Text of the editor when it isn't saved; None when the file on disk is current.
     unsaved: RefCell<Rc<dyn Fn() -> Option<String>>>,
@@ -156,7 +165,9 @@ impl Doc {
             problems: Problems::new(),
             has_pdf: RwSignal::new(false),
             outline: RwSignal::new(LatexOutline::default()),
-            outline_open: RwSignal::new(storage_get("ndTexOutline").as_deref() == Some("1")),
+            outline_open: RwSignal::new(outline_wanted()),
+            outline_over: Cell::new(false),
+            outline_seq: Cell::new(0),
             shown: RefCell::new(None),
             unsaved: RefCell::new(Rc::new(|| None)),
             on_problems: RefCell::new(Rc::new(|_| {})),
@@ -169,6 +180,7 @@ impl Doc {
             // Until the backend answers; `% !TEX root` and the like belong to the other file.
             me.project.set(p.project.map(|p| LatexProject { included: true, standalone: false, include_line: None, ..p }));
             me.chip.restore(p.chip);
+            me.outline.set(p.outline);
             me.has_pdf.set(true);
         }
         {
@@ -188,7 +200,7 @@ impl Doc {
                 let shown = me.shown.borrow_mut().take();
                 if let Some(s) = shown {
                     let project = me.project.try_get_untracked().flatten().filter(|p| p.main.as_ref() == Some(&s.main));
-                    park(me.ctx.root, s, p, project, me.chip.state());
+                    park(me.ctx.root, s, p, project, me.chip.state(), me.outline.try_get_untracked().unwrap_or_default());
                 }
             });
         }
@@ -349,6 +361,8 @@ impl Doc {
     /// Compile the document, with the unsaved text of the open file.
     pub async fn compile(self: Rc<Self>, full: bool) {
         let my = self.next();
+        // The outline follows the text without waiting for the build.
+        self.refresh_outline();
         let first = first_run_pending().await;
         self.chip.busy(if first { FIRST_RUN_TEXT } else { "Compiling…" });
         let path = self.path();
@@ -417,26 +431,48 @@ impl Doc {
         }
     }
 
-    pub fn refresh_outline(&self) {
+    pub fn refresh_outline(self: &Rc<Self>) {
         if self.outline_open.try_get_untracked() != Some(true) {
             return;
         }
         let args = json!({ "root": self.ctx.root, "path": self.path(), "content": self.unsaved() });
         let out = self.outline;
+        let my = self.outline_seq.get() + 1;
+        self.outline_seq.set(my);
+        let me = self.clone();
         spawn_local(async move {
             if let Ok(o) = invoke::<_, LatexOutline>("latex_outline", &args).await {
-                if out.try_with_untracked(|old| *old != o) == Some(true) {
+                // A newer request has the newer text.
+                if me.outline_seq.get() == my && out.try_with_untracked(|old| *old != o) == Some(true) {
                     out.try_set(o);
                 }
             }
         });
     }
 
-    pub fn toggle_outline(&self) {
+    pub fn toggle_outline(self: &Rc<Self>) {
         let on = !self.outline_open.get_untracked();
         self.outline_open.set(on);
-        storage_set("ndTexOutline", if on { "1" } else { "0" });
+        // Over the text it is only open for a moment: that says nothing about wide panes.
+        if !self.outline_over.get() {
+            storage_set("ndTexOutline", if on { "1" } else { "0" });
+        }
         self.refresh_outline();
+    }
+
+    /// The pane has become too narrow for the outline beside the text, or wide enough again.
+    pub fn set_outline_over(self: &Rc<Self>, over: bool) {
+        if self.outline_over.replace(over) != over {
+            let on = !over && outline_wanted();
+            if self.outline_open.try_get_untracked().is_some_and(|old| old != on) {
+                self.outline_open.set(on);
+                self.refresh_outline();
+            }
+        }
+    }
+
+    pub fn outline_over(&self) -> bool {
+        self.outline_over.get()
     }
 
     /// Choose the main file (None: automatic; the file itself: "this file only").

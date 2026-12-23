@@ -91,6 +91,34 @@ export class EditorCore {
     this.handle?.revealLine(line);
   }
 
+  /** Like revealLine, with the cursor on the `len` characters at `col`, which are marked too. */
+  revealPlace(line, col, len) {
+    this.revealLine(line);
+    const v = this.view;
+    if (!v || !len) return;
+    const l = v.state.doc.line(Math.max(1, Math.min(v.state.doc.lines, line)));
+    const from = Math.min(l.to, l.from + col);
+    const to = Math.min(l.to, from + len);
+    v.dispatch({ selection: { anchor: from }, effects: v.constructor.scrollIntoView(from, { y: "center" }) });
+    // Drawn once the scrolling is done.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!this.handle || to > v.state.doc.length) return;
+      const a = v.coordsAtPos(from, 1);
+      const b = v.coordsAtPos(to, -1);
+      if (!a || !b) return;
+      const el = v.scrollDOM;
+      const r = el.getBoundingClientRect();
+      const mark = document.createElement("div");
+      mark.className = "synctex-mark";
+      const width = Math.abs(a.top - b.top) < 2 ? b.right - a.left : 12; // the word may wrap
+      Object.assign(mark.style, { left: `${a.left - r.left + el.scrollLeft - 2}px`, top: `${a.top - r.top + el.scrollTop - 1}px`, width: `${width + 4}px`, height: `${a.bottom - a.top + 2}px` });
+      this.mark?.remove();
+      this.mark = mark;
+      el.appendChild(mark);
+      setTimeout(() => mark.remove(), 1600);
+    }));
+  }
+
   getCursorLine() {
     return this.handle ? this.handle.getCursorLine() : 1;
   }
