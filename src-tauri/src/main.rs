@@ -32,6 +32,7 @@ mod nbrun;
 mod notebook;
 mod office_write;
 mod open;
+mod pdfpages;
 mod pdftext;
 #[cfg(target_os = "linux")]
 mod pinch;
