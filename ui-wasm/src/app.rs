@@ -30,6 +30,7 @@ pub fn App() -> impl IntoView {
     crate::keys::install(store);
     crate::clipboard::install(store);
     crate::viewstate::install(store);
+    crate::updates::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
     // Bulk changes and task edits leave a file with unsaved text in any window alone.
@@ -85,6 +86,7 @@ pub fn App() -> impl IntoView {
         <datalist id="tag-options">
             {move || store.overview.with(|o| o.tags.clone()).into_iter().map(|(t, _)| view! { <option value=t></option> }).collect_view()}
         </datalist>
+        <crate::updates::NewsPanel/>
         <Overlays/>
     }
 }

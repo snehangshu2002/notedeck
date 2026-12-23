@@ -108,6 +108,13 @@ html:not(.js) #theme{display:none}
 .lift:hover{transform:translate(-3px,-3px);box-shadow:var(--stamp-lg)}
 .num{font:500 11.5px/1.5 var(--mono);color:var(--muted);letter-spacing:.06em}
 
+/* Command with a copy button */
+.cmd{position:relative;margin:14px 0 18px;border:1.5px solid var(--ink);border-radius:12px;background:var(--bg-2);overflow:hidden}
+.cmd pre{margin:0;padding:52px 16px 16px;overflow-x:auto;font-size:13.5px;line-height:1.75}
+.cmd pre:focus-visible{outline-offset:-4px;border-radius:12px}
+.copy{position:absolute;right:10px;top:10px;min-height:32px;padding:3px 14px;border:1.5px solid var(--ink);border-radius:99px;background:var(--card);font-size:12px;font-weight:500;cursor:pointer}
+.copy:hover{background:var(--accent);color:var(--on-accent)}
+
 /* Footer */
 .foot{border-top:var(--outline);background:var(--bg-2);padding:56px 0 40px;margin-top:72px}
 .foot-grid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:36px}

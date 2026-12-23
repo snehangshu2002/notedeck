@@ -1,0 +1,82 @@
+# Changelog
+
+What changed in each version of NoteDeck, newest first.
+
+## Unreleased
+
+### Updates
+
+- NoteDeck now tells you when a newer version is out. It checks shortly after it starts and every 12 hours, and sends nothing about you or your notes. **Settings > Updates** shows your version, has **Check now**, and can switch the checks off.
+- With the Windows `-setup.exe` and the Linux AppImage, the update is downloaded in the background and its signature is checked. Then **Relaunch to update** appears at the bottom of the sidebar: one click saves your open notes, installs the update and opens NoteDeck again.
+- With apt or the `.deb` on Linux, **Update available** at the bottom of the sidebar opens a page with the command to run.
+- With the Windows `.msi` and packages of other distributions, you get a notice with a link to the release page.
+- **What's new** at the top right shows the version and its changes.
+
+### AI clients
+
+- Claude Desktop, Claude Code, Cursor, VS Code and other AI clients can work on your libraries. This is off until you switch it on in **Settings > AI access**, where you choose what each library allows.
+
+### LaTeX
+
+- Suggestions while you type: commands, environments, labels, citations and your own macros. A `/` opens a menu of things to insert.
+- A file outline that folds, with the abstract, and marks the section you are editing.
+- With the source and PDF side by side, click a word in the PDF to go to it in the source.
+- You can select and copy text from the PDF. With the source beside it, the source shows the same place.
+- As on Overleaf, you now get a PDF with the errors listed when the engine can go on after them. When no PDF can be made, the last one stays.
+- More room for the document: the tags of a LaTeX file are now beside the tabs.
+
+### Also new
+
+- Folders and files are easier to tell apart in the sidebar.
+- PDF highlights keep the text dark. A note on a highlight has a small mark you can hover, and `Enter` or **Save** stores it.
+- Pinch on a touchpad to zoom on Linux.
+
+### Windows setup
+
+- The Windows installer has a new design.
+
+## 0.3.1 (2026-12-23)
+
+### A new look
+
+- A top bar holds your libraries, **New note** and **Search**, and a status bar shows where you are and whether your text is saved.
+- A black dark theme, and file type icons in the file tree.
+- A reworked sidebar, search, settings, dialogs and folder view.
+
+### Planning and daily work
+
+- **Tasks** and **Calendar** pages that collect the checkboxes and due dates from your notes.
+- Optional Google Tasks and Google Calendar sync, with notes for meetings and reminders.
+- Daily notes, templates and quick capture.
+
+### Writing, searching and organizing
+
+- Paste or drop pictures into notes.
+- Export notes and notebooks to HTML or Word, print, and copy or save diagrams.
+- Search for exact phrases and with `OR` and `NOT`, match case or whole words, and save searches.
+- Find and replace in all files, and rename or merge a tag everywhere, both with a preview and Undo.
+
+### Working with others and on servers
+
+- Open a folder on another computer over SSH, and edit the same file together with named cursors.
+- A Git panel for changes, commits, pull and push.
+
+### Keeping your work safe
+
+- Version history for the files you change in NoteDeck.
+- Unsaved text is offered again after a crash.
+- Many fixes for security and for cases where text or files could be lost.
+
+### Other improvements
+
+- Preview tabs, more tab actions, and moving a tab to its own window.
+- PDFs open again at the same page and zoom.
+- One PDF for each LaTeX project, also when you edit an included file.
+- Better keyboard, mouse and column handling in spreadsheets, and a clearer link graph.
+- Less memory use.
+- A renamed file keeps its extension, and LaTeX on Windows no longer reports a harmless Fontconfig error.
+
+### Removed and changed
+
+- The Kanban board view was removed. Files, Table and Gallery views remain.
+- On Linux there is now an apt repository, and the package is called `notedeck`.

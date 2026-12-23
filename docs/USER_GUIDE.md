@@ -11,7 +11,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
 > **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
-> [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
+> [Updates](#updates), [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
 > foldable file outline and the plain click in the PDF. The pictures don't show them yet.
 
 ## Contents
@@ -33,7 +33,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 15. [Keeping your work safe](#15-keeping-your-work-safe)
 16. [Source control with Git](#16-source-control-with-git)
 17. [Folders on another computer (SSH)](#17-folders-on-another-computer-ssh)
-18. [Settings](#18-settings)
+18. [Settings](#18-settings), with [Updates](#updates)
 19. [Keyboard shortcuts](#19-keyboard-shortcuts)
 20. [Where your data is kept](#20-where-your-data-is-kept)
 21. [Problems and answers](#21-problems-and-answers)
@@ -1275,6 +1275,25 @@ tasks, daily notes and the version history. Creating PDFs needs LaTeX, like LaTe
   change files outside your libraries, so leave it off unless you trust the client. Without it, formulas in PDFs made from
   Markdown appear as text.
 
+### Updates
+
+NoteDeck asks GitHub shortly after it starts, and then every 12 hours, whether there is a newer version. It sends nothing
+about you or your notes, and when you are offline nothing happens. **Settings > Updates** shows your version, has
+**Check now**, and has a switch that turns the automatic checks off.
+
+What you do next depends on how you installed NoteDeck:
+
+| Installed with | What happens |
+|---|---|
+| Windows `-setup.exe`, or the Linux AppImage | The update is downloaded in the background and its signature is checked. Then **Relaunch to update** appears at the bottom of the sidebar. Click it: your open notes are saved, the update is installed and NoteDeck opens again. |
+| apt or the `.deb` on Linux | **Update available** appears at the bottom of the sidebar. It opens [a page with the command](https://snehangshu2002.github.io/notedeck/update.html). Once you have run it, the button becomes **Relaunch**. |
+| Windows `.msi`, or a package of another distribution | You see a notice with a link to the release page. |
+
+The **What's new** button at the top right shows the version and its changes.
+
+> Version 0.3.1 and older have no update check. Update them once by hand: install the newest version as described in
+> [Install](#install).
+
 ---
 
 ## 19. Keyboard shortcuts
@@ -1356,8 +1375,9 @@ Press `F1` in the app to see this list.
 **Syncing with Dropbox, OneDrive or Syncthing:** sync your files, but exclude the folder `.notedeck`. It holds a database that
 sync programs can damage. Tags and companion notes then stay on each computer.
 
-**Internet:** NoteDeck works offline. It goes online only for something you use: LaTeX packages, setting up Python, Git, SSH,
-Google, or a web page that loads something from the internet. AI clients that you connect have their own connection: see
+**Internet:** NoteDeck works offline. It checks for new versions, which you can switch off in [Updates](#updates) (with
+the Windows `-setup.exe` and the AppImage it also downloads them). Otherwise it goes online only for something you use:
+LaTeX packages, setting up Python, Git, SSH, Google, or a web page that loads something from the internet. AI clients that you connect have their own connection: see
 [AI access](#ai-access).
 
 ---

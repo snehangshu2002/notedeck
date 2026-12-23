@@ -91,7 +91,7 @@ in one place, without importing or converting anything.
 | Platform | Installer | Notes |
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Single file, without automatic updates |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Single file; you install new versions yourself |
 | **Linux** (any distribution) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64-setup.exe) | Recommended installer |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64_en-US.msi) | For managed / silent installs |
@@ -109,6 +109,15 @@ sudo apt update && sudo apt install notedeck
 
 New versions then arrive with `sudo apt update && sudo apt upgrade`. If you installed 0.3.0 or older
 from a `.deb`, apt replaces that package (`note-deck`) with `notedeck`.
+
+### Updates
+
+Versions newer than 0.3.1 check GitHub for a new release shortly after start and every 12 hours, without
+sending anything about you or your notes. You can switch this off in **Settings > Updates**. The Windows
+`-setup.exe` and the AppImage download the update and ask you to relaunch; an apt or `.deb` install shows
+[the command to run](https://snehangshu2002.github.io/notedeck/update.html); the `.msi` and other packages
+link to the release page. Update 0.3.1 and older once by hand. Changes are listed in the
+[changelog](CHANGELOG.md).
 
 ### Other ways to install
 
@@ -457,6 +466,7 @@ src-tauri/src/
   sheets.rs     spreadsheets: read (calamine), write back (umya-spreadsheet, csv/tsv)
   latex.rs      LaTeX compiles (Tectonic or installed TeX), log parsing
   synctex.rs    source ↔ PDF position mapping
+  updates.rs    new versions: the check, the download, and the relaunch
   export.rs     HTML and Word export, the print page
   theme.rs      custom themes
   convert.rs    LibreOffice → PDF conversion (optional, cached)

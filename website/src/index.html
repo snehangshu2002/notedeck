@@ -134,7 +134,7 @@
 <section class="section wrap" id="privacy">
   <div class="head reveal"><span class="stamp">06 · Privacy</span>
     <h2>Your files stay <em class="serif">yours.</em></h2>
-    <p>NoteDeck needs no account and no cloud. It goes online only for something you use, such as Git, SSH, Google sync or a LaTeX package.</p></div>
+    <p>NoteDeck needs no account and no cloud. It goes online to check for new versions, which you can turn off, and for something you use, such as Git, SSH, Google sync or a LaTeX package.</p></div>
   <div class="grid3">
     <article class="card tilt lift reveal"><p class="num">A / Open formats</p><h3>Plain files, plain folders</h3><p>Nothing is locked in a database. Keep using your other editors, Git or backups on the same folder.</p></article>
     <article class="card tilt lift reveal" style="--d:80ms"><p class="num">B / Safe saving</p><h3>It asks before overwriting</h3><p>If a file changed on disk while you were editing, you can compare, load the other version or keep yours.</p></article>
@@ -174,9 +174,7 @@
       <p class="fine">The installers aren't code-signed yet, so SmartScreen may warn you. Choose <b>More info</b>, then <b>Run anyway</b>.</p></article>
     <article class="card dl reveal" style="--d:80ms"><h3>Linux</h3><p>64-bit</p>
       <div class="apt"><p><b>Ubuntu 24.04+, Debian 13+ and Mint:</b> install with apt, and get updates with <code>apt upgrade</code>.</p>
-        <div class="cmd"><button class="copy" id="copy-apt" type="button" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd">curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg &gt;/dev/null
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehangshu2002.github.io/notedeck stable main" | sudo tee /etc/apt/sources.list.d/notedeck.list
-sudo apt update &amp;&amp; sudo apt install notedeck</code></pre></div>
+        <div class="cmd"><button class="copy" type="button" data-copy="apt-cmd" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd"><!--APT--></code></pre></div>
         <p>Or download a file:</p></div>
       <ul><li><code>amd64.deb</code> Debian, Ubuntu, Mint</li><li><code>amd64.AppImage</code> Other distributions</li></ul>
       <a class="btn btn-accent" href="https://github.com/snehangshu2002/notedeck/releases/latest">Get NoteDeck for Linux <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>

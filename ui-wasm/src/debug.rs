@@ -8,7 +8,7 @@
 //! - `jump(index)`            outline heading jump through the viewer's API
 //! - `openSearch()`, `closeSearch()`, `revealInTree(root, path)`, `toggleNotes(on)`,
 //!   `openTag(tag)`, `closeTab(i)`, `back()`, `forward()`, `home()`
-//! - `openSettings()`, `openGoogleSettings()`, `openTasks()`, `openCalendar()`, `googleQuestions()`
+//! - `openSettings()`, `openUpdateSettings()`, `openGoogleSettings()`, `openTasks()`, `openCalendar()`, `googleQuestions()`
 //! - `openHistory(root, path, note)`  the version history of a file or its companion note
 //! - `state()`                -> JSON string of the main store values
 
@@ -183,6 +183,7 @@ pub fn install(store: Store) {
     export!(&obj, "openSettings", dyn Fn(), move || {
         wasm_bindgen_futures::spawn_local(async move { store.open_settings().await });
     });
+    export!(&obj, "openUpdateSettings", dyn Fn(), move || store.open_settings_at("updates"));
     export!(&obj, "openGoogleSettings", dyn Fn(), move || store.open_settings_at("google"));
     export!(&obj, "openTasks", dyn Fn() -> js_sys::Promise, move || promise(async move {
         store.open_tasks().await;

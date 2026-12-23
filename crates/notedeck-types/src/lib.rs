@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod daily;
 pub mod google;
+pub mod updates;
 
 mod bulk;
 pub use bulk::*;
@@ -154,6 +155,12 @@ pub struct Config {
     /// AI clients may run notebook cells and compile LaTeX.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mcp_run_code: bool,
+    /// Don't look for new versions of NoteDeck by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub update_check_off: bool,
+    /// The version whose news the user has seen.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub seen_version: String,
 }
 
 /// What AI clients may do in a library (`Config::mcp_access`). A library without an entry is closed to them.
@@ -313,6 +320,8 @@ impl Default for Config {
             mcp_enabled: false,
             mcp_access: Vec::new(),
             mcp_run_code: false,
+            update_check_off: false,
+            seen_version: String::new(),
         }
     }
 }

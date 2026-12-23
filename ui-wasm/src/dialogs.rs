@@ -488,7 +488,7 @@ fn focus_first_field() {
 
 /// A dialog, the version history or the settings is open (the global shortcuts wait).
 pub fn modal_open() -> bool {
-    ui().modal.get_untracked().is_some() || crate::versions::is_open() || crate::settings::is_open()
+    ui().modal.get_untracked().is_some() || crate::versions::is_open() || crate::settings::is_open() || crate::updates::is_open()
 }
 
 fn finish_modal(btn: Option<&Btn>) {
@@ -548,6 +548,8 @@ pub fn cancel_modal() {
         finish_modal(None);
     } else if crate::versions::is_open() {
         crate::versions::close();
+    } else if crate::updates::is_open() {
+        crate::updates::close();
     } else {
         crate::settings::close();
     }

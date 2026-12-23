@@ -227,6 +227,11 @@ impl KernelManager {
         Ok(id)
     }
 
+    /// How many kernels are running.
+    pub fn count(&self) -> usize {
+        self.kernels.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Synchronously kill every running kernel and clean up connection files.
     /// Intended for `RunEvent::Exit`.
     pub fn shutdown_all(&self) {

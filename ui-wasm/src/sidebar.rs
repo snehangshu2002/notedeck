@@ -148,6 +148,7 @@ pub fn ActivityRail() -> impl IntoView {
             </div>
             <div class="rail-spacer"></div>
             <div class="rail-group">
+                <crate::updates::RailUpdate/>
                 <div class="rail-sep"></div>
                 <button class="rail-btn" id="rail-favorites" title="Favorites" aria-label="Favorites" aria-haspopup="menu" hidden=hidden("favorites")
                     on:click=move |ev| rail_list(store, &ev, RailList::Favorites)>{icon_view("star", "")}</button>
@@ -337,6 +338,7 @@ pub fn Sidebar() -> impl IntoView {
             <div id="side-ssh" class="side-pane" hidden=move || store.side_pane.with(|p| p != "ssh")>
                 <crate::ssh_panel::SshPanel/>
             </div>
+            <crate::updates::UpdateCard/>
         </aside>
         <Resizer/>
     }

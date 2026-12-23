@@ -1,0 +1,15 @@
+/* The update page. Tokens and shared components are in site.css. */
+.update{width:min(100% - 40px,760px);margin-inline:auto;padding-top:36px;overflow-wrap:break-word}
+.update h1{font-size:clamp(40px,7vw,64px);margin-bottom:36px}
+.update h2{font-size:23px;margin-bottom:10px;letter-spacing:-.025em;line-height:1.2}
+.update h3{font-size:18px;margin:26px 0 8px;letter-spacing:-.02em}
+.update p,.update li{color:var(--muted)}
+.update b,.update code{color:var(--ink)}
+.update .card{padding:28px 26px;margin-bottom:28px}
+.update .card .cmd:last-child{margin-bottom:0}
+.update a{color:var(--accent-text);text-underline-offset:4px}
+.update ul{margin:8px 0 0;padding-left:20px}
+.update li{margin:6px 0}
+.changes{padding-top:28px}
+.changes .fine{font-size:13.5px}
+@media(max-width:480px){.update .card{padding:22px 18px}}

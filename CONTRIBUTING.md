@@ -95,9 +95,10 @@ can't be merged.
 
 1. **Offline by default.** NoteDeck must never load fonts, scripts or anything else from the
    network. Third-party code is vendored under `ui/vendor/` with its version and license noted in
-   the README. Google sync is the only feature where NoteDeck itself calls a web service: it is
-   optional, runs from Rust only (the UI never sees a token), and nothing is contacted until the
-   user connects.
+   the README. NoteDeck itself calls a web service for two things only, both from Rust: Google
+   sync, which is optional (the UI never sees a token, and nothing is contacted until the user
+   connects), and the update check, which reads `latest.json` of the newest GitHub release, sends
+   nothing about the user, and can be turned off.
 2. **Path safety.** Paths from the UI are always `(root, relative path)`. Turn them into
    filesystem paths only through `AppState::resolve` / `state::safe_join`, which reject `..`
    and symlinks that escape the library. Never `root.join(rel)` directly.
@@ -141,6 +142,16 @@ Maintainers release by bumping the version in `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml` and `ui-wasm/Cargo.toml`, then pushing a `v*` tag. GitHub Actions builds
 the Linux and Windows installers and publishes the GitHub Release automatically. The download
 links in the README point at a specific version and should be updated at the same time.
+
+In `CHANGELOG.md`, rename `## Unreleased` to `## 1.2.3 (2027-01-31)` in the same commit: the app
+shows that text in "What's new", and the release page uses it. The workflow stops at once if the
+section, the version or the update key is missing.
+
+Installed copies find a release through its `latest.json`, and install a Windows setup or an
+AppImage only if it was signed with the key whose public half is in `src-tauri/tauri.conf.json`.
+The owner of the repository makes that key once with `scripts/setup-update-key.sh`. Without the
+private key no installed copy ever accepts another update, so keep a backup. The pictures of the
+Windows setup come from `scripts/build-installer-art.py`.
 
 ## License
 

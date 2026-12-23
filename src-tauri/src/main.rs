@@ -56,6 +56,7 @@ mod tasks;
 mod texroot;
 mod theme;
 mod unsaved;
+mod updates;
 mod state;
 mod views;
 mod watcher;
@@ -87,6 +88,7 @@ fn main() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("notefile", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             std::thread::spawn(move || responder.respond(protocol::handle(&app, &request)));
@@ -114,6 +116,7 @@ fn main() {
             // After `desktop::start`, which takes the app lock it asks about.
             google::commands::start(app.handle().clone());
             reminders::start(app.handle().clone());
+            updates::start(app.handle());
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -314,6 +317,13 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        updates::update_status,
+        updates::update_check,
+        updates::update_set_automatic,
+        updates::update_news_seen,
+        updates::update_relaunch,
+        updates::update_settled,
+        updates::update_page,
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
@@ -504,6 +514,13 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        updates::update_status,
+        updates::update_check,
+        updates::update_set_automatic,
+        updates::update_news_seen,
+        updates::update_relaunch,
+        updates::update_settled,
+        updates::update_page,
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
@@ -514,10 +531,7 @@ fn main() {
         .expect("error while building NoteDeck");
     app.run(|handle, event| {
         match event {
-            tauri::RunEvent::Exit => {
-                handle.state::<kernel::KernelManager>().shutdown_all();
-                handle.state::<collab::Collab>().shutdown();
-            }
+            tauri::RunEvent::Exit => end_children(handle),
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
                 handle.state::<kernel::KernelManager>().shutdown_window(&label);
                 handle.state::<unsaved::Unsaved>().set(&label, None);
@@ -525,6 +539,12 @@ fn main() {
             _ => {}
         }
     });
+}
+
+/// Stop what must not outlive the app.
+fn end_children(app: &tauri::AppHandle) {
+    app.state::<kernel::KernelManager>().shutdown_all();
+    app.state::<collab::Collab>().shutdown();
 }
 
 /// WebKit gives some of its threads realtime priority. Linux then allows them 0.2 s of work without

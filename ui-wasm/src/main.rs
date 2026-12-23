@@ -39,6 +39,7 @@ mod tasks;
 mod tauri;
 mod theme;
 mod toolbar;
+mod updates;
 mod util;
 mod versions;
 mod viewers;

@@ -5,7 +5,8 @@
     python website/build.py                      # the site
     python website/build.py --standalone OUT.html  # also the guide as one self-contained file
 
-The documentation comes from docs/USER_GUIDE.md and docs/screenshots/guide: edit those, not dist.
+The documentation comes from docs/USER_GUIDE.md and docs/screenshots/guide, and the changes on the
+update page from CHANGELOG.md: edit those, not dist.
 """
 import argparse
 import base64
@@ -45,7 +46,8 @@ TOUR = [
 FAQ = [
     ("Is NoteDeck really free?", "Yes. It is open source under the MIT license, with no paid version and no account."),
     ("Where are my notes stored?", "In your own folders, as ordinary files. NoteDeck adds a hidden <code>.notedeck</code> folder to each library for its search index, companion notes and highlights."),
-    ("Does it work offline?", "Yes. It goes online only for something you use: Git, SSH, Google sync, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
+    ("Does it work offline?", "Yes. Versions newer than 0.3.1 check for a new version now and then, which you can turn off in <b>Settings &gt; Updates</b>. Otherwise NoteDeck goes online only for something you use: Git, SSH, Google sync, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
+    ("How do I get updates?", 'Versions newer than 0.3.1 tell you when there is one. Version 0.3.1 and older have no update check, so update those once by hand. See <a href="update.html">how to update</a>.'),
     ("Do I need to install LaTeX or Python?", "LaTeX works without a separate installation; the first document downloads the packages it needs. To run notebooks you need Python with <code>ipykernel</code>, or NoteDeck can set it up through uv."),
     ("Can I edit Word and PowerPoint files?", "No, these open read-only. You can read, search, tag and annotate them, and open them in your usual program to edit."),
     ("Is there a macOS version?", "No. There are installers for Windows 10/11 and 64-bit Linux."),
@@ -68,9 +70,8 @@ def shot_img(name, alt, lazy=True):
     return f'<img src="img/guide/{name}.png" alt="{html.escape(alt, quote=True)}" width="{w}" height="{h}"{load}>'
 
 
-def shell(page, *, docs):
-    """Puts the shared parts into a page."""
-    home = "index.html" if docs else ""
+def shell(page, *, home="", docs=False):
+    """Puts the shared parts into a page. `home` is the home page as seen from this one."""
     for part in ("theme", "icons", "nav", "foot"):
         text = read(SRC / "parts" / f"{part}.html")
         if part in ("nav", "foot"):
@@ -94,7 +95,39 @@ def home_page():
     for mark, text in {"HERO": read(SRC / "parts/hero.html"), "MARQUEE": strip + strip.replace("<ul>", '<ul aria-hidden="true">'),
                        "TABS": "".join(tabs), "PANELS": "\n".join(panels), "FAQ": faq}.items():
         page = page.replace(f"<!--{mark}-->", text)
-    return shell(page, docs=False)
+    return shell(page.replace("<!--APT-->", read(SRC / "parts/apt.html").strip()))
+
+
+def inline(text):
+    """The Markdown that CHANGELOG.md uses inside a line: **bold** and `code`."""
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text, quote=False))
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+
+
+def latest_changes():
+    """The newest released version in CHANGELOG.md as HTML. "Unreleased" has no number, so it is passed over."""
+    m = re.search(r"^## (\d\S*) \((\d{4}-\d\d-\d\d)\)\n(.*?)(?=^## |\Z)", read(HERE.parent / "CHANGELOG.md"), re.M | re.S)
+    assert m, "no released version was found in CHANGELOG.md"
+    version, date, text = m.groups()
+    out, items = [f'<h2>New in {version}</h2><p class="fine"><time datetime="{date}">{date}</time></p>'], []
+    for line in [*text.splitlines(), ""]:
+        if line.startswith("- "):
+            items.append(f"<li>{inline(line[2:])}</li>")
+            continue
+        if items:
+            out.append("<ul>" + "".join(items) + "</ul>")
+            items = []
+        if line.startswith("### "):
+            out.append(f"<h3>{inline(line[4:])}</h3>")
+        elif line.strip():
+            out.append(f"<p>{inline(line)}</p>")
+    return "\n".join(out)
+
+
+def update_page():
+    page = read(SRC / "update.html")
+    page = page.replace("<!--APT-->", read(SRC / "parts/apt.html").strip()).replace("<!--CHANGES-->", latest_changes())
+    return shell(page, home="index.html")
 
 
 def guide(apt_online):
@@ -174,7 +207,7 @@ def guide(apt_online):
 
 def docs_page(apt_online):
     toc, body = guide(apt_online)
-    return shell(read(SRC / "docs.html"), docs=True).replace("<!--TOC-->", toc).replace("<!--CONTENT-->", body)
+    return shell(read(SRC / "docs.html"), home="index.html", docs=True).replace("<!--TOC-->", toc).replace("<!--CONTENT-->", body)
 
 
 def data_uri(path):
@@ -203,7 +236,8 @@ def main():
     ap.add_argument("--standalone", type=Path, metavar="OUT.html", help="also write the guide as one file")
     ap.add_argument("--apt-online", action="store_true", help="leave out the note that the apt repository isn't online yet")
     args = ap.parse_args()
-    pages = {"index.html": home_page(), "docs.html": docs_page(args.apt_online)}  # fail before touching dist
+    pages = {"index.html": home_page(), "docs.html": docs_page(args.apt_online),
+             "update.html": update_page()}  # fail before touching dist
     if DIST.exists():
         shutil.rmtree(DIST)
     for d in ("css", "js", "fonts", "img"):

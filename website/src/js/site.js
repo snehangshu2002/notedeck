@@ -58,4 +58,14 @@
     ta.remove();
     return ok;
   };
+
+  /* Command boxes: the button names the element whose text it copies. */
+  document.querySelectorAll('button[data-copy]').forEach((b) => {
+    let timer;
+    b.addEventListener('click', async () => {
+      b.textContent = await window.ndCopy(document.getElementById(b.dataset.copy).textContent) ? 'Copied' : 'Copy failed';
+      clearTimeout(timer);
+      timer = setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  });
 })();

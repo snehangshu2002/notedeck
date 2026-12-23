@@ -22,6 +22,13 @@ impl Unsaved {
         };
     }
 
+    /// The names of those files, for a message.
+    pub fn names(&self, app: &AppHandle) -> Vec<String> {
+        let windows = app.webview_windows();
+        let files = self.files(|label| windows.contains_key(label));
+        files.into_iter().map(|(_, path)| path.rsplit('/').next().unwrap_or_default().to_string()).collect()
+    }
+
     /// The files of the windows that `there` says still exist.
     fn files(&self, there: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
         let all = self.0.lock().unwrap_or_else(|e| e.into_inner());

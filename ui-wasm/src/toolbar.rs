@@ -105,6 +105,7 @@ pub fn TopBar() -> impl IntoView {
                 }}
             </div>
             <div class="top-right">
+                <crate::updates::NewsButton/>
                 <button class="pill-btn accent" id="top-new-note" title="New note (Ctrl+N)" aria-label="New note" on:click=move |_| {
                     if let Some((root, dir)) = current_folder_target(store) {
                         spawn(async move { store.new_note(root, &dir).await });

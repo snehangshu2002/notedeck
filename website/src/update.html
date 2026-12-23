@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Update NoteDeck</title>
+<meta name="description" content="How to update NoteDeck on Linux and Windows, and what is new in the latest version.">
+<link rel="icon" href="img/icon.png">
+<!--THEME-->
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/update.css">
+</head>
+<body>
+<!--ICONS-->
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+<!--NAV-->
+<main id="main" class="update">
+
+<h1>Update <em class="serif">NoteDeck</em></h1>
+
+<section class="card">
+  <h2>Linux, installed with apt</h2>
+  <p>Run this in a terminal:</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="update-cmd" aria-label="Copy the update command">Copy</button><pre tabindex="0" aria-label="Update command"><code id="update-cmd">sudo apt update &amp;&amp; sudo apt install --only-upgrade notedeck</code></pre></div>
+  <p>Then go back to NoteDeck and press <b>Relaunch</b>.</p>
+</section>
+
+<section class="card">
+  <h2>Installed the .deb by hand, or apt finds no newer version?</h2>
+  <p>Add the NoteDeck repository once, on Ubuntu 24.04+, Debian 13+ or Mint 22+ (64-bit). This also installs the newest version.</p>
+  <div class="cmd"><button class="copy" type="button" data-copy="apt-cmd" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd"><!--APT--></code></pre></div>
+</section>
+
+<section class="card">
+  <h2>Other installs</h2>
+  <ul>
+    <li><b>Windows <code>-setup.exe</code> and Linux AppImage:</b> they update themselves. Press <b>Relaunch to update</b> at the bottom of the sidebar when it appears.</li>
+    <li><b>Windows <code>.msi</code>:</b> <a href="https://github.com/snehangshu2002/notedeck/releases/latest">download the new installer</a> and run it.</li>
+    <li><b>Version 0.3.1 and older</b> have no update check. Update them once by hand.</li>
+  </ul>
+</section>
+
+<section class="changes">
+<!--CHANGES-->
+</section>
+</main>
+<!--FOOT-->
+<script src="js/site.js"></script>
+</body>
+</html>
