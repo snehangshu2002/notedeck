@@ -1,0 +1,117 @@
+name: Publish website
+
+# GitHub Pages holds one site per repository, and every deployment replaces all of it. So the
+# website and the APT repository (`sudo apt install notedeck`) are always published together here:
+# the website from main, the APT repository from the .deb of the latest release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - "docs/**"
+      - "scripts/build-apt-repo.sh"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+  # build.yml calls this after a release.
+  workflow_call:
+    secrets:
+      APT_GPG_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs a package from PyPI, so it gets no secrets: the signing key is only in the next job.
+  site:
+    if: github.repository == 'snehangshu2002/notedeck'
+    runs-on: ubuntu-24.04
+    outputs:
+      apt: ${{ steps.deb.outputs.apt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Get the .deb of the latest release
+        id: deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*_amd64.deb' --dir deb
+          package=$(dpkg-deb --field deb/*.deb Package)
+          # Up to 0.3.0 the package had another name, and `apt install notedeck` would not find it.
+          if [ "$package" = notedeck ]; then
+            echo "apt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "apt=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::The latest release has the package '$package', not 'notedeck': the APT repository is left out."
+          fi
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build the website
+        env:
+          APT: ${{ steps.deb.outputs.apt }}
+        run: |
+          pip install markdown==3.6
+          if [ "$APT" = true ]; then python website/build.py --apt-online; else python website/build.py; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: website/dist
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website-deb
+          path: deb
+          if-no-files-found: error
+
+  publish:
+    needs: site
+    runs-on: ubuntu-24.04
+    # One deployment at a time; one that has started is allowed to finish.
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: website
+          path: site
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: website-deb
+          path: deb
+
+      # A failure here stops the deployment, so that a working APT repository is never removed.
+      - name: Add the signed APT repository
+        if: needs.site.outputs.apt == 'true'
+        env:
+          APT_GPG_KEY: ${{ secrets.APT_GPG_KEY }}
+        run: bash scripts/build-apt-repo.sh deb site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v5
+        id: deploy

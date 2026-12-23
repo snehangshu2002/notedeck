@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NoteDeck: every file you study, in one notebook</title>
+<meta name="description" content="A free, open-source desktop notes library for Windows and Linux. Open Markdown, PDF, Word, Excel, PowerPoint, LaTeX and Jupyter notebooks in one window, link them and search inside all of them.">
+<meta property="og:title" content="NoteDeck: every file you study, in one notebook">
+<meta property="og:description" content="Open, link and search Markdown, PDF, Office, LaTeX and Jupyter files in one offline desktop app.">
+<meta property="og:type" content="website">
+<link rel="icon" href="img/icon.png">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<!--THEME-->
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/home.css">
+</head>
+<body>
+<!--ICONS-->
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+<!--NAV-->
+<main id="main">
+
+<section class="hero wrap" id="hero">
+  <div class="hero-copy">
+    <h1>Every file you study, in one <em class="serif">notebook<span class="under"><svg viewBox="0 0 300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M4 13C60 6 110 15 160 9S260 6 296 11"/></svg></span></em></h1>
+    <p class="lead"><strong>NoteDeck</strong> opens Markdown, PDF, Word, Excel, PowerPoint, LaTeX and Jupyter notebooks in one window. Link them, annotate them and search inside all of them, offline.</p>
+    <div class="actions">
+      <a class="btn btn-accent" href="#download"><svg aria-hidden="true"><use href="#i-down"/></svg>Download free</a>
+      <a class="btn" href="https://github.com/snehangshu2002/notedeck"><svg aria-hidden="true"><use href="#i-star"/></svg>Star on GitHub</a>
+      <a class="plain" href="docs.html">Read the guide</a>
+    </div>
+    <p class="fine">Free and MIT licensed. Windows 10/11 and Linux.</p>
+  </div>
+  <div class="hero-art">
+    <!--HERO-->
+    <button class="replay" id="replay-hero" type="button"><svg aria-hidden="true"><use href="#i-replay"/></svg>Replay</button>
+  </div>
+</section>
+
+<section class="strip" aria-label="Supported file formats">
+  <div class="marquee"><!--MARQUEE--></div>
+  <button class="pause" id="pause" type="button" aria-pressed="false" aria-label="Pause moving elements"><svg class="p-on" aria-hidden="true"><use href="#i-pause"/></svg><svg class="p-off" aria-hidden="true"><use href="#i-play"/></svg></button>
+</section>
+
+<section class="section wrap" id="how">
+  <div class="head reveal"><span class="stamp">01 · How it works</span>
+    <h2>Pick a folder.<br><em class="serif">Your library</em> is ready.</h2>
+    <p>There is nothing to import or convert. A library is an ordinary folder, and your files stay where they are.</p></div>
+  <ol class="steps">
+    <li class="card step reveal">
+      <div class="art"><svg viewBox="0 0 260 180" aria-hidden="true" class="ink">
+        <path class="hatch" d="M44 150h176l14 10H58z"/>
+        <path class="fill" d="M46 146V50q0-6 6-6h48l14 16h88q6 0 6 6v80z"/>
+        <g class="peek"><path class="fill" d="M78 40h52l16 16v64H78z"/><path d="M130 40v16h16M90 66h42M90 78h42M90 90h28"/></g>
+        <g class="peek p2"><path class="fill" d="M128 34h48l14 14v72h-62z"/><path d="M176 34v14h14M140 62h38M140 74h38M140 86h22"/></g>
+        <path class="orange" d="M30 86h166q7 0 9 6l15 54H50q-5 0-6-5z"/>
+        <path d="M66 26l-8-12M92 20l-2-14M44 40L30 34"/></svg></div>
+      <div class="body"><p class="num">01 / Choose</p><h3>Choose a folder</h3><p>Pick any folder, or drag one onto the window. Its subfolders become your categories.</p></div></li>
+    <li class="card step reveal" style="--d:80ms">
+      <div class="art"><svg viewBox="0 0 260 180" aria-hidden="true" class="ink">
+        <path class="hatch" d="M40 150h184l12 10H54z"/>
+        <rect class="fill" x="36" y="30" width="188" height="118" rx="9"/><path d="M36 52h188M80 52v96"/>
+        <path class="orange" d="M88 38h38v14H88z"/><path d="M132 42h26M166 42h26M48 41h2M58 41h2M68 41h2"/>
+        <path d="M46 66h24M46 78h20M46 90h24M46 102h16"/>
+        <path d="M94 68h74M94 82h112M94 94h104M94 106h60"/>
+        <g class="wiggle"><path class="fill" d="M176 104l34 14-14 6-5 15z"/><path d="M197 124l14 14"/></g></svg></div>
+      <div class="body"><p class="num">02 / Open</p><h3>Open anything</h3><p>Every format gets its own viewer in the same window. Edit Markdown, LaTeX, spreadsheets, notebooks and text in place.</p></div></li>
+    <li class="card step reveal" style="--d:160ms">
+      <div class="art"><svg viewBox="0 0 260 180" aria-hidden="true" class="ink">
+        <path class="hatch" d="M60 156h138l12 9H74z"/>
+        <path class="dash" d="M62 60L118 98L190 46M118 98L78 138M118 98l78 34"/>
+        <circle class="fill" cx="62" cy="60" r="13"/><circle class="fill" cx="190" cy="46" r="16"/><circle class="fill" cx="78" cy="138" r="11"/><circle class="fill" cx="196" cy="132" r="12"/>
+        <g class="scan"><circle class="lens" cx="118" cy="94" r="32"/><path class="handle" d="M141 117l28 29"/><circle class="orange" cx="118" cy="94" r="12"/><path d="M98 84q6-12 18-13"/></g></svg></div>
+      <div class="body"><p class="num">03 / Connect</p><h3>Link and find</h3><p>Type <code>[[</code> to link to any file. Press <kbd>Ctrl</kbd> <kbd>K</kbd> to search inside all of them at once.</p></div></li>
+  </ol>
+  <div class="banner reveal"><p>Your notes shouldn't live in <em class="serif">somebody else's format.</em></p>
+    <a class="btn" href="docs.html#1-getting-started">Get started <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+</section>
+
+<section class="section wrap" id="write">
+  <div class="head reveal"><span class="stamp">02 · Writing</span>
+    <h2>Markdown that formats <em class="serif">as you type.</em></h2>
+    <p>Live mode shows the finished page while you write. Only the line you are on shows its Markdown signs.</p></div>
+  <div class="split">
+    <div class="card window reveal" id="editor">
+      <div class="win-bar"><span class="tab">Garden experiment.md</span><span class="modes" aria-hidden="true"><b>Live</b><i>Split</i><i>Source</i></span></div>
+      <div class="ed-body" id="ed-body" role="img" aria-label="Demo: a Markdown note is typed, and each finished line turns into formatted text."></div>
+      <button class="replay" id="replay-ed" type="button"><svg aria-hidden="true"><use href="#i-replay"/></svg>Replay</button>
+    </div>
+    <ul class="ticks">
+      <li class="card reveal"><b>Live, Split and Source</b> <kbd>Ctrl</kbd> <kbd>E</kbd> moves between them.</li>
+      <li class="card reveal" style="--d:60ms"><b>Blocks with a slash.</b> Checklists, callouts, tables, math and Mermaid diagrams.</li>
+      <li class="card reveal" style="--d:120ms"><b>Live embeds.</b> Show a spreadsheet range or a PDF page inside a note.</li>
+      <li class="card reveal" style="--d:180ms"><b>Daily notes and templates.</b> <kbd>Alt</kbd> <kbd>D</kbd> opens today's page.</li>
+      <li class="card reveal" style="--d:240ms"><b>Version history.</b> Go back to an earlier version of a file you changed here.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="section wrap" id="search">
+  <div class="head reveal"><span class="stamp">03 · Search</span>
+    <h2>Forget the file name. <em class="serif">Remember the word.</em></h2>
+    <p>One search reads inside notes, PDFs, Word reports, slides, spreadsheets and notebooks. Try it on this small sample library.</p></div>
+  <div class="card window finder reveal" id="finder">
+    <label class="find-in"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search the sample library</span><input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search files and contents"></label>
+    <div class="chips" id="chips"><span>Try</span><button type="button">water</button><button type="button">efficiency</button><button type="button">ext:pdf light</button><button type="button">budget</button></div>
+    <p class="sr" id="found" role="status"></p>
+    <ul class="results" id="results"></ul>
+  </div>
+</section>
+
+<section class="section wrap" id="graph">
+  <div class="split graph-split">
+    <div class="head reveal"><span class="stamp">04 · Link graph</span>
+      <h2>See how it all <em class="serif">fits together.</em></h2>
+      <p>Each <code>[[link]]</code> becomes a line on the map, across every format. Drag a file to pull on its connections.</p>
+      <ul class="legend"><li data-k="md">Notes</li><li data-k="pdf">PDF</li><li data-k="xlsx">Sheets</li><li data-k="ipynb">Code and LaTeX</li></ul>
+      <a class="btn" href="docs.html#build-your-first-knowledge-graph">Build your first graph <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+    <div class="card graph-box reveal"><svg id="graph-svg" viewBox="0 0 640 520" role="img" aria-label="A map of twelve linked files, with the note Photosynthesis at its centre."></svg></div>
+  </div>
+</section>
+
+<section class="section wrap" id="features">
+  <div class="head reveal"><span class="stamp">05 · Every format</span>
+    <h2>A proper tool for <em class="serif">each kind of file.</em></h2>
+    <p>These are pictures of the real app, taken with an invented demo library.</p></div>
+  <div class="tour reveal" id="tour">
+    <div class="tour-tabs" role="tablist" aria-label="File types"><!--TABS--></div>
+    <!--PANELS-->
+  </div>
+</section>
+
+<section class="section wrap" id="privacy">
+  <div class="head reveal"><span class="stamp">06 · Privacy</span>
+    <h2>Your files stay <em class="serif">yours.</em></h2>
+    <p>NoteDeck needs no account and no cloud. It goes online only for something you use, such as Git, SSH, Google sync or a LaTeX package.</p></div>
+  <div class="grid3">
+    <article class="card tilt lift reveal"><p class="num">A / Open formats</p><h3>Plain files, plain folders</h3><p>Nothing is locked in a database. Keep using your other editors, Git or backups on the same folder.</p></article>
+    <article class="card tilt lift reveal" style="--d:80ms"><p class="num">B / Safe saving</p><h3>It asks before overwriting</h3><p>If a file changed on disk while you were editing, you can compare, load the other version or keep yours.</p></article>
+    <article class="card tilt lift reveal" style="--d:160ms"><p class="num">C / Sandboxed</p><h3>Untrusted pages stay contained</h3><p>Scripts in HTML notes run in a sandbox, where they can't reach the app or your other files.</p></article>
+  </div>
+</section>
+
+<section class="panel-wrap wrap" id="formats">
+  <div class="panel reveal"><span class="stamp">07 · Formats</span>
+    <h2>One window for <em class="serif">every</em> format.</h2>
+    <div class="cols">
+      <div><h3>Read and edit</h3><ul><li>Markdown</li><li>LaTeX, with live PDF</li><li>Jupyter notebooks</li><li>Excel and CSV</li><li>HTML, text and code</li></ul></div>
+      <div><h3>Read, search and annotate</h3><ul><li>PDF, with highlights</li><li>Word (.docx)</li><li>PowerPoint (.pptx)</li><li>Images</li><li>OpenDocument, .doc and .ppt <small>with LibreOffice</small></li></ul></div>
+    </div></div>
+</section>
+
+<section class="section wrap" id="uses">
+  <div class="head reveal"><span class="stamp">08 · Uses</span><h2>What will <em class="serif">you</em> keep in it?</h2></div>
+  <div class="grid3">
+    <article class="card tilt lift reveal"><p class="num">01 / Students</p><h3>Lectures and revision</h3><p>Highlight the lecture PDF, write a companion note next to it and link both to your summary.</p></article>
+    <article class="card tilt lift reveal" style="--d:80ms"><p class="num">02 / Researchers</p><h3>Papers and theses</h3><p>Write LaTeX with the PDF beside it. Keep sources, data and drafts in one linked library.</p></article>
+    <article class="card tilt lift reveal" style="--d:160ms"><p class="num">03 / Data work</p><h3>Notebooks and results</h3><p>Run Python cells, then show the numbers from a spreadsheet live inside your report.</p></article>
+    <article class="card tilt lift reveal"><p class="num">04 / Projects</p><h3>Status at a glance</h3><p>View a folder as a table and sort your notes by status, priority or date.</p></article>
+    <article class="card tilt lift reveal" style="--d:80ms"><p class="num">05 / Planning</p><h3>Tasks from every note</h3><p>Checkboxes from all your notes meet in one task list and a calendar.</p></article>
+    <article class="card tilt lift reveal" style="--d:160ms"><p class="num">06 / Teams</p><h3>Files on a server</h3><p>Open a folder over SSH and write in the same note together, with named cursors.</p></article>
+  </div>
+</section>
+
+<section class="section wrap" id="download">
+  <div class="head reveal"><span class="stamp">09 · Download</span>
+    <h2>Free to use. <em class="serif">Yours to change.</em></h2>
+    <p>NoteDeck is open source under the MIT license. Pick your installer on the latest release page.</p></div>
+  <div class="grid2">
+    <article class="card dl reveal"><h3>Windows</h3><p>Windows 10 and 11, 64-bit</p>
+      <ul><li><code>x64-setup.exe</code> Recommended</li><li><code>x64_en-US.msi</code> For managed installs</li></ul>
+      <a class="btn btn-accent" href="https://github.com/snehangshu2002/notedeck/releases/latest">Get NoteDeck for Windows <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <p class="fine">The installers aren't code-signed yet, so SmartScreen may warn you. Choose <b>More info</b>, then <b>Run anyway</b>.</p></article>
+    <article class="card dl reveal" style="--d:80ms"><h3>Linux</h3><p>64-bit</p>
+      <ul><li><code>amd64.deb</code> Debian, Ubuntu, Mint</li><li><code>amd64.AppImage</code> Other distributions</li></ul>
+      <a class="btn btn-accent" href="https://github.com/snehangshu2002/notedeck/releases/latest">Get NoteDeck for Linux <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <p class="fine">Make the AppImage executable before you run it, or install the .deb with <code>sudo apt install ./file.deb</code>.</p></article>
+  </div>
+</section>
+
+<section class="section wrap" id="faq">
+  <div class="head center reveal"><span class="stamp">10 · FAQ</span><h2>Common questions.<br><em class="serif">Straight</em> answers.</h2></div>
+  <div class="faq"><!--FAQ--></div>
+</section>
+
+<section class="wrap"><div class="cta reveal">
+  <h2>Put it all in one <em class="serif">notebook.</em></h2><p>Point NoteDeck at a folder you already have.</p>
+  <div class="actions"><a class="btn" href="#download">Download free <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a><a class="btn" href="docs.html">Read the guide</a></div></div></section>
+</main>
+<!--FOOT-->
+<script src="js/site.js"></script>
+<script src="js/home.js"></script>
+</body>
+</html>

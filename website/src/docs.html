@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NoteDeck user guide</title>
+<meta name="description" content="The illustrated NoteDeck guide: every feature step by step, from the first note to the link graph, LaTeX, notebooks, Google sync and Git.">
+<link rel="icon" href="img/icon.png">
+<!--THEME-->
+<link rel="stylesheet" href="css/site.css">
+<link rel="stylesheet" href="css/docs.css">
+</head>
+<body class="docs">
+<!--ICONS-->
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+<!--NAV-->
+<div class="docs-grid wrap">
+  <button class="btn toc-btn" id="toc-btn" type="button" aria-expanded="false" aria-controls="side"><svg aria-hidden="true"><use href="#i-menu"/></svg>Contents and search</button>
+  <aside class="side" id="side">
+    <div class="ds"><label><svg aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search the guide</span><input id="ds" type="text" autocomplete="off" spellcheck="false" placeholder="Search the guide"><kbd aria-hidden="true">/</kbd></label></div>
+    <p class="sr" id="ds-found" role="status"></p>
+    <ul class="ds-results" id="ds-results" hidden></ul>
+    <nav aria-label="Guide contents" id="toc"><!--TOC--></nav>
+  </aside>
+  <main id="main" class="doc" tabindex="-1">
+<!--CONTENT-->
+  </main>
+</div>
+<dialog id="zoom" aria-label="Enlarged picture"><button class="icon-btn" type="button" aria-label="Close picture">✕</button><img alt=""></dialog>
+<!--FOOT-->
+<script src="js/site.js"></script>
+<script src="js/docs.js"></script>
+</body>
+</html>

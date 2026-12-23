@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Builds the NoteDeck website into website/dist (plain files, open dist/index.html).
+
+    pip install markdown
+    python website/build.py                      # the site
+    python website/build.py --standalone OUT.html  # also the guide as one self-contained file
+
+The documentation comes from docs/USER_GUIDE.md and docs/screenshots/guide: edit those, not dist.
+"""
+import argparse
+import base64
+import html
+import re
+import shutil
+import struct
+from pathlib import Path
+
+import markdown
+
+HERE = Path(__file__).resolve().parent
+SRC, DIST, DOCS = HERE / "src", HERE / "dist", HERE.parent / "docs"
+REPO = "https://github.com/snehangshu2002/notedeck"
+
+FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter notebooks", "HTML",
+           "CSV", "OpenDocument", "Images", "Text and code"]
+
+# (tab, heading, text, picture, picture description, guide section)
+TOUR = [
+    ("PDF", "Highlight in four colours", "Mark a sentence and add a comment. Highlights are kept beside the PDF, so the file itself never changes.",
+     "pdf-highlights", "A PDF with highlighted sentences, listed in a panel on the right", "pdf"),
+    ("LaTeX", "Source and PDF, side by side", "The bundled engine compiles while you write. Jump from a line to its place in the PDF, and back.",
+     "latex", "LaTeX source on the left and the finished PDF on the right", "latex"),
+    ("Notebooks", "Run Python cells", "Open a notebook with its saved results. Code runs only when you press Run.",
+     "notebook", "A Jupyter notebook with code, output and a chart", "jupyter-notebooks"),
+    ("Spreadsheets", "Edit cells, keep formulas", "Work in Excel and CSV files, see totals of a selection, and copy a range as a LaTeX table.",
+     "sheet", "A budget spreadsheet with a selected range", "spreadsheets"),
+    ("Folder tables", "Any folder as a table", "Sort and filter your notes by status, priority or any property you add.",
+     "folder-table", "A project folder shown as a table with status and priority", "9-folders-as-a-table-or-gallery"),
+    ("Tasks", "Every checkbox in one list", "Tasks from all your notes, grouped by overdue, today and upcoming.",
+     "tasks", "The task list with due dates", "11-tasks-and-calendar"),
+    ("Calendar", "Your days and deadlines", "See tasks and daily notes by month or week. Google Tasks and Calendar sync is optional and arrives with version 0.3.1.",
+     "calendar-month", "The month view of the calendar", "the-calendar"),
+]
+
+FAQ = [
+    ("Is NoteDeck really free?", "Yes. It is open source under the MIT license, with no paid version and no account."),
+    ("Where are my notes stored?", "In your own folders, as ordinary files. NoteDeck adds a hidden <code>.notedeck</code> folder to each library for its search index, companion notes and highlights."),
+    ("Does it work offline?", "Yes. It goes online only for something you use: Git, SSH, Google sync, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
+    ("Do I need to install LaTeX or Python?", "LaTeX works without a separate installation; the first document downloads the packages it needs. To run notebooks you need Python with <code>ipykernel</code>, or NoteDeck can set it up through uv."),
+    ("Can I edit Word and PowerPoint files?", "No, these open read-only. You can read, search, tag and annotate them, and open them in your usual program to edit."),
+    ("Is there a macOS version?", "No. There are installers for Windows 10/11 and 64-bit Linux."),
+    ("Can I sync my notes between computers?", 'Yes, with Git, Syncthing, Dropbox or a similar tool. Leave the <code>.notedeck</code> folder out of file sync, because sync tools can damage its database. The guide explains <a href="docs.html#20-where-your-data-is-kept">what is stored where</a>.'),
+]
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def png_size(path):
+    head = path.read_bytes()[:24]
+    return struct.unpack(">II", head[16:24])
+
+
+def shot_img(name, alt, lazy=True):
+    w, h = png_size(DOCS / "screenshots/guide" / f"{name}.png")
+    load = ' loading="lazy"' if lazy else ""
+    return f'<img src="img/guide/{name}.png" alt="{html.escape(alt, quote=True)}" width="{w}" height="{h}"{load}>'
+
+
+def shell(page, *, docs):
+    """Puts the shared parts into a page."""
+    home = "index.html" if docs else ""
+    for part in ("theme", "icons", "nav", "foot"):
+        text = read(SRC / "parts" / f"{part}.html")
+        if part in ("nav", "foot"):
+            text = text.replace('href="{home}"', 'href="index.html"').replace("{home}", home)
+            text = text.replace("{docs}", ' aria-current="page"' if docs else "")
+        page = page.replace(f"<!--{part.upper()}-->", text.strip())
+    return page
+
+
+def home_page():
+    strip = "<ul>" + "".join(f"<li>{f}</li>" for f in FORMATS) + "</ul>"
+    tabs, panels = [], []
+    for i, (tab, title, text, pic, alt, link) in enumerate(TOUR):
+        tabs.append(f'<button type="button" role="tab" id="tab-{i}" aria-controls="panel-{i}" '
+                    f'aria-selected="{"false" if i else "true"}"{" tabindex=-1" if i else ""}>{tab}</button>')
+        panels.append(f'<div class="card tour-panel" role="tabpanel" id="panel-{i}" aria-labelledby="tab-{i}"{" hidden" if i else ""}>'
+                      f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p><a href="docs.html#{link}">Read more in the guide</a></div>'
+                      f'{shot_img(pic, alt)}</div>')
+    faq = "\n".join(f'<details class="card reveal"><summary>{q}</summary><p>{a}</p></details>' for q, a in FAQ)
+    page = read(SRC / "index.html")
+    for mark, text in {"HERO": read(SRC / "parts/hero.html"), "MARQUEE": strip + strip.replace("<ul>", '<ul aria-hidden="true">'),
+                       "TABS": "".join(tabs), "PANELS": "\n".join(panels), "FAQ": faq}.items():
+        page = page.replace(f"<!--{mark}-->", text)
+    return shell(page, docs=False)
+
+
+def guide(apt_online):
+    """The user guide as (contents, body)."""
+    # Heading ids as GitHub makes them, so that links work both there and here.
+    def slug(text, sep):
+        return re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", sep)
+    md = markdown.Markdown(extensions=["tables", "fenced_code", "toc", "sane_lists"],
+                           extension_configs={"toc": {"slugify": slug}})
+    body = md.convert(read(DOCS / "USER_GUIDE.md"))
+    # "\\|" is how Markdown writes a pipe inside a table cell.
+    body = re.sub(r"(<td[^>]*>)(.*?)(</td>)", lambda m: m[1] + m[2].replace("\\|", "|") + m[3], body, flags=re.S)
+
+    # The sidebar replaces the written table of contents.
+    body, n = re.subn(r'<h2 id="contents">.*?(?=<hr />)', "", body, count=1, flags=re.S)
+    assert n == 1, "the Contents part of USER_GUIDE.md was not found"
+    body = body.replace("<hr />", "")
+
+    # Links that only work inside the repository.
+    def link(m):
+        url = m[1]
+        if re.match(r"(https?:|#|mailto:)", url):
+            return m[0]
+        path, _, frag = url.partition("#")
+        full = (DOCS / path).resolve()
+        assert full.exists(), f"broken link in USER_GUIDE.md: {url}"
+        rel = full.relative_to(HERE.parent.resolve()).as_posix()
+        return f'href="{REPO}/blob/main/{rel}{"#" + frag if frag else ""}"'
+    body = re.sub(r'href="([^"]+)"', link, body)
+
+    def picture(m):
+        alt = html.unescape(m[1])
+        name = Path(m[2]).stem
+        return f'<button type="button" class="shot" aria-label="Enlarge picture: {html.escape(alt, quote=True)}">{shot_img(name, alt)}</button>'
+    body, n = re.subn(r'<p>\s*<img alt="([^"]*)" src="screenshots/guide/([^"]+)" />\s*</p>', picture, body)
+    assert "<img alt" not in body, "a picture in USER_GUIDE.md is not on a line of its own"
+
+    body = body.replace("<table>", '<div class="tw" tabindex="0" role="region" aria-label="Table"><table>').replace("</table>", "</table></div>")
+    # pages.yml passes --apt-online once a release with the right package name exists.
+    apt = "including the apt repository.</p>"
+    assert apt in body, "the sentence about the apt repository changed; check the note below it"
+    if not apt_online:
+        body = body.replace(apt, apt + "\n<blockquote><p><strong>The apt repository isn't online yet.</strong> Until it is, "
+                                       "download the <code>.deb</code> from the release page.</p></blockquote>")
+
+    parts = []
+
+    def heading(m):
+        level, hid, inner = m[1], m[2], m[3]
+        plain = html.unescape(re.sub(r"<[^>]+>", "", inner))
+        num = re.match(r"(\d+)\.\s+", inner) if level == "2" else None
+        text = inner[num.end():] if num else inner
+        short = re.sub(r"^\d+\.\s+", "", plain) if num else plain
+        if level == "2":
+            parts.append((hid, plain, []))
+        else:
+            parts[-1][2].append((hid, plain))
+        stamp = f'<span class="stamp part">Part {num[1]}</span>' if num else ""
+        return (f'<h{level} id="{hid}" data-title="{html.escape(plain, quote=True)}">{stamp}{text}'
+                f'<a class="hl" href="#{hid}" aria-label="Link to: {html.escape(short, quote=True)}">#</a></h{level}>')
+    body = re.sub(r'<h([23]) id="([^"]+)">(.*?)</h\1>', heading, body, flags=re.S)
+
+    # Previous and next at the end of each part.
+    chunks = re.split(r"(?=<h2 )", body)
+    assert len(chunks) == len(parts) + 1
+    for i in range(len(parts)):
+        prev = f'<a href="#{parts[i-1][0]}"><small>Previous</small>{html.escape(parts[i-1][1])}</a>' if i else ""
+        nxt = f'<a href="#{parts[i+1][0]}"><small>Next</small>{html.escape(parts[i+1][1])}</a>' if i + 1 < len(parts) else ""
+        chunks[i + 1] += f'<nav class="turn" aria-label="Previous and next part">{prev}{nxt}</nav>\n'
+
+    toc = "<ol>" + "".join(
+        f'<li><a href="#{h}">{html.escape(t)}</a>'
+        + ("<ul>" + "".join(f'<li><a href="#{a}">{html.escape(b)}</a></li>' for a, b in subs) + "</ul>" if subs else "") + "</li>"
+        for h, t, subs in parts) + "</ol>"
+    return toc, "".join(chunks)
+
+
+def docs_page(apt_online):
+    toc, body = guide(apt_online)
+    return shell(read(SRC / "docs.html"), docs=True).replace("<!--TOC-->", toc).replace("<!--CONTENT-->", body)
+
+
+def data_uri(path):
+    kind = {".png": "image/png", ".woff2": "font/woff2"}[path.suffix]
+    return f"data:{kind};base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def standalone(page):
+    """The guide as one file: styles, scripts, fonts and pictures inside, no links to other pages."""
+    def css(m):
+        text = read(DIST / m[1])
+        return "<style>" + re.sub(r"url\(\.\./(fonts/[^)]+)\)", lambda u: f"url({data_uri(DIST / u[1])})", text) + "</style>"
+    page = re.sub(r'<link rel="stylesheet" href="([^"]+)">', css, page)
+    page = re.sub(r'<script src="([^"]+)"></script>', lambda m: "<script>" + read(DIST / m[1]) + "</script>", page)
+    page = re.sub(r'(src|href)="(img/[^"]+)"', lambda m: f'{m[1]}="{data_uri(DIST / m[2])}"', page)
+    page = re.sub(r'<nav class="nav-links".*?</nav>', "", page, flags=re.S)
+    page = re.sub(r'<button class="icon-btn menu-btn".*?</button>', "", page, flags=re.S)
+    page = re.sub(r'<footer class="foot">.*?</footer>', "", page, flags=re.S)
+    page = page.replace('href="index.html#download"', f'href="{REPO}/releases/latest"').replace('href="index.html"', 'href="#main"')
+    assert "index.html" not in page
+    return page
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--standalone", type=Path, metavar="OUT.html", help="also write the guide as one file")
+    ap.add_argument("--apt-online", action="store_true", help="leave out the note that the apt repository isn't online yet")
+    args = ap.parse_args()
+    pages = {"index.html": home_page(), "docs.html": docs_page(args.apt_online)}  # fail before touching dist
+    if DIST.exists():
+        shutil.rmtree(DIST)
+    for d in ("css", "js", "fonts", "img"):
+        shutil.copytree(SRC / d, DIST / d)
+    shutil.copytree(DOCS / "screenshots/guide", DIST / "img/guide")
+    for name, page in pages.items():
+        assert not re.search(r"<!--[A-Z]+-->", page), f"{name}: a placeholder was left"
+        (DIST / name).write_text(page, encoding="utf-8", newline="\n")
+    print(f"built {DIST}")
+    if args.standalone:
+        args.standalone.write_text(standalone(pages["docs.html"]), encoding="utf-8", newline="\n")
+        print(f"built {args.standalone}")
+
+
+if __name__ == "__main__":
+    main()
