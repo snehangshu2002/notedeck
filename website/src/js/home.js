@@ -239,6 +239,15 @@
     });
   });
 
+  /* Copy the apt commands. */
+  const copyApt = $('#copy-apt');
+  let copyTimer;
+  copyApt.addEventListener('click', async () => {
+    copyApt.textContent = await window.ndCopy($('#apt-cmd').textContent) ? 'Copied' : 'Copy failed';
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copyApt.textContent = 'Copy'; }, 1600);
+  });
+
   /* FAQ: one answer open at a time. */
   const faqs = $$('.faq details');
   faqs.forEach((d) => d.addEventListener('toggle', () => { if (d.open) faqs.forEach((o) => { if (o !== d) o.open = false; }); }));

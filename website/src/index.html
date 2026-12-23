@@ -173,6 +173,11 @@
       <a class="btn btn-accent" href="https://github.com/snehangshu2002/notedeck/releases/latest">Get NoteDeck for Windows <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       <p class="fine">The installers aren't code-signed yet, so SmartScreen may warn you. Choose <b>More info</b>, then <b>Run anyway</b>.</p></article>
     <article class="card dl reveal" style="--d:80ms"><h3>Linux</h3><p>64-bit</p>
+      <div class="apt"><p><b>Ubuntu 24.04+, Debian 13+ and Mint:</b> install with apt, and get updates with <code>apt upgrade</code>.</p>
+        <div class="cmd"><button class="copy" id="copy-apt" type="button" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd">curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg &gt;/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehangshu2002.github.io/notedeck stable main" | sudo tee /etc/apt/sources.list.d/notedeck.list
+sudo apt update &amp;&amp; sudo apt install notedeck</code></pre></div>
+        <p>Or download a file:</p></div>
       <ul><li><code>amd64.deb</code> Debian, Ubuntu, Mint</li><li><code>amd64.AppImage</code> Other distributions</li></ul>
       <a class="btn btn-accent" href="https://github.com/snehangshu2002/notedeck/releases/latest">Get NoteDeck for Linux <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       <p class="fine">Make the AppImage executable before you run it, or install the .deb with <code>sudo apt install ./file.deb</code>.</p></article>

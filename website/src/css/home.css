@@ -157,7 +157,7 @@
 
 /* Grids and panels */
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:28px}
 .grid3 article{padding:28px 26px 32px}
 .tilt:nth-child(3n+1){rotate:-.4deg}.tilt:nth-child(3n+2){rotate:.3deg}.tilt:nth-child(3n){rotate:-.2deg}
 .panel{background:var(--panel);color:var(--panel-ink);border-radius:var(--r-lg);padding:64px clamp(22px,5vw,64px)}
@@ -175,6 +175,14 @@
 .dl ul{list-style:none;margin:20px 0 26px;padding:0;font-size:14.5px;color:var(--muted)}
 .dl li{padding:11px 0;border-top:1.5px dashed var(--line);display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between}
 .dl code{color:var(--ink)}
+.apt{margin-top:20px;font-size:14.5px;color:var(--muted)}
+.apt b,.apt code{color:var(--ink)}
+.apt+ul{margin-top:12px}
+.cmd{position:relative;margin:14px 0 18px;border:1.5px solid var(--ink);border-radius:12px;background:var(--bg-2);overflow:hidden}
+.cmd pre{margin:0;padding:52px 16px 16px;overflow-x:auto;font-size:13.5px;line-height:1.75}
+.cmd pre:focus-visible{outline-offset:-4px;border-radius:12px}
+.copy{position:absolute;right:10px;top:10px;min-height:32px;padding:3px 14px;border:1.5px solid var(--ink);border-radius:99px;background:var(--card);font-size:12px;font-weight:500;cursor:pointer}
+.copy:hover{background:var(--accent);color:var(--on-accent)}
 .faq{max-width:820px;margin-inline:auto;display:grid;gap:14px}
 .faq details{border-radius:18px;overflow:hidden}
 .faq summary{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:20px 24px;font-size:17px;font-weight:600;letter-spacing:-.015em;cursor:pointer;list-style:none}

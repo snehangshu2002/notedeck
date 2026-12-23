@@ -38,7 +38,7 @@ TOUR = [
      "folder-table", "A project folder shown as a table with status and priority", "9-folders-as-a-table-or-gallery"),
     ("Tasks", "Every checkbox in one list", "Tasks from all your notes, grouped by overdue, today and upcoming.",
      "tasks", "The task list with due dates", "11-tasks-and-calendar"),
-    ("Calendar", "Your days and deadlines", "See tasks and daily notes by month or week. Google Tasks and Calendar sync is optional and arrives with version 0.3.1.",
+    ("Calendar", "Your days and deadlines", "See tasks and daily notes by month or week. Google Tasks and Calendar sync is optional.",
      "calendar-month", "The month view of the calendar", "the-calendar"),
 ]
 
