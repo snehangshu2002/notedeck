@@ -650,9 +650,11 @@ impl Store {
             return;
         }
         let from = path.to_string();
+        let old_name = base_name(path).to_string();
         let title = if is_dir { "Rename folder" } else { "Rename file" };
         let res = prompt_try(title, field, "Rename", move |name| {
             let from = from.clone();
+            let old_name = old_name.clone();
             async move {
                 if name.is_empty() {
                     return Err("Enter a name".into());
@@ -660,6 +662,7 @@ impl Store {
                 if !self.hold_note().await {
                     return Err("Not renamed: the companion note could not be saved".into());
                 }
+                let name = if is_dir { name } else { notedeck_types::keep_extension(&old_name, &name) };
                 let res = invoke::<_, notedeck_types::RenameResult>("rename_entry", &json!({"root": root, "path": from, "newName": name})).await;
                 if res.is_err() {
                     self.release_note().await;

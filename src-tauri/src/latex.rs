@@ -1352,8 +1352,10 @@ pub fn parse_tectonic_output(out: &str, ctx: &MapCtx) -> Vec<Diagnostic> {
             v.push(Diagnostic { severity: severity.into(), path: None, file: String::new(), line: None, message: rest.trim().to_string() });
         }
     }
-    if !v.iter().any(|d| d.severity == "error") && out.contains("error:") {
-        if let Some(l) = out.lines().find(|l| l.contains("error:")) {
+    if !v.iter().any(|d| d.severity == "error") {
+        // Fontconfig complains on Windows about its missing configuration; the document still compiles.
+        let fontconfig = |l: &str| l.starts_with("Fontconfig error:") || l.starts_with("Fontconfig warning:");
+        if let Some(l) = out.lines().find(|l| l.contains("error:") && !fontconfig(l)) {
             v.insert(0, Diagnostic { severity: "error".into(), path: None, file: String::new(), line: None, message: l.trim().to_string() });
         }
     }
@@ -1640,6 +1642,17 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             assert_eq!(d[0].line, Some(12));
             assert_eq!(d[1].line, Some(20));
             assert!(d[1].message.contains("removing `math shift'"));
+        });
+    }
+
+    #[test]
+    fn fontconfig_complaints_are_not_latex_errors() {
+        with_ctx(|ctx| {
+            let noise = "Fontconfig error: Cannot load default config file: No such file: (null)\n";
+            assert!(parse_tectonic_output(noise, ctx).is_empty());
+            let d = parse_tectonic_output(&format!("{noise}xdvipdfmx: fatal error: cannot open output\n"), ctx);
+            assert_eq!(d.len(), 1, "{d:#?}");
+            assert_eq!(d[0].message, "xdvipdfmx: fatal error: cannot open output");
         });
     }
 

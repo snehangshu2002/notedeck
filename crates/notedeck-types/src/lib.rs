@@ -1181,3 +1181,42 @@ pub enum DraftOutcome {
     /// Nothing was written and the draft is kept. `copy`: saving it as a copy still works.
     Kept { why: String, copy: bool },
 }
+
+/// The part after the last dot, if it reads as a file extension: "v1.2" and "v1.2 notes" have none.
+fn extension(name: &str) -> Option<&str> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let plausible = !stem.is_empty()
+        && (1..=10).contains(&ext.len())
+        && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && ext.chars().any(|c| c.is_ascii_alphabetic());
+    plausible.then_some(ext)
+}
+
+/// The name a renamed file gets: a file that had an extension keeps it when the new name has
+/// none, so that it stays readable. Another extension is taken as meant.
+pub fn keep_extension(old: &str, new: &str) -> String {
+    match (extension(old), extension(new)) {
+        (Some(ext), None) if !new.trim_end_matches(['.', ' ']).is_empty() => {
+            format!("{}.{ext}", new.trim_end_matches(['.', ' ']))
+        }
+        _ => new.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::keep_extension;
+
+    #[test]
+    fn a_renamed_file_keeps_its_extension_unless_given_another() {
+        assert_eq!(keep_extension("Soil.md", "Soil and minerals"), "Soil and minerals.md");
+        assert_eq!(keep_extension("Soil.md", "Soil."), "Soil.md");
+        assert_eq!(keep_extension("a.md", "v1.2 notes"), "v1.2 notes.md");
+        assert_eq!(keep_extension("a.md", "v1.2"), "v1.2.md");
+        assert_eq!(keep_extension("v1.2 notes.md", "v1.3 notes.md"), "v1.3 notes.md");
+        assert_eq!(keep_extension("a.txt", "a.md"), "a.md");
+        assert_eq!(keep_extension("Makefile", "Buildfile"), "Buildfile");
+        assert_eq!(keep_extension(".gitignore", "ignored"), "ignored");
+        assert_eq!(keep_extension("a.md", ""), "");
+    }
+}
