@@ -66,6 +66,8 @@ impl Limits {
 enum Kind {
     /// Not within five minutes of the last one, nor when the newest version has the content.
     Ordinary,
+    /// Not when the newest version has the content.
+    Every,
     /// Always.
     Forced,
     /// Unless the newest version has the content for the same reason: for a capture that is
@@ -333,7 +335,7 @@ impl History {
             .optional()
             .map_err(db_err)?;
         let reusable = |r: &str| match kind {
-            Kind::Ordinary => true,
+            Kind::Ordinary | Kind::Every => true,
             Kind::Repeatable | Kind::Staged => r == reason,
             Kind::Forced => false,
         };
@@ -384,13 +386,14 @@ impl History {
 
     #[cfg(test)]
     pub fn snapshot(&self, library: &str, rel: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
-        self.snapshot_part(library, rel, FILE, bytes, now, limits)
+        self.snapshot_part(library, rel, FILE, bytes, now, limits, None)
     }
 
     /// Keep `bytes` as the earlier content of a file, unless this session did so in the last
     /// five minutes. If the newest version already holds them, no version is added. Never fails: the save it goes
-    /// with must not depend on it.
-    fn snapshot_part(&self, library: &str, rel: &str, part: &str, bytes: &[u8], now: i64, limits: Limits) -> Ordinary {
+    /// with must not depend on it. With `every`, a reason, the five minutes don't count.
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot_part(&self, library: &str, rel: &str, part: &str, bytes: &[u8], now: i64, limits: Limits, every: Option<&str>) -> Ordinary {
         if limits.too_big(bytes.len()) {
             eprintln!("history: {rel}: larger than the whole size limit, not kept");
             let notice = (!std::mem::replace(&mut self.session().told_big, true)).then(|| {
@@ -401,7 +404,8 @@ impl History {
             });
             return Ordinary { taken: None, notice };
         }
-        match self.add(library, rel, part, bytes, "save", now, Kind::Ordinary) {
+        let kind = if every.is_some() { Kind::Every } else { Kind::Ordinary };
+        match self.add(library, rel, part, bytes, every.unwrap_or("save"), now, kind) {
             Ok(taken) => Ordinary { taken, notice: None },
             Err(e) => Ordinary { taken: None, notice: self.failed(rel, &e) },
         }
@@ -873,6 +877,8 @@ pub struct Keeper {
     may_change: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// The folder, relative to the library, that the paths of forced captures start at.
     folder: String,
+    /// Keep what every save replaces, for this reason (`None`: once in five minutes).
+    every: Option<&'static str>,
 }
 
 impl Keeper {
@@ -889,6 +895,7 @@ impl Keeper {
             batch: Arc::new(Batch { history: history.clone(), limits, now, made: Mutex::default() }),
             may_change: None,
             folder: String::new(),
+            every: None,
         }
     }
 
@@ -903,6 +910,13 @@ impl Keeper {
     /// updated in the files that `allowed` accepts, and nothing is said about the others.
     pub fn only_changing(mut self, allowed: impl Fn(&str) -> bool + Send + Sync + 'static) -> Keeper {
         self.may_change = Some(Arc::new(allowed));
+        self
+    }
+
+    /// For a writer other than the user: what it replaces may be the user's work of the last
+    /// minutes, so each save keeps it.
+    pub fn keeping_every(mut self, reason: &'static str) -> Keeper {
+        self.every = Some(reason);
         self
     }
 
@@ -954,7 +968,7 @@ impl Keeper {
 
     fn ordinary(&self, rel: &str, part: &str, old: &[u8]) {
         let kept = match &self.library {
-            Ok(library) => self.history.snapshot_part(library, rel, part, old, self.now, self.limits),
+            Ok(library) => self.history.snapshot_part(library, rel, part, old, self.now, self.limits, self.every),
             Err(e) => Ordinary { taken: None, notice: self.history.failed(rel, e) },
         };
         self.prune_after(kept.taken);

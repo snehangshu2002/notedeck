@@ -389,6 +389,7 @@ impl Store {
                 let before = self.current_target().filter(|t| t.root == root).and_then(|t| self.node_info(root, &t.path));
                 self.load_tree(root).await;
                 self.load_overview().await;
+                self.reload_note(root).await;
                 // A missing file came back (undone, or saved by delete-and-replace): show it again.
                 if let Some((t, _)) = self.missing.get_untracked() {
                     if t.root == root && self.main.with_untracked(|m| matches!(m, MainView::Missing(_))) {

@@ -78,6 +78,7 @@ fn reason_label(reason: &str) -> String {
         "tag-rename" => "Before a tag was renamed",
         "tag-undo" => "Before undoing a tag rename",
         "export" => "Before an export replaced it",
+        "ai" => "Before a change by an AI client",
         other => other,
     }
     .to_string()

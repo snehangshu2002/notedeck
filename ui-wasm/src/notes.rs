@@ -118,6 +118,28 @@ impl Store {
         }
     }
 
+    /// The library changed: show a companion note that something else changed (an AI client,
+    /// another window), or the next key typed here would bring the old text back.
+    pub async fn reload_note(self, root: u32) {
+        let Some(target) = self.notes_target.get_untracked().filter(|t| t.0 == root && self.note_ready(t)) else { return };
+        if self.notes_dirty.get_value() {
+            return;
+        }
+        let shown = self.notes_body.get_untracked();
+        let Ok(body) = invoke::<_, String>("get_file_note", &json!({"root": target.0, "path": target.1})).await else { return };
+        // Nothing may have been typed, saved or opened meanwhile.
+        if body == shown || self.notes_dirty.get_value() || !self.note_ready(&target) || self.notes_body.with_untracked(|now| *now != shown) {
+            return;
+        }
+        let has = !body.trim().is_empty();
+        self.notes_body.set(body);
+        self.meta.update(|m| m.has_note = has);
+        self.notes_status.set(if has { "Saved".into() } else { "Empty".into() });
+        if self.notes_preview.get_untracked() {
+            self.render_notes_preview().await;
+        }
+    }
+
     pub async fn sync_notes_drawer(self) {
         let Some(Current::Entry { root, path, is_dir: false, .. }) = self.current.get_untracked() else {
             self.notes_target.set(None);

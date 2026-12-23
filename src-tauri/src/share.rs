@@ -201,6 +201,10 @@ fn join_from(remote: &str, parent: &Path, name: &str, protocols: &str) -> R<Path
         if !git(&temp, "none", &["rev-parse", "--verify", "-q", "HEAD"])?.ok {
             return Err("The repository is empty. Ask the person who shares it to use \u{201c}Share folder\u{201d} first.".into());
         }
+        // NoteDeck writes its index there: a link could lead anywhere on this computer.
+        if temp.join(".notedeck").is_symlink() {
+            return Err("This repository has a link in place of its .notedeck folder, so it was not opened.".into());
+        }
         exclude_own(&temp)?;
         // Renaming would replace an empty folder that appeared meanwhile.
         if target.symlink_metadata().is_ok() {
@@ -408,6 +412,27 @@ mod tests {
         assert!(share_to(&t.0.join("folder"), &remote, "file").is_err());
         assert!(!t.0.join("folder/.git").exists());
         assert_eq!(fs::read_to_string(t.0.join("folder/a.md")).unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn share_join_refuses_a_linked_index_folder() {
+        let t = Temp::new("share-link");
+        let remote = t.bare();
+        t.write("folder/a.md", "a");
+        fs::create_dir(t.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(t.0.join("elsewhere"), t.0.join("folder/.notedeck")).unwrap();
+        let folder = t.0.join("folder");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "x"],
+            &["push", "-q", &remote, "main"],
+        ] {
+            git_ok(&folder, "file", args).unwrap();
+        }
+        assert!(join_from(&remote, &t.0, "joined", "file").unwrap_err().contains(".notedeck"));
+        assert!(!t.0.join("joined").exists());
     }
 
     #[test]

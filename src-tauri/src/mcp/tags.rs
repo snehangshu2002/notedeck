@@ -204,7 +204,7 @@ fn rename_tag(ctx: &Ctx, v: Value) -> R<Reply> {
             .collect();
         answer["would_change"] = changes.into();
     } else {
-        let (report, _) = bulk::apply(&op, &libs, &picks, &ctx.unsaved)?;
+        let (report, _) = bulk::apply(&op, &libs, &picks, &ctx.unsaved())?;
         skipped.extend(report.skipped.iter().map(|s| skip(s.root, &s.path, &s.reason)));
         notes.extend(report.notes);
         notes.extend(libs.iter().filter_map(|l| l.keeper.take_notice()));

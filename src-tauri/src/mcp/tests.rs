@@ -232,6 +232,34 @@ fn what_was_replaced_can_be_restored() {
     assert_eq!(l.read("one/a.md"), "first");
 }
 
+/// The history keeps one version in five minutes of the user's own saves. What an AI client
+/// replaces is always kept, also in the app, where both use the same history.
+#[test]
+fn work_of_the_last_minutes_is_kept_before_a_client_replaces_it() {
+    let l = Libs::new("mcp-recent");
+    l.write("one/a.md", "v1");
+    let loc = l.state.loc(1).unwrap();
+    let user = || commands::keeper(&l.state, 1).unwrap();
+    user().save(&loc, "a.md", b"v2", None).unwrap();
+    user().save(&loc, "a.md", b"v3", None).unwrap(); // v2 is not kept: too soon
+    let v = crate::fsutil::version(b"v3");
+    l.ok("write_file", json!({ "library": 1, "path": "a.md", "content": "ai", "version": v }));
+    let key = crate::history::library_key(&l.state.root_string(1).unwrap()).unwrap();
+    let kept: Vec<Vec<u8>> = l.state.history.list(&key, "a.md").unwrap().iter().map(|h| l.state.history.read(h.id).unwrap()).collect();
+    assert_eq!(kept, [b"v3".to_vec(), b"v1".to_vec()]);
+
+    let note = |text: &str| {
+        let db = l.state.db(1).unwrap();
+        commands::save_note_sync(&db, &user(), &l.state.meta_root(1).unwrap(), "a.md", text, false).unwrap();
+    };
+    for text in ["n1", "n2", "n3"] {
+        note(text);
+    }
+    l.ok("update_file_info", json!({ "library": 1, "path": "a.md", "note": "ai" }));
+    let newest = l.state.history.list_note(&key, "a.md").unwrap()[0].id;
+    assert_eq!(l.state.history.read(newest).unwrap(), b"n3");
+}
+
 #[test]
 fn unsaved_text_in_a_window_is_safe() {
     let mut l = Libs::new("mcp-unsaved");

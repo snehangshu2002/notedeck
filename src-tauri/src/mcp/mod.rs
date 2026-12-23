@@ -114,7 +114,7 @@ pub struct Ctx<'a> {
     pub state: &'a AppState,
     pub config: Config,
     places: Arc<Vec<Place>>,
-    /// Files with text in a window that isn't saved.
+    /// Files with text in a window that isn't saved, for a call without the app (tests): see `unsaved`.
     unsaved: HashSet<PathBuf>,
     pub sheets: Arc<SheetCache>,
     pub jobs: Arc<LatexJobs>,
@@ -240,8 +240,6 @@ impl<'a> Ctx<'a> {
             ),
             None => Default::default(),
         };
-        // Written with links resolved, as `At::abs` is.
-        let unsaved = unsaved.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
         Ctx { state, config, places, unsaved, sheets, jobs, kernels, app, client: String::new(), turn: None }
     }
 
@@ -379,13 +377,21 @@ impl<'a> Ctx<'a> {
         self.at_root(root, rel, Level::Read).is_ok()
     }
 
+    /// Files with text in a window that isn't saved, as of now: a call can take minutes. Written
+    /// with links resolved, as `At::abs` is.
+    pub fn unsaved(&self) -> HashSet<PathBuf> {
+        let open = self.app.as_ref().map_or_else(|| self.unsaved.clone(), unsaved::everywhere);
+        open.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect()
+    }
+
     /// Refuse to change something that a window has unsaved text for, itself or below it.
     pub fn check_unsaved(&self, at: &At) -> R<()> {
+        let unsaved = self.unsaved();
         let busy = match &at.abs {
-            Some(abs) => self.unsaved.iter().any(|p| p.starts_with(abs)),
+            Some(abs) => unsaved.iter().any(|p| p.starts_with(abs)),
             None => {
                 let me = Path::new("ssh").join(at.root.to_string()).join(&at.rel);
-                self.unsaved.iter().any(|p| p.starts_with(&me))
+                unsaved.iter().any(|p| p.starts_with(&me))
             }
         };
         if busy {
@@ -406,7 +412,7 @@ impl<'a> Ctx<'a> {
 
     pub fn keeper(&self, root: u32) -> R<Keeper> {
         // Links to a file that moves are only updated in notes the client may change.
-        Ok(commands::keeper(self.state, root)?.only_changing(self.filter(root, Level::Write)))
+        Ok(commands::keeper(self.state, root)?.only_changing(self.filter(root, Level::Write)).keeping_every("ai"))
     }
 
     /// After a change to `at`: the app's watcher indexes it, this process has to do that itself.
@@ -516,7 +522,7 @@ fn with_notice(mut v: Value, keeper: &Keeper) -> Reply {
 /// A call that came over the link, answered by the running app.
 pub fn call_in_app(app: &AppHandle, tool: &str, v: Value, client: &str) -> Reply {
     let state = app.state::<AppState>();
-    call(&Ctx::new(&state, unsaved::everywhere(app), Some(app.clone())).with_client(client), tool, v)
+    call(&Ctx::new(&state, HashSet::new(), Some(app.clone())).with_client(client), tool, v)
 }
 
 /// How a client starts this program: an AppImage runs from a folder that changes every time.

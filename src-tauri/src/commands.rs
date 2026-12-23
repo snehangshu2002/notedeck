@@ -837,15 +837,57 @@ fn create_note_sync(state: &AppState, root: u32, parent: String, name: String, k
     Ok(to_rel(&state.root_path(root)?, &target).unwrap_or_default())
 }
 
-/// Tasks linked to Google go along with a note or folder that was moved inside its library.
-fn follow_links(state: &AppState, root: u32, old: &str, new: &str) {
+/// What is known by path outside the library's database, after `old` became `new`: earlier
+/// versions, unsaved drafts and main files chosen for LaTeX.
+fn follow_move(state: &AppState, keeper: &Keeper, root: u32, old: &str, new: &str) {
+    keeper.moved(old, new);
     if let Ok(dir) = state.root_string(root) {
-        crate::google::follow_moved(state, (&dir, old), (&dir, new));
+        if let Err(err) = state.drafts.moved(&dir, old, &dir, new) {
+            eprintln!("drafts: {err}");
+        }
+    }
+    if move_latex_mains(&mut lock(&state.config).latex_mains, root, old, new) {
+        let _ = state.save_config();
     }
 }
 
-/// Database and companion-note bookkeeping after an SSH library entry moved.
-fn remote_renamed(state: &AppState, root: u32, old: &str, new: &str) -> R<RenameResult> {
+/// True when a choice named `old` or something in it.
+fn move_latex_mains(mains: &mut [notedeck_types::LatexMain], root: u32, old: &str, new: &str) -> bool {
+    let mut changed = false;
+    for m in mains.iter_mut().filter(|m| m.root == root) {
+        for path in [&mut m.scope, &mut m.main] {
+            let rest = path.strip_prefix(old).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+            if let Some(moved) = rest.map(|rest| format!("{new}{rest}")) {
+                *path = moved;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// All that has to follow a file or folder that was renamed or moved inside a local library.
+/// Returns how many links were rewritten.
+fn moved_within(state: &AppState, keeper: &Keeper, root: u32, old: &str, new: &str, is_dir: bool) -> R<usize> {
+    let root_path = state.root_path(root)?;
+    // Before the links are rewritten: that keeps versions under the new paths.
+    follow_move(state, keeper, root, old, new);
+    if let Ok(dir) = state.root_string(root) {
+        crate::google::follow_moved(state, (&dir, old), (&dir, new));
+    }
+    let adjacent = state.adjacent_sidecars();
+    let db = state.db(root)?;
+    let mut conn = lock(&db);
+    db::rename_path(&mut conn, old, new).map_err(e)?;
+    let updated = links::rewrite_links_on_rename(&mut conn, &root_path, old, new, is_dir, Some(keeper)).unwrap_or(0);
+    let _ = meta_sync::sync_after_rename(&root_path, &conn, old, new, adjacent);
+    mdlinks::rewrite_companion_links(&mut conn, &root_path, &mdlinks::Move { old, new, is_dir }, keeper, adjacent);
+    Ok(updated)
+}
+
+/// The same for an SSH library, where links are not rewritten.
+fn remote_renamed(state: &AppState, keeper: &Keeper, root: u32, old: &str, new: &str) -> R<RenameResult> {
+    follow_move(state, keeper, root, old, new);
     let meta_root = state.meta_root(root)?;
     let db = state.db(root)?;
     let mut conn = lock(&db);
@@ -876,8 +918,7 @@ pub(crate) fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, pa
             return Ok(RenameResult { path, updated_links: 0 });
         }
         lib.rename(&path, &new_rel)?;
-        keeper.moved(&path, &new_rel);
-        return remote_renamed(state, root, &path, &new_rel);
+        return remote_renamed(state, keeper, root, &path, &new_rel);
     }
     let src = state.resolve_entry(root, &path)?;
     let dst = src.parent().ok_or("Cannot rename library root")?.join(&name);
@@ -891,17 +932,7 @@ pub(crate) fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, pa
     let root_path = state.root_path(root)?;
     fs::rename(&src, &dst).map_err(e)?;
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
-    // Before the links are rewritten: that keeps versions under the new paths.
-    keeper.moved(&path, &new_rel);
-    follow_links(state, root, &path, &new_rel);
-    let adjacent = state.adjacent_sidecars();
-    let db = state.db(root)?;
-    let mut conn = lock(&db);
-    db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
-    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
-    let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
-    let moved = mdlinks::Move { old: &path, new: &new_rel, is_dir };
-    mdlinks::rewrite_companion_links(&mut conn, &root_path, &moved, keeper, adjacent);
+    let updated_links = moved_within(state, keeper, root, &path, &new_rel, is_dir)?;
     Ok(RenameResult {
         path: new_rel,
         updated_links,
@@ -933,8 +964,7 @@ pub(crate) fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let dst = lib.unique_rel(dest_dir.trim_matches('/'), &name)?;
         lib.rename(&path, &dst)?;
-        keeper.moved(&path, &dst);
-        return remote_renamed(state, root, &path, &dst);
+        return remote_renamed(state, keeper, root, &path, &dst);
     }
     let src = state.resolve_entry(root, &path)?;
     let dir = state.resolve(root, &dest_dir)?;
@@ -944,16 +974,7 @@ pub(crate) fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path
     let root_path = state.root_path(root)?;
     move_path(&src, &dst).map_err(e)?;
     let new_rel = to_rel(&root_path, &dst).unwrap_or_default();
-    keeper.moved(&path, &new_rel);
-    follow_links(state, root, &path, &new_rel);
-    let adjacent = state.adjacent_sidecars();
-    let db = state.db(root)?;
-    let mut conn = lock(&db);
-    db::rename_path(&mut conn, &path, &new_rel).map_err(e)?;
-    let updated_links = links::rewrite_links_on_rename(&mut conn, &root_path, &path, &new_rel, is_dir, Some(keeper)).unwrap_or(0);
-    let _ = meta_sync::sync_after_rename(&root_path, &conn, &path, &new_rel, adjacent);
-    let moved = mdlinks::Move { old: &path, new: &new_rel, is_dir };
-    mdlinks::rewrite_companion_links(&mut conn, &root_path, &moved, keeper, adjacent);
+    let updated_links = moved_within(state, keeper, root, &path, &new_rel, is_dir)?;
     Ok(RenameResult {
         path: new_rel,
         updated_links,
@@ -1060,8 +1081,6 @@ fn import_remote(
 pub(crate) fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_dir: &str, files: Vec<String>, mode: &str) -> R<Vec<String>> {
     let root_path = state.root_path(root)?;
     let dir = state.resolve(root, dest_dir)?;
-    let db = state.db(root)?;
-    let adjacent = state.adjacent_sidecars();
     let canon_root = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
     let mut out = Vec::new();
     for f in files {
@@ -1086,14 +1105,20 @@ pub(crate) fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_di
             if dest_dir == old_rel || dest_dir.starts_with(&format!("{old_rel}/")) {
                 return Err("Cannot move a folder into itself".into());
             }
+            // It can also be in a library that lies inside this one, with tags and notes of its own.
+            let nested = find_containing_root(&local_roots(state), &canon).is_some_and(|(r, _)| r.id != root);
+            let data = if nested { leaving_library(state, root, &canon) } else { None };
+            let history = if nested { history_source(state, root, &canon) } else { None };
+            let is_dir = canon.is_dir();
             let dst = unique_path(&dir, &name_str);
             move_path(&canon, &dst).map_err(|err| format!("{f}: {err}"))?;
             if let Some(new_rel) = to_rel(&canon_root, &dst) {
-                keeper.moved(&old_rel, &new_rel);
-                follow_links(state, root, &old_rel, &new_rel);
-                let mut conn = lock(&db);
-                db::rename_path(&mut conn, &old_rel, &new_rel).map_err(e)?;
-                let _ = meta_sync::sync_after_rename(&root_path, &conn, &old_rel, &new_rel, adjacent);
+                moved_within(state, keeper, root, &old_rel, &new_rel, is_dir)?;
+                if let Some((from, old)) = history {
+                    keeper.moved_from(&from, &old, &new_rel);
+                    crate::google::follow_moved(state, (&from, &old), (&state.root_string(root)?, &new_rel));
+                }
+                enter_library(state, data, root, &new_rel)?;
                 out.push(new_rel);
             }
             continue;
@@ -1123,11 +1148,15 @@ pub(crate) fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_di
     Ok(out)
 }
 
+fn local_roots(state: &AppState) -> Vec<Root> {
+    state.roots().into_iter().filter(|r| !crate::remote::is_remote(&r.path)).collect()
+}
+
 /// The local library other than `dest` that `src` is in, and its path there, for the history.
 /// Call it before the move. A link is moved as a link, so only its folder is resolved.
 pub(crate) fn history_source(state: &AppState, dest: u32, src: &Path) -> Option<(String, String)> {
     let abs = fs::canonicalize(src.parent()?).ok()?.join(src.file_name()?);
-    let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
+    let local: Vec<Root> = local_roots(state).into_iter().filter(|r| r.id != dest).collect();
     find_containing_root(&local, &abs).map(|(root, rel)| (root.path, rel))
 }
 
@@ -1140,7 +1169,7 @@ pub(crate) struct Leaving {
 
 pub(crate) fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option<Leaving> {
     let abs = fs::canonicalize(src).ok()?;
-    let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
+    let local: Vec<Root> = local_roots(state).into_iter().filter(|r| r.id != dest).collect();
     let (root, rel) = find_containing_root(&local, &abs)?;
     let db = state.db(root.id).ok()?;
     let items = keep::collect(&lock(&db), &rel).ok()?;
@@ -3093,6 +3122,41 @@ mod tests {
         assert_eq!(b.of(2, "dir/t.md"), ["t v1"]);
         assert!(b.of(1, "dir/t.md").is_empty());
         assert_eq!(db::get_tags(&lock(&b.state.db(2).unwrap()), "dir/t.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_move_out_of_a_nested_library_takes_everything_along() {
+        let dir = fsutil::tests::temp_dir("nested-move").canonicalize().unwrap();
+        let inner = dir.join("outer/inner");
+        fs::create_dir_all(&inner).unwrap();
+        let state = AppState::for_test(&dir, &[&dir.join("outer"), &inner]);
+        fs::write(inner.join("a.md"), "a").unwrap();
+        fs::write(dir.join("outer/b.md"), "see [[inner/a]]").unwrap();
+        for root in [1, 2] {
+            indexer::index_root(&state.root_path(root).unwrap(), &state.db(root).unwrap(), false);
+        }
+        db::set_tags(&lock(&state.db(2).unwrap()), "a.md", &["x".into()]).unwrap();
+        keeper(&state, 2).unwrap().force("a.md", b"a v1", "save").unwrap();
+
+        let from = vec![inner.join("a.md").to_string_lossy().into_owned()];
+        assert_eq!(import_local(&state, &keeper(&state, 1).unwrap(), 1, "", from, "move").unwrap(), ["a.md"]);
+        assert_eq!(db::get_tags(&lock(&state.db(1).unwrap()), "a.md").unwrap(), ["x"]);
+        assert!(db::get_tags(&lock(&state.db(2).unwrap()), "a.md").unwrap().is_empty());
+        let key = history::library_key(&state.root_string(1).unwrap()).unwrap();
+        assert_eq!(state.history.list(&key, "a.md").unwrap().len(), 1);
+        assert!(!fs::read_to_string(dir.join("outer/b.md")).unwrap().contains("inner/a"), "links follow a move by drag and drop");
+        state.close_dbs();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chosen_latex_main_files_follow_a_move() {
+        let main = |root, scope: &str, main: &str| notedeck_types::LatexMain { root, scope: scope.into(), main: main.into() };
+        let mut all = vec![main(1, "Thesis/", "Thesis/main.tex"), main(1, "Thesis2/", "Thesis2/a.tex"), main(2, "Thesis/", "Thesis/main.tex")];
+        assert!(move_latex_mains(&mut all, 1, "Thesis", "old/PhD"));
+        let now: Vec<_> = all.iter().map(|m| (m.scope.as_str(), m.main.as_str())).collect();
+        assert_eq!(now, [("old/PhD/", "old/PhD/main.tex"), ("Thesis2/", "Thesis2/a.tex"), ("Thesis/", "Thesis/main.tex")]);
+        assert!(!move_latex_mains(&mut all, 1, "nothing", "x"));
     }
 
     #[test]
