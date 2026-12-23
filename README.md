@@ -92,7 +92,7 @@ in one place, without importing or converting anything.
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
 | **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Single file; you install new versions yourself |
-| **Linux** (any distribution) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
+| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64-setup.exe) | Recommended installer |
 | **Windows 10/11** | [NoteDeck_0.3.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64_en-US.msi) | For managed / silent installs |
 

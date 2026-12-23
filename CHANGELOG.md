@@ -58,6 +58,15 @@ What changed in each version of NoteDeck, newest first.
 
 - The Windows installer has a new design.
 
+### Smaller, lighter and safer
+
+- What an AI client replaces is always kept in the version history, also when you saved the file a moment ago, and the companion note on your screen follows a change made by a client.
+- Files dragged to another folder keep their links up to date. A file moved out of a library that lies inside another one keeps its tags, notes and history, and the main file chosen for LaTeX follows a rename.
+- NoteDeck rests while you don't use it: closed spreadsheets are freed from memory, SSH libraries are listed less often until you come back, and Google sync and reminders wake up only when something is due.
+- The `.deb` is a smaller download.
+- Programs that NoteDeck starts from the AppImage (Python, LibreOffice, TeX, Git) run with your own settings. On Windows they no longer flash a black window.
+- "Copied" is only shown when the text really is on the clipboard.
+
 ## 0.3.1 (2026-12-23)
 
 ### A new look
