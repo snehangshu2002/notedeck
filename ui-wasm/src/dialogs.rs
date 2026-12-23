@@ -912,10 +912,11 @@ fn ModalView(state: ModalState) -> impl IntoView {
 
 const WEBSITE: &str = "https://snehangshu2002.github.io/notedeck/";
 
-/// Open a page of NoteDeck's website, such as "docs.html", in the browser.
+/// Open a page of NoteDeck's website, such as "docs.html", or a full address in the browser.
 pub fn open_help(page: &'static str) {
     spawn(async move {
-        let args = serde_json::json!({ "url": format!("{WEBSITE}{page}") });
+        let url = if page.starts_with("https://") { page.to_string() } else { format!("{WEBSITE}{page}") };
+        let args = serde_json::json!({ "url": url });
         if let Err(e) = crate::tauri::invoke_unit("plugin:opener|open_url", &args).await {
             toast(e, "error");
         }

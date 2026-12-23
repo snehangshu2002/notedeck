@@ -13,4 +13,8 @@
 .share dd{margin:4px 0 0;color:var(--muted)}
 .share>.fine{margin-bottom:24px}
 .share h3{line-height:1.25}
+.share .os-switch{margin-top:12px}
+.share h3+.os-switch{margin-bottom:6px}
 .share .cmd pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.share [data-for]>.cmd:last-child{margin-bottom:18px}
+.share .os-switch+[data-for],.share .os-switch+[data-for]+[data-for],.share [data-for]+p{margin-top:12px}

@@ -139,3 +139,11 @@ html:not(.js) #theme{display:none}
 /* Paper is white in both themes, and backgrounds are usually not printed. */
 @media print{.nav,.progress,.foot,.skip{display:none!important}.js .reveal,.js .reveal .stamp{opacity:1;translate:0 0;scale:1}
 :root,:root[data-theme]{color-scheme:light;--bg:#fff;--bg-2:#f5f5f2;--card:#fff;--sunken:#f0efea;--ink:#000;--ink-2:#111;--muted:#444;--line:#ccc;--accent-text:#a83a00;--stamp:#000;--paper:#fff;--paper-ink:#000;--panel:#fff;--panel-ink:#000;--panel-muted:#444;--panel-line:#ccc;--panel-accent:#a83a00}}
+
+/* Windows or Linux (site.js). Without JavaScript both are shown and the buttons are not. */
+.os-switch{display:none}
+.js .os-switch{display:inline-flex;gap:4px;margin:4px 0 18px;padding:4px;border:var(--outline);border-radius:var(--r-full);background:var(--card);box-shadow:var(--stamp-sm)}
+.os-switch button{min-height:40px;padding:6px 22px;border:0;border-radius:var(--r-full);background:none;color:var(--ink);font:inherit;font-size:14.5px;font-weight:500;cursor:pointer}
+.os-switch button:hover{background:var(--bg-2)}
+.os-switch button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
+.js[data-os=windows] [data-for=linux],.js[data-os=linux] [data-for=windows]{display:none}
