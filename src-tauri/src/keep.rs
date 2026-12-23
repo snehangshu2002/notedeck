@@ -370,6 +370,6 @@ mod tests {
         assert_annotated(&conn2, "c.pdf");
         assert_annotated(&conn2, "z.pdf");
         let _ = fs::remove_dir_all(&root); // Windows: the index is still open
-        fs::remove_dir_all(&other).unwrap();
+        let _ = fs::remove_dir_all(&other); // Windows: the index is still open
     }
 }

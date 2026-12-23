@@ -221,6 +221,15 @@ impl History {
         self.dir.join("index.db")
     }
 
+    /// Whether there is a store to update. Something else in its place is an error: Windows
+    /// would otherwise report the index as merely not there.
+    fn has_index(&self) -> Result<bool, String> {
+        if self.dir.exists() && !self.dir.is_dir() {
+            return Err(format!("{}: not a folder", self.dir.display()));
+        }
+        self.index_path().try_exists().map_err(|e| e.to_string())
+    }
+
     /// Open the index, creating the store if need be.
     fn open(&self) -> Result<Connection, String> {
         private_dir(&self.dir)?;
@@ -425,7 +434,7 @@ impl History {
 
     fn list_part(&self, library: &str, rel: &str, part: &str) -> Result<Vec<HistoryVersion>, String> {
         let rel = rel_key(rel)?;
-        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if !self.has_index()? {
             return Ok(Vec::new());
         }
         let conn = self.open()?;
@@ -484,7 +493,7 @@ impl History {
 
     /// How much room the stored content takes, each content counted once.
     pub fn usage(&self) -> Result<u64, String> {
-        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if !self.has_index()? {
             return Ok(0);
         }
         self.open()?
@@ -499,7 +508,7 @@ impl History {
     /// everything under it) is set aside as trashed, also when the source has none.
     pub fn rename(&self, old_library: &str, old: &str, new_library: &str, new: &str, now: i64) -> Result<(), String> {
         let (old, new) = (rel_key(old)?, rel_key(new)?);
-        if (old_library == new_library && old == new) || !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if (old_library == new_library && old == new) || !self.has_index()? {
             return Ok(());
         }
         let mut conn = self.open()?;
@@ -521,7 +530,7 @@ impl History {
     /// whose old path has no history does nothing: the watcher reports a pair again for a
     /// while, and the second time the history at the new path is the one just moved there.
     pub fn follow(&self, library: &str, moves: &[(String, String)], exists: impl Fn(&str) -> bool, now: i64) -> Result<(), String> {
-        if moves.is_empty() || !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if moves.is_empty() || !self.has_index()? {
             return Ok(());
         }
         let mut conn = self.open()?;
@@ -555,7 +564,7 @@ impl History {
     /// trashing, then `set_aside`.
     fn under(&self, library: &str, rel: &str) -> Result<Vec<(i64, String)>, String> {
         let rel = rel_key(rel)?;
-        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if !self.has_index()? {
             return Ok(Vec::new());
         }
         Ok(live_under(&self.open()?, library, &rel)?.into_iter().map(|(id, path, _)| (id, path)).collect())
@@ -585,7 +594,7 @@ impl History {
     /// gathered in the meantime: versions are kept in the order they were made. Only what was
     /// set aside before `before` counts, for a `stamp` that comes from an earlier listing.
     pub fn restore_returned(&self, library: &str, stamp: impl Fn(&str) -> Option<(i64, i64, bool)>, before: i64) -> Result<(), String> {
-        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if !self.has_index()? {
             return Ok(());
         }
         let mut conn = self.open()?;
@@ -650,7 +659,7 @@ impl History {
 
     /// `prune` that leaves `keep`, and what running operations made, whatever the limits say.
     fn prune_keeping(&self, now: i64, limits: Limits, mut keep: HashSet<i64>) -> Result<(), String> {
-        if !self.index_path().try_exists().map_err(|e| e.to_string())? {
+        if !self.has_index()? {
             return Ok(());
         }
         let mut conn = self.open()?;
