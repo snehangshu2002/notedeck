@@ -28,7 +28,7 @@ FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter n
 TOUR = [
     ("PDF", "Highlight in four colours", "Mark a sentence and add a comment. Highlights are kept beside the PDF, so the file itself never changes.",
      "pdf-highlights", "A PDF with highlighted sentences, listed in a panel on the right", "pdf"),
-    ("LaTeX", "Source and PDF, side by side", "The bundled engine compiles while you write. Jump from a line to its place in the PDF, and back.",
+    ("LaTeX", "Source and PDF, side by side", "The bundled engine compiles while you write. Jump from a line to its place in the PDF, and back. Coming with the next version: suggestions as you type, a file outline, and one click on a word in the PDF to find it in the source.",
      "latex", "LaTeX source on the left and the finished PDF on the right", "latex"),
     ("Notebooks", "Run Python cells", "Open a notebook with its saved results. Code runs only when you press Run.",
      "notebook", "A Jupyter notebook with code, output and a chart", "jupyter-notebooks"),

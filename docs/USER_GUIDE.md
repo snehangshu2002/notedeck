@@ -10,6 +10,10 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > The pictures show version 0.3.1 on Windows with an invented demo library. In the text,
 > **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
+> **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
+> the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
+> foldable file outline and the plain click or double-click in the PDF. The pictures don't show them yet.
+
 ## Contents
 
 1. [Getting started](#1-getting-started)
@@ -159,6 +163,12 @@ file (`Ctrl+O`) or manage the libraries.
 ### The file tree
 
 - Click a file to open it, and a folder to open or close it.
+- A folder has a folder icon, a bold name and an arrow at the right edge. The arrow points down when the folder is closed
+  and up when it is open. A file has an icon in the colour of its type.
+- A line runs from an open folder to everything in it and ends with a curve at the last item, so you can see where the
+  folder ends.
+- Each library starts with its name in capital letters and the number of its files. Click the name to open or close the
+  whole library.
 - The buttons above the tree filter files by name, collapse all folders, add or import files, and
   show more options.
 - **Move:** drag a file onto a folder, also in another library.
@@ -601,17 +611,41 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
 > **The first time takes longer.** The engine downloads the packages it needs from the internet. After
 > that they are kept on your computer.
 
-- Type `\` for suggestions: commands, environments, and your own labels, citations and macros. Type `/` at the start of
-  a line or after a space for a menu of things to insert. `Enter` or `Tab` accepts; `Tab` then goes to the next field.
-- `Ctrl+Enter` or **Compile** makes a full build, with bibliography.
+**Suggestions while you type**
+
+- Type `\` and the first letters of a command, such as `\sec`. The list has commands, whole environments such as
+  `\figure`, and the macros you defined in this file.
+- Inside `\ref{` you get your labels, and inside `\cite{` your citation keys. `\begin{` lists the environments.
+- Type `/` at the start of a line or after a space for a menu of things to insert, such as a section, figure, table,
+  equation or list. Go on typing to narrow it: `/tab` finds the table.
+- `Enter` or `Tab` accepts a suggestion. `Tab` then goes to the next place to fill in, and `Esc` closes the list.
+
+> Labels and citation keys come only from the open file: `\label`, `\bibitem` and keys you have already cited there. Those in
+> other chapters or in a `.bib` file are not suggested, but you can type them and they work as usual.
+
+**Between the source and the PDF**
+
 - `Ctrl+J` shows the current line in the PDF.
-- With the source and the PDF side by side, click a word in the PDF to go to it in the source. When only
-  the PDF is shown, double-click the word. `Ctrl+click` works in both.
-- `F12` goes to the file, label or citation under the cursor.
+- With the source and the PDF side by side, click a word in the PDF. The cursor goes to that word in the source, also when
+  it is in another file of the project.
+- When only the PDF is shown, double-click the word. `Ctrl+click` works in both.
 - The three layout buttons show the source, both, or the PDF (`Ctrl+Alt+1`, `2`, `3`).
+
+**The file outline**
+
+The panel to the left of the text lists the abstract and the sections of the whole document, also those in other files.
+
+- Click a section to go to it. Click its arrow to fold or unfold what is under it.
+- The section you are writing in is marked.
+- The **Files** tab lists the files of the project.
+- `Ctrl+Alt+O` shows or hides the panel. It is open at first, except in a narrow window, where it would cover the text.
+
+**More**
+
+- `Ctrl+Enter` or **Compile** makes a full build, with bibliography.
+- `F12` goes to the file, label or citation under the cursor.
 - **Projects with many files:** open any chapter and you still see the whole document. The menu with the
-  file name chooses the main file. The **File outline** on the left lists
-  the sections: click one to go there, or its arrow to fold it. `Ctrl+Alt+O` shows or hides it.
+  file name chooses the main file.
 - Mistakes are listed under the text; click one to go to its line.
 - **⋯** has **Save the PDF next to the source**, the compiler log and more. Until you save the PDF,
   nothing is written into your folder.
@@ -1250,7 +1284,10 @@ Press `F1` in the app to see this list.
 | `Ctrl+J` | LaTeX: show this line in the PDF |
 | `F12` | LaTeX: go to the file, label or citation |
 | `Ctrl+Alt+1`, `2`, `3` | LaTeX: source, both, PDF |
-| `Ctrl+Alt+O` | LaTeX: file outline and files |
+| `Ctrl+Alt+O` | LaTeX: show or hide the file outline |
+| Click in the PDF | LaTeX, source and PDF side by side: go to that word in the source |
+| Double-click in the PDF | LaTeX, only the PDF shown: go to that word in the source |
+| `Ctrl+click` in the PDF | LaTeX: go to that word in the source, in both layouts |
 | `Shift+Enter` | Notebook: run the cell and go to the next |
 | `Alt+Enter` | Notebook: run the cell and add one below |
 | `F2` or `Enter` | Spreadsheet: edit the cell |
