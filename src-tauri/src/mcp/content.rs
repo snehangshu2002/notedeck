@@ -47,6 +47,15 @@ fn picture_path(folder: &str, src: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// The image that a document in `folder` names, if a client may read it.
+pub(super) fn picture(ctx: &Ctx, root: u32, folder: &str, src: &str) -> Option<Vec<u8>> {
+    let pic = ctx.at_root(root, &picture_path(folder, src)?, Level::Read).ok()?;
+    if super::files::size_of(&pic).ok()? > MAX_PICTURE {
+        return None;
+    }
+    pic.loc.read(&pic.rel).ok()
+}
+
 pub fn create_document(ctx: &Ctx, v: Value) -> R<Reply> {
     let a: CreateDocument = args(v)?;
     let at = ctx.at(&a.library, &a.path, Level::Write)?;
@@ -58,14 +67,7 @@ pub fn create_document(ctx: &Ctx, v: Value) -> R<Reply> {
     let folder = at.rel.rsplit_once('/').map_or("", |(p, _)| p);
     let missing = std::cell::RefCell::new(Vec::new());
     let images = |src: &str| -> Option<Vec<u8>> {
-        let read = || {
-            let pic = ctx.at_root(at.root, &picture_path(folder, src)?, Level::Read).ok()?;
-            if super::files::size_of(&pic).ok()? > MAX_PICTURE {
-                return None;
-            }
-            pic.loc.read(&pic.rel).ok()
-        };
-        let bytes = read();
+        let bytes = picture(ctx, at.root, folder, src);
         if bytes.is_none() && !missing.borrow().iter().any(|m| m == src) {
             missing.borrow_mut().push(src.to_string());
         }
