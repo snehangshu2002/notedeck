@@ -1,0 +1,1324 @@
+# NoteDeck user guide
+
+NoteDeck is a desktop app for Windows and Linux that opens all your notes and documents in one
+window: Markdown, HTML, LaTeX, PDF, Word, Excel, PowerPoint, Jupyter notebooks, text and pictures.
+
+This guide explains every feature, with pictures. You don't have to read it in order: do
+[Part 1](#1-getting-started), then use the table
+[Which feature do I need?](#which-feature-do-i-need) to jump to the right place.
+
+> The pictures show version 0.3.1 on Windows with an invented demo library. In the text,
+> **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
+
+## Contents
+
+1. [Getting started](#1-getting-started)
+2. [The window](#2-the-window)
+3. [Files, folders and tabs](#3-files-folders-and-tabs)
+4. [Writing Markdown notes](#4-writing-markdown-notes)
+5. [Links, backlinks and the graph](#5-links-backlinks-and-the-graph), with the step-by-step guide [Build your first knowledge graph](#build-your-first-knowledge-graph)
+6. [Working with each file type](#6-working-with-each-file-type)
+7. [Notes, tags and favorites on any file](#7-notes-tags-and-favorites-on-any-file)
+8. [Search and commands](#8-search-and-commands)
+9. [Folders as a table or gallery](#9-folders-as-a-table-or-gallery)
+10. [Daily notes, templates and quick capture](#10-daily-notes-templates-and-quick-capture)
+11. [Tasks and calendar](#11-tasks-and-calendar)
+12. [Google Tasks and Calendar](#12-google-tasks-and-calendar-optional)
+13. [Changing many files at once](#13-changing-many-files-at-once)
+14. [Export and print](#14-export-and-print)
+15. [Keeping your work safe](#15-keeping-your-work-safe)
+16. [Source control with Git](#16-source-control-with-git)
+17. [Folders on another computer (SSH)](#17-folders-on-another-computer-ssh)
+18. [Settings](#18-settings)
+19. [Keyboard shortcuts](#19-keyboard-shortcuts)
+20. [Where your data is kept](#20-where-your-data-is-kept)
+21. [Problems and answers](#21-problems-and-answers)
+
+---
+
+## Which feature do I need?
+
+| You want to… | Use | Go to |
+|---|---|---|
+| see how your topics belong together | the knowledge graph | [Build your first knowledge graph](#build-your-first-knowledge-graph) |
+| know which notes mention this file | backlinks | [Backlinks](#backlinks-who-links-here) |
+| study a PDF and keep the key sentences | highlights and a companion note | [PDF](#pdf) |
+| show numbers from Excel in a note, always up to date | embeds | [Embeds](#embeds-show-part-of-a-file-inside-a-note) |
+| find a sentence when you forgot which file it is in | search | [Part 8](#8-search-and-commands) |
+| follow the status of many projects | the folder table | [Part 9](#9-folders-as-a-table-or-gallery) |
+| keep a diary or a work log | daily notes | [Part 10](#10-daily-notes-templates-and-quick-capture) |
+| write the same kind of note again and again | templates | [Templates](#templates) |
+| write down a thought in two seconds | quick capture | [Quick capture](#quick-capture) |
+| see everything you have to do | the task list | [Part 11](#11-tasks-and-calendar) |
+| have your tasks on your phone | Google Tasks | [Part 12](#12-google-tasks-and-calendar-optional) |
+| write a paper or a thesis | LaTeX | [LaTeX](#latex) |
+| calculate or make charts with Python | notebooks | [Jupyter notebooks](#jupyter-notebooks) |
+| get back something you changed | version history | [Part 15](#15-keeping-your-work-safe) |
+| keep notes the same on two computers, or share them | Git | [Part 16](#16-source-control-with-git) |
+| work on files that are on a server, or write together | SSH | [Part 17](#17-folders-on-another-computer-ssh) |
+
+**What must be installed?** Most features need nothing more. These do:
+
+| Feature | Needs |
+|---|---|
+| `.doc`, `.odt`, `.rtf`, `.ppt`, `.odp` files, exact PowerPoint preview | [LibreOffice](https://www.libreoffice.org) |
+| Running notebooks | Python with `ipykernel`, or [uv](https://docs.astral.sh/uv/) |
+| Export to Word | [Pandoc](https://pandoc.org) |
+| Source control | [Git](https://git-scm.com) |
+| Google sync | a Google account, and in some builds your own client ID |
+| The first LaTeX document | the internet, once |
+
+---
+
+## 1. Getting started
+
+### Install
+
+| System | What to do |
+|---|---|
+| Windows 10/11 | Run `NoteDeck_…_x64-setup.exe` from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest). If SmartScreen warns about an unknown publisher, choose **More info**, then **Run anyway**: the installers are not code-signed yet. |
+| Debian, Ubuntu, Mint | `sudo apt install ./notedeck_…_amd64.deb` |
+| Other Linux | Make the `.AppImage` executable and run it. |
+
+The [README](../README.md#installing) has the full instructions, including the apt repository.
+
+### Choose your notes folder
+
+![The first screen, with the button "Choose your notes folder"](screenshots/guide/welcome.png)
+
+1. Press **Choose your notes folder** and pick any folder. You can also drag a folder onto the window.
+2. NoteDeck lists its files and indexes them in the background, so that you can search them.
+3. Click a file to open it.
+
+A folder you add is called a **library**. It is an ordinary folder, and its subfolders are your
+categories. Your files stay where they are and nothing is imported or converted, so you can go on
+using other programs with the same files. You can add several libraries.
+
+To look at a single file, press **Open a file…**. Its folder is added as a library if needed.
+
+### Your first note
+
+1. Press **New note** at the top right (`Ctrl+N`).
+2. Type a name, choose a type and press **Create**.
+3. Write. Changes are saved automatically 1.5 seconds after you stop typing.
+
+![The New note dialog](screenshots/guide/new-note.png)
+
+The types are Markdown, HTML, plain text, Jupyter notebook, and LaTeX as an article, Beamer slides,
+lecture notes or a letter. Your own [templates](#templates) are listed too.
+
+---
+
+## 2. The window
+
+![The main window with a Markdown note open](screenshots/guide/md-live.png)
+
+| Part | What it does |
+|---|---|
+| **Top bar** | The library menu, **Back** and **Forward**, where you are, **New note** and **Search**. |
+| **Icon rail** (far left) | One button for each area of the app; see below. |
+| **Sidebar** | Recent files, the file tree of each library, and tags. |
+| **Tabs** | The open files. |
+| **File buttons** (right of the tabs) | **View** / **Edit**, **TOC** (headings), **Info** (notes about the file), star, open in the default program, and a menu with more. |
+| **Tag row** | The tags of the file, with its type, size and date. |
+| **Status bar** | The location, the word count, and whether your text is saved. |
+
+**The icon rail, from top to bottom:** Files, Source control, Remote (SSH), Today's note, Folder as a
+table, Link graph, Tasks, Calendar. Below the gap: Favorites, Recent files, Tags, *Show or hide
+sidebar icons*, light/dark theme and Settings.
+
+**More room for your text**
+
+- `Ctrl+\` hides or shows the sidebar.
+- `F11` starts focus mode: full screen, with only the document. Press `F11` again to leave.
+- The ↔ button in a Markdown note switches between a comfortable line length and the full width.
+
+### Light and dark
+
+The sun or moon in the icon rail switches the theme.
+
+![The dark theme](screenshots/guide/dark.png)
+
+### The home screen
+
+Open the library menu (top left) and choose **Home** to see the files you used last.
+
+![The home screen with recent files](screenshots/guide/home.png)
+
+---
+
+## 3. Files, folders and tabs
+
+### The library menu
+
+![The library menu](screenshots/guide/library-menu.png)
+
+Switch between libraries here, add another folder (`Ctrl+Shift+O`), open a folder over SSH, open one
+file (`Ctrl+O`) or manage the libraries.
+
+### The file tree
+
+- Click a file to open it, and a folder to open or close it.
+- The buttons above the tree filter files by name, collapse all folders, add or import files, and
+  show more options.
+- **Move:** drag a file onto a folder, also in another library.
+- **Import:** drag files from your file manager into the window, or choose **Import files…**.
+- Hidden files and tool folders such as `node_modules`, `target`, `build` and `venv` are not listed.
+
+### The file menu
+
+Right-click a file, or press **⋯** when it is open.
+
+![The menu of a file](screenshots/guide/file-menu.png)
+
+| Item | What it does |
+|---|---|
+| **Companion note** | Opens your private notes about this file ([Part 7](#7-notes-tags-and-favorites-on-any-file)). |
+| **Version history…** | Shows and restores earlier versions ([Part 15](#15-keeping-your-work-safe)). |
+| **Export as HTML…**, **Print…** | See [Part 14](#14-export-and-print). |
+| **Open with default app**, **Show in file manager**, **Copy path** | Use the file outside NoteDeck. |
+| **Rename…** (`F2`) | Renames it and updates the links to it in your notes. |
+| **Duplicate** | Makes a copy. |
+| **Move to trash…** | Moves it to the system trash. Its tags and notes come back if you restore it. |
+
+### Rename a file, step by step
+
+**When you need it:** a name no longer fits. Rename in NoteDeck and not in your file manager, because only NoteDeck
+updates the links.
+
+1. Open the file and press `F2`.
+2. Type the new name. The ending, such as `.md`, is not selected, so it stays.
+3. Press **Rename**.
+
+![The Rename dialog](screenshots/guide/rename.png)
+
+A message tells you in how many files the links were updated.
+
+![The message after renaming](screenshots/guide/rename-done.png)
+
+> **The ending is kept for you.** If you leave out `.md`, NoteDeck adds it again. If you type another ending, such as
+> `.txt`, the file gets that one. In version 0.3.1 and older the ending is not added: if a note can't be shown after
+> renaming, press `F2` and add `.md`.
+
+### Tabs
+
+- A single click opens a **preview tab** (name in *italics*). The next file you open replaces it.
+- To keep a tab, double-click it, or start editing the file.
+- Click with the middle mouse button on a file to open it in a tab in the background.
+- `Ctrl+Tab` goes to the next tab, `Ctrl+W` closes one and `Ctrl+Shift+T` opens it again.
+
+Right-click a tab for more, such as **Move to new window** to see two files side by side:
+
+![The menu of a tab](screenshots/guide/tab-menu.png)
+
+---
+
+## 4. Writing Markdown notes
+
+Markdown is plain text with simple signs for formatting: `# Heading`, `**bold**`, `- list`. Every
+other Markdown program can read your notes.
+
+### Reading and editing
+
+**View** shows the finished page. **Edit** lets you write. `Ctrl+E` switches from View to Edit.
+
+![A note in reading view, with a picture and a diagram](screenshots/guide/md-reading.png)
+
+In reading view you can still tick task boxes and follow links.
+
+### Three ways to edit
+
+Choose one in the bar above the text, or press `Ctrl+E` to go from one to the next.
+
+**Live** formats the text while you type. Only the line with the cursor shows its Markdown signs.
+The picture in [Part 2](#2-the-window) shows it.
+
+**Split** shows the Markdown on the left and the result on the right. Both sides can scroll together.
+
+![Split mode](screenshots/guide/md-split.png)
+
+**Source** shows only the Markdown text.
+
+![Source mode](screenshots/guide/md-source.png)
+
+### Insert blocks with `/`
+
+Type `/` on an empty line or after a space, then pick a block with the arrow keys and `Enter`.
+
+![The block menu](screenshots/guide/slash-menu.png)
+
+The menu has headings, checklists, callouts, toggles, tables, math, code, `html-live` widgets, embeds
+and Mermaid diagrams.
+
+### What you can write
+
+| You want | You type |
+|---|---|
+| Bold, italic, struck out, code | `**bold**`, `*italic*`, `~~gone~~`, `` `code` `` |
+| A task with a due date | `- [ ] Call Sam 📅 2026-01-31` |
+| A link to another file | `[[Garden experiment]]` |
+| A coloured box (callout) | `> [!TIP]` and then `> your text` on the next line. Also `NOTE`, `IMPORTANT`, `WARNING`, `CAUTION`. |
+| Math in a line | `$E = mc^2$` |
+| Math on its own line | the formula between two lines with `$$` |
+| A footnote | `text[^1]`, and further down `[^1]: the note` |
+| A tag | `#garden` |
+| Properties of the note | at the very top, between two lines with `---`: `status: todo` |
+
+### Diagrams
+
+A code block marked `mermaid` becomes a diagram:
+
+````markdown
+```mermaid
+flowchart LR
+    A[Plant seeds] --> B[Water daily]
+    B --> C{Taller than 20 cm?}
+```
+````
+
+The `/` menu has starters for flowchart, sequence, Gantt, class, state and mindmap. **Copy or save** at
+the top right of a diagram copies it as SVG or saves it as PNG. If a diagram has a mistake, you see a
+message and its text. Diagrams over 20,000 characters or 300 connections are not drawn.
+
+### Pictures
+
+Copy a picture and press `Ctrl+V` in the note, or drag picture files onto it. They are saved in an
+`assets` folder next to the note. An existing file is never overwritten. Pictures up to 25 MB work:
+PNG, JPEG, GIF, WebP, AVIF, BMP and SVG.
+
+### Headings list and find
+
+**TOC** lists the headings; click one to go there.
+
+![The headings of a note](screenshots/guide/toc.png)
+
+`Ctrl+F` finds text in the open document. `Enter` goes to the next match, `Shift+Enter` to the one before.
+
+![Find in the document](screenshots/guide/find.png)
+
+---
+
+## 5. Links, backlinks and the graph
+
+Folders put each file in *one* place. Links connect files across folders: a note can belong to a lecture, a project and an
+idea at the same time. Backlinks and the knowledge graph are made from these links, automatically.
+
+### Link to any file
+
+**When you need it:** whenever you write something that another file explains better.
+
+1. Open a Markdown note and press **Edit**.
+2. Type `[[`. A list opens.
+3. Type a part of the file name and choose the file with the arrow keys and `Enter`. You can link to every file type, not
+   only notes.
+4. Click the link to open the file.
+
+![Suggestions while typing a link](screenshots/guide/link-menu.png)
+
+| Link | Goes to |
+|---|---|
+| `[[Garden experiment]]` | a note |
+| `[[Budget.xlsx]]` | any other file |
+| `[[Budget.xlsx\|the numbers]]` | the same file, shown as "the numbers" |
+| `[[Garden experiment#Steps]]` | a section of a note |
+
+- You don't need the ending `.md` for notes. For other files write it: `[[Budget.xlsx]]`.
+- If two files have the same name, the one in the same folder is used. To choose, write the folder: `[[Study/Notes]]`.
+- If you rename or move a file in NoteDeck, the links to it are updated. (Not in SSH libraries.)
+- If you click a link to a note that doesn't exist, NoteDeck offers to create it.
+
+### Backlinks: who links here?
+
+**When you need it:** you open a file and want to know where you used it, or you want to check what depends on it before
+you delete it.
+
+1. Open the file. This can also be a PDF or a spreadsheet.
+2. Press **Info** (`Alt+N`).
+3. Press **Backlinks**. You see every file that links here, with the sentence around the link.
+4. Click one to open it.
+
+![The backlinks of a note](screenshots/guide/backlinks.png)
+
+### Embeds: show part of a file inside a note
+
+**When you need it:** a report needs a table that is kept in Excel. An embed shows the numbers saved in the file, so you never
+copy them by hand.
+
+1. Write a normal link: `[[Budget.xlsx]]`.
+2. Put `!` in front of it.
+3. Add `#` and the part you want, such as the sheet and the cells.
+
+| Embed | Shows |
+|---|---|
+| `![[Budget.xlsx#Budget!A1:D5]]` | these cells of the sheet "Budget" |
+| `![[Neural networks.pdf#page=2]]` | a card that opens the PDF on page 2 |
+| `![[paper.tex#eq:loss]]` | the LaTeX source at that label |
+| `![[Study guide.html]]` | the web page, in a sandbox |
+
+![Cells of a spreadsheet and a PDF page inside a note](screenshots/guide/embeds.png)
+
+### Small widgets
+
+**When you need it:** a calculator, a quiz or a small demonstration inside a note.
+
+1. Type `/` and choose **HTML Live Block**.
+2. Write HTML and JavaScript between the two lines.
+3. Move the cursor out of the block. The widget runs. **Edit** takes you back to the code.
+
+The widget works offline and can't reach your files.
+
+![A widget with a button inside a note](screenshots/guide/htmllive.png)
+
+### Build your first knowledge graph
+
+A knowledge graph is a map of your files. Each **dot** is a file and each **line** is a link between two files. You don't
+draw it: NoteDeck makes it from the `[[links]]` in your notes.
+
+**When you need it**
+
+- **Studying:** see which topics belong together, and which one everything depends on.
+- **Research:** connect papers (PDF), your notes and your data.
+- **Projects:** see which plans, reports and spreadsheets belong to a project.
+- **Tidying up:** find topics that are hardly connected to anything.
+
+You don't need it for a few files that have nothing to do with each other. It becomes useful from about ten linked notes.
+
+**The example.** We build a graph for a biology course. The library has two files at the start: a lecture (PDF) and a
+table (CSV). You can do the same with your own files.
+
+#### Step 1: make a main note
+
+Press `Ctrl+N`, type the name of your subject and press **Create**. This note will be the centre of the map.
+
+![Creating the note Biology](screenshots/guide/kg1-create.png)
+
+#### Step 2: link the files you already have
+
+Write a sentence. Where you want a link, type `[[` and a part of the file name, then choose the file.
+
+![Typing part of a name and choosing the lecture](screenshots/guide/kg2-link.png)
+
+#### Step 3: link the topics you want to write about
+
+Write the names of your topics as links too, even if these notes don't exist yet:
+
+```markdown
+# Biology
+
+This course explains how plants live and grow.
+
+See [[Lectures/Lecture 1.pdf]] and the numbers in [[Leaf counts.csv]].
+
+Main topics: [[Photosynthesis]], [[Plant cells]] and [[Water]].
+```
+
+![The finished main note](screenshots/guide/kg3-note.png)
+
+#### Step 4: open the graph
+
+Press the graph button in the icon rail (three connected dots), or `Ctrl+K` and choose **Open link graph**.
+
+![The first graph with three files](screenshots/guide/kg4-first-graph.png)
+
+You see three dots: the note, the lecture and the table. The three topics are not there yet, because **a file must exist
+before it can be in the graph**.
+
+#### Step 5: create the missing notes from the links
+
+Go back to the main note and click **Photosynthesis**. NoteDeck asks whether to create the note. Press **Create**.
+
+![NoteDeck offers to create the note](screenshots/guide/kg5-create-from-link.png)
+
+#### Step 6: link the topics to each other
+
+This is the most important step. If only the main note has links, the graph is just a star. Write in each topic how it is
+connected to the others:
+
+![The note Photosynthesis links to two other topics](screenshots/guide/kg6-second-note.png)
+
+Do the same for your other topics. In the example:
+
+| Note | Links to |
+|---|---|
+| Photosynthesis | Plant cells, Water |
+| Plant cells | Photosynthesis, Lecture 1.pdf |
+| Water | Roots |
+| Roots | Water, Soil |
+| Exam plan | Photosynthesis, Roots, Lecture 1.pdf |
+
+#### Step 7: look at the finished graph
+
+![The finished graph with nine files](screenshots/guide/kg7-full-graph.png)
+
+**How to read it**
+
+| You see | It means |
+|---|---|
+| A bigger dot | More files are linked to it. Here "Biology" is the most connected. |
+| The colour | The type of file; the list at the bottom explains it. |
+| A ring around a dot | The file you had open last. |
+| Files close together | They share many links, so they are probably one subject. |
+| A dot with one line at the edge ("Soil") | A topic you have hardly connected yet. |
+| The numbers at the top right | How many files and links are shown. |
+
+The library also has a note "Shopping". It is not in the graph, because nothing links to it and it links to nothing.
+
+### Use the graph
+
+**See what belongs to one file.** Point at a dot. Its neighbours stay bright, and a box shows the name, the folder and the
+number of linked files. Click the dot to open the file.
+
+![Pointing at Photosynthesis](screenshots/guide/kg10-hover.png)
+
+**Show only one subject.** Open a file, go to the graph and press **Around last file**. You see only the files within two
+links of it. This helps in a big library. **All files** shows everything again.
+
+![Only the files around Photosynthesis](screenshots/guide/kg8-around.png)
+
+**Find a file in the graph.** Type a part of its name or folder. If there is one match, `Enter` opens it. If there are
+several, `Enter` brings them all into view.
+
+![Finding the file Roots](screenshots/guide/kg9-find.png)
+
+| To do this | Mouse | Keyboard |
+|---|---|---|
+| Move the map | drag an empty place | arrow keys |
+| Zoom | wheel, or `+` and `−` at the bottom right | `+` and `-` |
+| Show everything | the button below `−` | `0` |
+| Move one file | drag its dot | |
+| Open a file | click its dot | |
+
+A bigger library looks like this. Notes, a LaTeX paper, a PDF, slides and tables are connected:
+
+![The graph of a library with many file types](screenshots/guide/graph.png)
+
+### What counts as a link in the graph?
+
+| In the graph | Not in the graph |
+|---|---|
+| `[[links]]` and `![[embeds]]` in Markdown notes, to any file type | Ordinary Markdown links such as `[text](file.md)` |
+| `\input`, `\include` and `\includegraphics` in LaTeX files | `\cite` in LaTeX files |
+| | Web addresses, and links inside code |
+| | Links to files that don't exist |
+| | Links to files in another library: each library has its own graph |
+
+PDF, Word, Excel and other files can't contain such links themselves, but your notes can link *to* them.
+
+### If the graph is empty or a file is missing
+
+1. **"No linked files yet":** no note has a link. Write one with `[[`.
+2. **A file is missing:** link it from a note, or write a link in it.
+3. **A link doesn't work:** click it in the note. If NoteDeck offers to create a note, the name is wrong. Correct it, or
+   choose the file from the list.
+4. **The wrong library is shown:** choose the right one in the list above the graph. The list is there if you have more than
+   one library.
+5. **You just added many files:** wait until they are indexed, or use `Ctrl+K` > **Rebuild the search index**.
+
+### Tips for a useful graph
+
+- Make one main note for each subject and link the topics from it.
+- Write *why* files are connected: "It happens in `[[Plant cells]]` and needs `[[Water]]`". You will see this sentence in the
+  backlinks.
+- One note for one idea gives a clearer map than one long note.
+- Link your PDFs and spreadsheets too, not only notes.
+- Look at the graph now and then, and connect the dots at the edge.
+
+---
+
+## 6. Working with each file type
+
+| Files | View | Edit |
+|---|:---:|:---:|
+| Markdown `.md` | ✔ | ✔ |
+| Web pages `.html` | ✔ | ✔ |
+| LaTeX `.tex` | ✔ | ✔ |
+| Jupyter notebooks `.ipynb` | ✔ | ✔ and run |
+| Spreadsheets `.xlsx .xlsm .csv .tsv` | ✔ | ✔ |
+| Spreadsheets `.xls .ods` | ✔ | – |
+| Text and code (`.txt .json .py .rs .js` and more) | ✔ | ✔ |
+| PDF | ✔ | highlights |
+| Word `.docx`, PowerPoint `.pptx` | ✔ | – |
+| `.doc .odt .rtf .ppt .odp` | ✔ with LibreOffice installed | – |
+| Pictures | ✔ | – |
+
+For anything you can't edit here, use **Open with default app**.
+
+### PDF
+
+You can go to a page, zoom, search and select text. In the dark theme, **Night Paper** dims bright pages.
+
+**When you need highlights:** you read a paper or a script and want to find the important sentences again.
+
+1. Open the PDF and select text with the mouse.
+2. A small bar opens. Type a comment if you like.
+3. Click a colour. The highlight is saved at once.
+
+**Tip:** give each colour a meaning, such as yellow for definitions and pink for questions.
+
+![The highlight colours above selected text](screenshots/guide/pdf-highlight-bar.png)
+
+**Info**, then **PDF Highlights**, lists all highlights. There you can go to the page, change the colour,
+add a comment or delete one. The PDF file itself is never changed.
+
+![The list of highlights](screenshots/guide/pdf-highlights.png)
+
+### Spreadsheets
+
+![A spreadsheet with selected cells](screenshots/guide/sheet.png)
+
+- Press **Edit**, then type to replace a cell, or press `F2` or double-click to change it.
+- The line above the grid shows the content or formula of the cell. The tabs below are the sheets.
+- Select several cells to see their count, sum and average at the bottom.
+- `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+Z` and `Ctrl+Y` work as usual. Drag a column border to change its width.
+- **Copy as LaTeX** copies the selected cells as a LaTeX table.
+
+**Change a value, step by step**
+
+1. Open the file and press **Edit**.
+2. Click the cell and type the new value, then press `Enter`.
+3. Wait a moment. "Saved" appears at the bottom right, or press `Ctrl+S`.
+
+> **NoteDeck doesn't calculate formulas.** It shows the results that were saved in the file and keeps the formulas. If you
+> change a number, totals that depend on it stay the same until you open and save the file in Excel or LibreOffice. A new
+> formula, such as `=SUM(B2:B5)`, is shown as text until then.
+
+### LaTeX
+
+![LaTeX source on the left and the PDF on the right](screenshots/guide/latex.png)
+
+Your text is on the left and the finished PDF on the right. It is compiled again while you type. You
+don't need to install LaTeX: NoteDeck includes the Tectonic engine.
+
+**When you need it:** papers, a thesis, or anything with many formulas and references.
+
+**Your first document, step by step**
+
+1. Press `Ctrl+N` and choose **LaTeX — article (.tex)** as the type.
+2. Press **Create**. The PDF appears on the right when the first build is ready.
+3. Write. The PDF is updated when you stop typing.
+4. Choose **⋯ > Save the PDF next to the source** when you are finished.
+
+> **The first time takes longer.** The engine downloads the packages it needs from the internet. After
+> that they are kept on your computer.
+
+- `Ctrl+Enter` or **Compile** makes a full build, with bibliography.
+- `Ctrl+J` shows the current line in the PDF. `Ctrl+click` in the PDF goes to the source.
+- `F12` goes to the file, label or citation under the cursor.
+- The three layout buttons show the source, both, or the PDF (`Ctrl+Alt+1`, `2`, `3`).
+- **Projects with many files:** open any chapter and you still see the whole document. The menu with the
+  file name chooses the main file. `Ctrl+Alt+O` lists the sections and files.
+- Mistakes are listed under the text; click one to go to its line.
+- **⋯** has **Save the PDF next to the source**, the compiler log and more. Until you save the PDF,
+  nothing is written into your folder.
+
+**Tables from a spreadsheet.** Put these two lines in the source, then choose **⋯ > Update linked tables**.
+NoteDeck writes the table between them, and you can update it whenever the spreadsheet changes.
+
+```latex
+% notedeck:table Data/Budget.xlsx#Budget!A1:D6
+% notedeck:end
+```
+
+Write the path from the folder of the `.tex` file or from the top of the library. `../` is not allowed.
+
+### Jupyter notebooks
+
+![A notebook with code, output and a chart](screenshots/guide/notebook.png)
+
+Notebooks open with their saved results. Nothing runs until you press **Run**.
+
+**When you need them:** to calculate, analyse data or draw charts with Python, and keep the explanation next to the code.
+
+**Run your first cell, step by step**
+
+1. Press `Ctrl+N`, choose **Jupyter notebook (.ipynb)** and press **Create**.
+2. Look at the list at the top right. If it says **No kernel**, press **Set up Python (uv)** and wait.
+3. Click into a cell and type `1 + 1`.
+4. Press `Shift+Enter`. The result appears under the cell, and the state at the top right says **Ready**.
+
+![A notebook after running all cells](screenshots/guide/notebook-run.png)
+
+- `Shift+Enter` runs a cell and goes to the next. `Ctrl+Enter` runs it and stays. `Alt+Enter` runs it and adds a cell.
+- **Run all**, **Interrupt**, **Restart** and **Clear outputs** are in the bar. **+ Code** and **+ Markdown** add cells.
+- Point at a cell to move it, change its type or delete it.
+
+**Python.** NoteDeck uses the virtual environment of your project (a folder `.venv` that has `ipykernel`, as in the
+picture) or an installed Jupyter kernel. If it finds
+none, press **Set up Python (uv)** and it makes its own environment. This needs the free tool
+[uv](https://docs.astral.sh/uv/) and the internet.
+
+> ⚠️ Code in a notebook can do everything a program on your computer can do. Run only notebooks you trust.
+
+### Web pages (HTML)
+
+![A saved web page](screenshots/guide/html.png)
+
+Pages look as they were made, with their own styles and scripts. They run in a sandbox, so they can't
+reach the app or your other files. **Edit** shows the source next to the result.
+
+### Word
+
+![A Word document](screenshots/guide/word.png)
+
+Text, lists, tables, pictures, headers and footnotes are shown. **TOC** lists the headings. Word files are
+read-only here.
+
+### PowerPoint
+
+![A PowerPoint file](screenshots/guide/powerpoint.png)
+
+Scroll through the slides. Charts and SmartArt are not drawn; if LibreOffice is installed, press
+**High-fidelity preview** to see them.
+
+### Pictures
+
+![A picture in the viewer](screenshots/guide/image.png)
+
+Zoom with `Ctrl` and the mouse wheel, and drag to move the picture. **Fit** fits it to the window.
+
+### Text and code
+
+![A text file with coloured code](screenshots/guide/text.png)
+
+Text files have line numbers and colours. Files that are not UTF-8 text open read-only.
+
+---
+
+## 7. Notes, tags and favorites on any file
+
+### Companion notes
+
+**When you need it:** you want to write something about a file that you can't or don't want to change, such as a PDF from
+your teacher.
+
+1. Open any file.
+2. Press **Info** or `Alt+N`. A drawer opens on the right.
+3. Write. The note is saved automatically.
+4. To find it later, search with `in:note`.
+
+The file itself is not changed.
+
+![A companion note next to a PDF](screenshots/guide/companion-note.png)
+
+A dot on **Info** shows that the file has a note. The pencil and the eye switch between writing and the
+finished text. The clock shows earlier versions.
+
+### Tags
+
+**When you need them:** to group files that are in different folders, such as everything for one exam.
+
+- Press **+ tag** under the tabs and type a tag. This works for every file type.
+- In Markdown you can also write `#garden` in the text, or `tags: [garden, science]` at the top.
+- Click a tag in the sidebar to see all files with it.
+
+### Favorites and recent files
+
+Press the star to add a file to **Favorites**. The star, the clock and the tag in the icon rail open these
+lists, also while the sidebar is hidden.
+
+---
+
+## 8. Search and commands
+
+Press `Ctrl+K`. Search looks at file names and also *inside* Markdown, PDF, Word, PowerPoint, spreadsheets,
+notebooks, LaTeX and web pages, and in your companion notes and highlights.
+
+![Results for the word "loss" in five file types](screenshots/guide/search.png)
+
+Choose a result with the arrow keys and press `Enter`. NoteDeck opens the file at the right page or line.
+`Ctrl+Enter` opens it for editing.
+
+### Search more exactly
+
+Click the buttons under the search box, or type:
+
+| Type this | To find |
+|---|---|
+| `"learning rate"` | exactly these words together |
+| `basil OR mint` | one or the other |
+| `basil -lamp` | basil, but without lamp |
+| `(basil OR mint) sun` | groups |
+| `ext:pdf` | only PDF files |
+| `tag:garden` | only files with this tag |
+| `folder:Study` | only files in this folder |
+| `prop:status=todo` | only files with this property |
+| `in:note` | only companion notes and highlights |
+| `-tag:old` | everything without this tag |
+
+![Notes with the status "todo"](screenshots/guide/search-filter.png)
+
+**Match case** and **Whole word** narrow the search.
+
+### Save a search, step by step
+
+**When you need it:** you look for the same thing every week, such as all open projects.
+
+1. Press `Ctrl+K` and type your search, for example `ext:md prop:status=todo`.
+2. Press **Save search**, type a name and press **OK**.
+3. From now on it is at the top of the list when you press `Ctrl+K`. **Delete** removes it.
+
+![A saved search at the top of the list](screenshots/guide/saved-search.png)
+
+### Commands
+
+Type `>` to list only commands. Almost everything in the app can be started from here.
+
+![The list of commands](screenshots/guide/commands.png)
+
+---
+
+## 9. Folders as a table or gallery
+
+**When you need it:** you have many notes of the same kind, such as projects, books or experiments, and want to compare and
+sort them.
+
+Click a folder. The buttons next to its name change how you see it.
+
+**Files** is a simple list.
+
+![A folder as a list of files](screenshots/guide/folder-files.png)
+
+**Table** shows the properties of your notes as columns, like a small database.
+
+![A folder as a table](screenshots/guide/folder-table.png)
+
+**Make a project table, step by step**
+
+1. Put your project notes in one folder.
+2. Write the lines below at the very top of each note. You can use any names, not only these.
+3. Click the folder and press **Table**. Each name becomes a column.
+4. Click the title **Priority** or **Due** to sort.
+5. Click a cell, type a new value and press `Enter`. The note is changed too.
+
+```markdown
+---
+status: in progress
+priority: 1
+due: 2026-12-28
+tags: [garden, science]
+---
+```
+
+- Click a column title to sort.
+- Click a cell to change it. In a Markdown note this changes the lines at the top of the note. For other files the
+  value is kept beside the file, which is not changed.
+- Filter by type, tag or text, and tick **Include subfolders** to see everything below.
+
+**Gallery** shows a card for each file.
+
+![A folder as cards](screenshots/guide/folder-gallery.png)
+
+---
+
+## 10. Daily notes, templates and quick capture
+
+### Today's note
+
+**When you need it:** a diary, a work log, or one place for everything that happens today.
+
+Press `Alt+D`. NoteDeck opens the note of today, `Daily/2026-12-23.md` for example, and makes it if it
+doesn't exist yet. The folder, the file name and a template can be chosen in **Settings > Daily notes**.
+
+### Templates
+
+**When you need them:** you write the same kind of note often, such as meetings, books or experiments.
+
+**Make and use a template, step by step**
+
+1. Make a folder `Templates` in your library.
+2. In it, make a note `Meeting` with the text below.
+3. Go to the folder for the new note and press `Ctrl+N`.
+4. Type a name and choose **Template: Meeting** as the type.
+5. Press **Create**. The name, the date and the time are filled in and the cursor is in the right place.
+
+```markdown
+# {{title}}
+
+{{date}} {{time}}
+
+## Agenda
+
+- {{cursor}}
+
+## Decisions
+```
+
+![Choosing a template for a new note](screenshots/guide/template-choose.png)
+
+![The note made from the template](screenshots/guide/template-result.png)
+
+> **More than one library?** Choose the library first in **Settings > Daily notes > Library**. Until then your templates
+> are not in the list.
+
+These words are filled in:
+
+| Write | You get |
+|---|---|
+| `{{date}}` | the date |
+| `{{time}}` | the time |
+| `{{title}}` | the name of the note |
+| `{{cursor}}` | where the cursor is placed |
+
+Choose a template in **New note**, or add one to the open note with `Ctrl+K` > **Insert template…**
+
+### Quick capture
+
+For a thought you don't want to lose. Open it with `Ctrl+K` > **Quick capture…** or from the tray icon. Type and press
+`Enter` (`Shift+Enter` makes a new line).
+
+![The quick capture window](screenshots/guide/capture.png)
+
+The text is added to today's note with the time, such as `- 12:16 Ask Sam about the lamp timer`. In the settings you
+can send it to an inbox file instead. It also works from a terminal, even when NoteDeck is closed:
+
+```bash
+notedeck --capture "Ask Sam about the lamp timer"
+```
+
+---
+
+## 11. Tasks and calendar
+
+**When you need it:** your tasks are written in many notes, and you want to see all of them in one place.
+
+**Your first task, step by step**
+
+1. In any Markdown note, write `- [ ] ` and what you have to do.
+2. Add a date, such as `due:2026-12-28`.
+3. Press the check button in the icon rail. The task is in the list under **Today**, **Upcoming** or **Overdue**.
+4. Tick it when it is done.
+
+A task is a line that starts with `- [ ]`:
+
+```markdown
+- [ ] Measure all pots 📅 2026-12-23 #garden
+- [ ] Order more soil due:2026-12-21
+- [x] Label the pots
+```
+
+`📅 date` and `due:date` are due dates, `⏳ date` is a planned date and `✅ date` is when it was done.
+
+### The task list
+
+The check button in the icon rail collects the tasks of all your notes.
+
+![The task list](screenshots/guide/tasks.png)
+
+- The tabs are **Overdue**, **Today**, **Upcoming**, **No date** and **Done**.
+- Tick a task here and its line in the note is ticked too.
+- Click the date to change it, or the text to open the note at that line.
+- Filter by library, folder or tag.
+
+![Changing the date of a task](screenshots/guide/task-date.png)
+
+Write the date as year-month-day. Leave the box empty to remove the date.
+
+### The calendar
+
+The calendar shows your tasks on their due dates and a link to each daily note. Switch between **Month** and
+**Week**. (The coloured events in this picture come from Google; see Part 12.)
+
+![The calendar, month view](screenshots/guide/calendar-month.png)
+
+### Reminders
+
+In **Settings > Daily notes** you can switch on a **Daily task summary**: one notification a day with the tasks that
+are due or overdue. It needs no Google account, but NoteDeck must be running.
+
+---
+
+## 12. Google Tasks and Calendar (optional)
+
+**When you need it:** you want your tasks on your phone, or your appointments next to your notes. You don't need it to use
+NoteDeck. Nothing goes to Google until you sign in.
+
+### Sign in
+
+1. Open **Settings > Google**.
+2. Tick **Tasks**, **Calendar** or both.
+3. Press **Sign in with Google** and finish in your browser.
+
+If the page says that this build has no Google client of its own, follow [GOOGLE_SETUP.md](GOOGLE_SETUP.md) first.
+
+![Google settings after signing in](screenshots/guide/google-connected.png)
+
+Then choose which list gets your tasks (**Send tasks to**), and which lists and calendars are shown.
+
+### Tasks
+
+![Tasks from notes and from Google](screenshots/guide/tasks-google.png)
+
+**Send your first task, step by step**
+
+1. In **Settings > Google**, choose a list under **Send tasks to**.
+2. Open the task list, point at a task and press **Send to Google**.
+3. The task is in Google Tasks after the next sync. Press **Sync now** if you don't want to wait.
+
+Good to know:
+
+- **Send to Google** copies a task to Google Tasks. From then on the text, the date and the tick are kept the same on
+  both sides. A short ID such as `^gt-ab12cd` is added to the line; leave it there.
+- Press **Select** to send several tasks.
+- Tasks made in Google are marked with a **G**. **Add to note** writes one into a note.
+- If both sides changed, NoteDeck asks which to keep. Deleting a task in Google never deletes text in your notes.
+
+### Events
+
+![The calendar, week view](screenshots/guide/calendar-week.png)
+
+Press **New event**, the **+** of a day, or click or drag on an empty time in the week view.
+
+![The form for a new event](screenshots/guide/new-event.png)
+
+Click an event for its details, to change or delete it.
+
+![The details of an event](screenshots/guide/event.png)
+
+- For an event with guests, you choose whether Google emails them about a change.
+- Events organised by other people are usually read-only.
+- Changes made offline wait and are sent later.
+- **Create meeting note** makes a note for the event, by default in the folder `Meetings`. The button then becomes
+  **Open meeting note**. The note contains the names or emails of the guests, so be careful with shared folders.
+- **Event reminders** show a notification before an event, while NoteDeck is running.
+
+### When and what is synced
+
+NoteDeck syncs after it starts, every 5 minutes, shortly after you change a linked task, and when you press **Sync now**.
+Only the tasks you send and the events you change are uploaded, never the rest of your notes. **Disconnect** in the
+settings signs you out; your notes stay as they are.
+
+---
+
+## 13. Changing many files at once
+
+**When you need it:** a name, a word or a tag changed, and it is in many notes.
+
+Both tools are in the command list (`Ctrl+K`, then `>`). Nothing changes until you press the last button.
+
+### Find and replace in all files
+
+![Preview of a replacement in two files](screenshots/guide/bulk-replace.png)
+
+1. Type the text to find and the new text.
+2. Press **Preview**. Remove the tick from every match you want to keep as it is.
+3. Press **Replace**.
+
+It works in Markdown, HTML, LaTeX and text files; spreadsheets, companion notes and SSH libraries are not included.
+
+### Rename or merge a tag
+
+![Preview of renaming a tag](screenshots/guide/bulk-tag.png)
+
+This changes the tag everywhere. If the new name is already a tag, the two are merged. Tags below it, such as
+`#work/ideas`, are renamed too.
+
+**Undo** takes back the last change of this kind, until the next one or until you close NoteDeck. After that, use the
+version history.
+
+---
+
+## 14. Export and print
+
+**When you need it:** you want to give a note to somebody who doesn't have NoteDeck, or print it.
+
+**Make a PDF of a note, step by step**
+
+1. Open the note and choose **⋯ > Print…**
+2. In the print dialog, choose "Save as PDF" (or "Print to File") instead of a printer.
+3. Choose where to save it.
+
+Open the menu of a file (**⋯** or right-click):
+
+| Item | For | Result |
+|---|---|---|
+| **Export as HTML…** | Markdown, notebooks | one file with all pictures inside, for any browser |
+| **Export as Word…** | Markdown | a `.docx` file; shown only if [Pandoc](https://pandoc.org) is installed |
+| **Print…** | Markdown, notebooks, HTML, Word, PDF | the print dialog, where you can also save as PDF |
+
+A PDF file opens in your PDF program for printing.
+
+---
+
+## 15. Keeping your work safe
+
+### Version history
+
+NoteDeck keeps earlier versions of the files it changes: one before the first save, then at most one every 5 minutes, and
+always before something bigger such as a restore.
+
+**When you need it:** you deleted a paragraph yesterday and want it back.
+
+**Get back an earlier version, step by step**
+
+1. Open the file and choose **⋯ > Version history…**
+2. Click a version on the left. **Changes** shows the differences and **Full text** the whole text.
+3. Press **Restore**, or **Save as a copy** if you want to keep both.
+
+![Comparing an earlier version](screenshots/guide/version-history.png)
+
+Red lines are only in the old version and green lines only in the current file. **Restore** brings the old version back and
+keeps the current one in the history. **Save as a copy** writes it to a new file.
+
+Versions are kept for 30 days and up to 1 GB, which you can change in **Settings > History**. Changes made by other
+programs are not recorded.
+
+### When another program changes the same file
+
+If you have no unsaved text, NoteDeck simply shows the new version. If you do, it asks:
+
+![The question when a file changed on disk](screenshots/guide/conflict.png)
+
+| Button | What happens |
+|---|---|
+| **Compare** | Shows the differences first. |
+| **Load theirs** | Takes the version on disk and drops your text. |
+| **Keep mine** | Saves your text over the version on disk. |
+| **Save mine as a copy** | Keeps both. Choose this if you are not sure. |
+
+### After a crash
+
+Unsaved text is stored a few seconds after you type. If the app or the computer stops, the next start shows this window:
+
+![Unsaved changes after a crash](screenshots/guide/recovery.png)
+
+1. Press **Compare** to see what is different.
+2. Press **Restore** to put your text back into the file. The version that was there is kept in the version history.
+3. Press **Discard** only if you are sure that you don't need the text. It is deleted for good.
+
+---
+
+## 16. Source control with Git
+
+**When you need it:** you want a full history of your notes, a copy on a server, or the same notes on two computers. If you
+only want to undo a mistake, the [version history](#15-keeping-your-work-safe) is enough.
+
+If your library is a Git repository, the branch button in the icon rail shows what changed. If it isn't one, the
+panel offers **Create repository**. You need [Git](https://git-scm.com) on your computer.
+
+![The source control panel](screenshots/guide/git.png)
+
+**Save your changes with Git, step by step**
+
+1. Click a file to see its changes.
+2. Point at a file to stage it or discard its changes. If you stage nothing, everything is committed.
+3. Type a message and press **Commit all changes**.
+4. **Pull** gets commits from the server and **Push** sends yours.
+
+![The changes in one file](screenshots/guide/git-diff.png)
+
+**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you.
+
+**Connect a server (once).** NoteDeck can't make the repository on the server for you. Make an empty one, for example on
+GitHub, then type this in a terminal in your library folder, with your own address:
+
+```bash
+git remote add origin https://github.com/you/my-notes.git
+```
+
+**On two computers:** press **Pull** before you start and **Push** when you finish.
+
+---
+
+## 17. Folders on another computer (SSH)
+
+**When you need it:** your files are on a server at work or at university, or you want to write in a file together with other
+people. The other computer must allow SSH connections, and you need an account on it.
+
+![The SSH panel](screenshots/guide/ssh.png)
+
+1. Press the server button in the icon rail.
+2. Type the address, such as `user@host:/path/to/folder`. Hosts from your `~/.ssh/config` work too.
+3. Leave the password empty if you use an SSH key, and press **Connect**.
+
+The files stay on the other computer. The password is forgotten when you close NoteDeck.
+
+**Writing together.** When several people open the same Markdown, LaTeX or text file of an SSH library, they edit it
+together and see each other's cursors. Their pictures appear at the top right; click one to go to that person's
+cursor. This needs a Linux server (x86_64 or ARM64).
+
+**Not available in SSH libraries:** updating links after a rename, changing tasks from the task list, sending tasks to
+Google, and find and replace in all files.
+
+---
+
+## 18. Settings
+
+Open the settings with the gear at the bottom of the icon rail. Changes apply at once, except on the History page, where you
+press **Apply**.
+
+### Appearance
+
+![Appearance settings](screenshots/guide/settings-appearance.png)
+
+Choose light, dark or the theme of your system, and whether document pages are dimmed in the dark theme. **Import
+theme…** loads your own colours and fonts from a JSON file; see [themes/README.md](../themes/README.md).
+
+### Editor
+
+![Editor settings](screenshots/guide/settings-editor.png)
+
+The text size, whether files open for reading or editing, where pasted pictures go, and automatic saving. If you switch
+automatic saving off, press `Ctrl+S`.
+
+### LaTeX
+
+![LaTeX settings](screenshots/guide/settings-latex.png)
+
+Use the included Tectonic, or pdfLaTeX, XeLaTeX or LuaLaTeX if installed. **Show build files** lists files such as `.aux`.
+
+### Daily notes
+
+![Daily notes settings](screenshots/guide/settings-daily.png)
+
+The folder and name of daily notes, the templates folder, where quick capture writes, and the daily task summary.
+
+### Libraries
+
+![Libraries settings](screenshots/guide/settings-libraries.png)
+
+Add, rename or remove libraries. Removing one only takes it out of NoteDeck: the files stay on disk.
+
+### History
+
+![History settings](screenshots/guide/settings-history.png)
+
+How long versions are kept and how much space they may use. Lower limits delete older versions for good.
+
+### Google
+
+![Google settings before signing in](screenshots/guide/settings-google.png)
+
+See [Part 12](#12-google-tasks-and-calendar-optional).
+
+---
+
+## 19. Keyboard shortcuts
+
+Press `F1` in the app to see this list.
+
+![The shortcuts window](screenshots/guide/shortcuts.png)
+
+**General**
+
+| Keys | Action |
+|---|---|
+| `Ctrl+K` or `Ctrl+P` | Search and commands |
+| `Ctrl+N` | New note in the current folder |
+| `Ctrl+O` | Open a file |
+| `Ctrl+Shift+O` | Add a folder as library |
+| `Alt+D` | Today's note |
+| `F2` | Rename the open file |
+| `F1` or `Ctrl+/` | Keyboard shortcuts |
+
+**Tabs and history**
+
+| Keys | Action |
+|---|---|
+| `Ctrl+Tab` or `Ctrl+PageDown` | Next tab |
+| `Ctrl+Shift+Tab` or `Ctrl+PageUp` | Previous tab |
+| `Ctrl+1` to `Ctrl+9` | Go to a tab (9 is the last one) |
+| `Ctrl+W` | Close the tab |
+| `Ctrl+Shift+T` | Reopen the last closed tab |
+| `Alt+Left`, `Alt+Right` | Back, forward |
+
+**View**
+
+| Keys | Action |
+|---|---|
+| `Ctrl+E` | Switch between view and edit; in the Markdown editor, between Live, Split and Source |
+| `Ctrl+F` | Find in the document |
+| `Alt+N` | Companion note |
+| `Ctrl+\` | Show or hide the sidebar (also `Ctrl+B` while not editing) |
+| `F11` | Focus mode |
+| `Ctrl+Plus`, `Ctrl+Minus`, `Ctrl+0` | Zoom a PDF or picture in, out, to fit |
+
+**Editing**
+
+| Keys | Action |
+|---|---|
+| `Ctrl+S` | Save |
+| `Ctrl+B`, `Ctrl+I` | Bold, italic (Markdown, LaTeX) |
+| `Ctrl+K` | Link (while writing Markdown) |
+| `` Ctrl+` `` | Code (Markdown) |
+| `Ctrl+Enter` | Markdown: tick a task. LaTeX: compile. Notebook: run the cell |
+| `Ctrl+M` | LaTeX: math in the line |
+| `Ctrl+J` | LaTeX: show this line in the PDF |
+| `F12` | LaTeX: go to the file, label or citation |
+| `Ctrl+Alt+1`, `2`, `3` | LaTeX: source, both, PDF |
+| `Ctrl+Alt+O` | LaTeX: contents and files |
+| `Shift+Enter` | Notebook: run the cell and go to the next |
+| `Alt+Enter` | Notebook: run the cell and add one below |
+| `F2` or `Enter` | Spreadsheet: edit the cell |
+| `Ctrl+Z`, `Ctrl+Y` | Spreadsheet: undo, redo |
+
+---
+
+## 20. Where your data is kept
+
+| What | Where |
+|---|---|
+| Your files | in your own folders |
+| Tags, favorites, properties of files that are not Markdown | `.notedeck/meta.json` in the library |
+| Companion notes and PDF highlights | `.notedeck/sidecars/` in the library, as readable text |
+| Search index | `.notedeck/index.db` in the library; made again if you delete it |
+| Settings | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.config/dev.notedeck.app/` |
+| Version history, unsaved drafts, Google data | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.local/share/dev.notedeck.app/` |
+
+**Backup:** copy the whole library folder, including the hidden folder `.notedeck`. The version history is not part of it.
+
+**Syncing with Dropbox, OneDrive or Syncthing:** sync your files, but exclude the folder `.notedeck`. It holds a database that
+sync programs can damage. Tags and companion notes then stay on each computer.
+
+**Internet:** NoteDeck works offline. It goes online only for something you use: LaTeX packages, setting up Python, Git, SSH,
+Google, or a web page that loads something from the internet.
+
+---
+
+## 21. Problems and answers
+
+**Search doesn't find a file I just added.**
+Wait a moment: new files are indexed in the background. If it still isn't found, use `Ctrl+K` > **Rebuild the search index**.
+Very large files are found by name only: spreadsheets over 20 MB and PDFs over 25 MB. PDFs that are scanned pictures
+have no text to find.
+
+**A note is not in the graph.**
+Only files with a `[[link]]` are shown. See [If the graph is empty or a file is missing](#if-the-graph-is-empty-or-a-file-is-missing).
+
+**My templates are not in the list of types.**
+With more than one library, choose one in **Settings > Daily notes > Library**. The files must be in its `Templates` folder.
+
+**A note opens with "NoteDeck can't preview this file type".**
+It has no ending, for example because it was renamed in version 0.3.1 or older or in another program. Press `F2` and add
+`.md` to its name.
+
+**A total in my spreadsheet didn't change.**
+NoteDeck doesn't calculate formulas. Open and save the file in Excel or LibreOffice.
+
+**A folder is missing in the file tree.**
+Hidden folders and tool folders (`node_modules`, `target`, `dist`, `build`, `venv`) are left out on purpose.
+
+**LaTeX says "Compiling…" for a long time.**
+The first build downloads packages and needs the internet. Later builds are much faster.
+
+**LaTeX shows "1 error: Fontconfig error: Cannot load default config file", but the PDF looks right.**
+This happens on Windows in version 0.3.1 and older. The message is harmless and has nothing to do with your document.
+Newer versions don't show it.
+
+**A notebook says "Python kernel required".**
+Press **Set up Python (uv)**, or install `ipykernel` in the environment of your project.
+
+**A `.doc`, `.odt`, `.rtf`, `.ppt` or `.odp` file doesn't open.**
+Install [LibreOffice](https://www.libreoffice.org). NoteDeck uses it to show these formats.
+
+**I can't edit a Word or PowerPoint file.**
+They are read-only here. Use **Open with default app**; NoteDeck shows your changes when you save there.
+
+**I deleted a file by mistake.**
+Restore it from the system trash. Its tags, notes and highlights come back with it. For SSH libraries, look in
+`.notedeck/trash` on the server.
+
+**I saved something I didn't want.**
+Open **Version history…** in the menu of the file and restore an earlier version.
+
+**Something else is wrong.**
+Report it at <https://github.com/snehangshu2002/notedeck/issues>, with the steps that lead to the problem.
