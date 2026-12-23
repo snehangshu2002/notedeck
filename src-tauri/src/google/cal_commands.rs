@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use super::cal_queue::{other_guests, CREATE, PENDING};
-use super::cal_write::organizes;
+use super::cal_write::{organizes, LAST_CALENDAR};
 use super::calendar_sync::{base_window, covers, month_window, Gate, EXTRA_WINDOWS};
 use super::calendar_view::{self, local_offset, wall};
 use super::engine::Engine;
@@ -313,7 +313,10 @@ pub fn client_create(google: &Google, mut form: EventForm) -> R<(String, String)
     }
     let before: Vec<i64> = store.ops(&gate.sub)?.iter().map(|o| o.n).collect();
     let calendar = form.calendar.clone();
+    // The calendar the user last chose stays the one their next event starts with.
+    let usual = store.value(&gate.sub, LAST_CALENDAR)?;
     gate.save(&EventSave { form, ..EventSave::default() }, &local_offset)?;
+    gate.local(|s| s.set_value(&gate.sub, LAST_CALENDAR, usual.as_deref())).map_err(|e| e.to_string())?;
     let new = store.ops(&gate.sub)?.into_iter().find(|o| o.kind == CREATE && o.calendar == calendar && !before.contains(&o.n));
     gate.google.notify();
     Ok((calendar, new.map(|o| o.event).unwrap_or_default()))
@@ -459,6 +462,8 @@ mod tests {
         let form = EventForm { title: "Dentist".into(), start_date: day.clone(), end_date: day.clone(), start_time: "10:00".into(), end_time: "11:00".into(), ..EventForm::default() };
         let (calendar, id) = client_create(&rig.google, form.clone()).unwrap();
         assert_eq!((calendar.as_str(), id.is_empty()), (ME, false));
+        let (gate, store) = client_data(&rig.google).unwrap();
+        assert_eq!(store.value(&gate.sub, LAST_CALENDAR).unwrap(), None, "the user's choice stays");
         client_update(&rig.google, ME, &id, title("Doctor")).unwrap();
         client_update(&rig.google, ME, "solo", title("Alone")).unwrap();
         push(&rig);

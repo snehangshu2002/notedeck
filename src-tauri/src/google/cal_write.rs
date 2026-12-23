@@ -22,7 +22,7 @@ use super::http::ApiError;
 use super::{cal_time, html_text, Error};
 
 /// The setting that remembers where the last new event went.
-const LAST_CALENDAR: &str = "cal-last-calendar";
+pub(super) const LAST_CALENDAR: &str = "cal-last-calendar";
 /// How often a change is compared again when the event keeps changing under it.
 const ROUNDS: usize = 3;
 const MAX_TITLE: usize = 1024;
