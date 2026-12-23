@@ -428,7 +428,13 @@ pub fn open_file_path(app: AppHandle, state: State<AppState>, path: String) -> R
 /// `forget`: also delete what NoteDeck keeps on this computer about an SSH library's files
 /// (tags, companion notes, highlights), by moving it to the system trash.
 #[tauri::command]
-pub fn remove_root(state: State<AppState>, cache: State<Arc<sheets::SheetCache>>, id: u32, forget: bool) -> R<()> {
+pub fn remove_root(
+    state: State<AppState>,
+    cache: State<Arc<sheets::SheetCache>>,
+    sync: State<crate::git::GitSync>,
+    id: u32,
+    forget: bool,
+) -> R<()> {
     cache.clear(); // its books may belong to this library
     let _ = state.meta_root(id); // makes the library known, so `drop_root` can say where its data is
     let kept = state.drop_root(id);
@@ -436,8 +442,10 @@ pub fn remove_root(state: State<AppState>, cache: State<Arc<sheets::SheetCache>>
         let mut c = lock(&state.config);
         c.roots.retain(|r| r.id != id);
         c.mcp_access.retain(|a| a.root != id);
+        c.git_auto_sync.retain(|r| *r != id);
     }
     state.save_config()?;
+    sync.wake();
     match kept.filter(|_| forget) {
         Some(dir) if dir.exists() => trash::delete(&dir)
             .map_err(|err| format!("The library was removed, but its notes could not be deleted from {}: {err}", dir.display())),

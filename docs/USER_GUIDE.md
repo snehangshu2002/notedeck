@@ -1145,8 +1145,13 @@ Unsaved text is stored a few seconds after you type. If the app or the computer 
 **When you need it:** you want a full history of your notes, a copy on a server, or the same notes on two computers. If you
 only want to undo a mistake, the [version history](#15-keeping-your-work-safe) is enough.
 
-If your library is a Git repository, the branch button in the icon rail shows what changed. If it isn't one, the
-panel offers **Create repository**. You need [Git](https://git-scm.com) on your computer.
+The branch button in the icon rail opens the Source control panel. You need [Git](https://git-scm.com) on your
+computer.
+
+**Which repository you see.** Your library can be a repository, or it can have repositories in its folders. The panel
+shows the repository of the file or folder that you have open. If there is more than one, you can also choose one from
+the list at the top. If there is no repository at all, the panel offers **Create repository**. It makes the repository
+in the library folder.
 
 ![The source control panel](screenshots/guide/git.png)
 
@@ -1155,11 +1160,22 @@ panel offers **Create repository**. You need [Git](https://git-scm.com) on your 
 1. Click a file to see its changes.
 2. Point at a file to stage it or discard its changes. If you stage nothing, everything is committed.
 3. Type a message and press **Commit all changes**.
-4. **Pull** gets commits from the server and **Push** sends yours.
+4. **Pull** gets commits from the server and **Push** sends yours. The number on a button, such as **Pull 2**, says how
+   many commits wait.
 
 ![The changes in one file](screenshots/guide/git-diff.png)
 
-**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you.
+**Check for new commits.** Press the refresh button at the top of the panel. NoteDeck then asks the server, and the
+numbers are up to date. It does not ask the server by itself. If it cannot reach the server, the panel says so and
+still shows what is on your computer.
+
+**See the history.** The list under your changes shows the commits, newest first. **Load more** shows older ones.
+**Not pushed** marks a commit that is only on your computer. Commits that wait on the server are in the group
+**To pull**. Click a commit to see its full message, author, date and files. Click a file to see what that commit
+changed in it.
+
+**Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you. This setting is only for the
+repository of the library folder, not for repositories in folders inside it.
 
 **Connect a server (once).** NoteDeck can't make the repository on the server for you. Make an empty one, for example on
 GitHub, then type this in a terminal in your library folder, with your own address:

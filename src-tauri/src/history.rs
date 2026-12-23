@@ -871,6 +871,8 @@ pub struct Keeper {
     batch: Arc<Batch>,
     /// Which files may be changed on the side, when their links are updated (`None`: all).
     may_change: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// The folder, relative to the library, that the paths of forced captures start at.
+    folder: String,
 }
 
 impl Keeper {
@@ -886,7 +888,15 @@ impl Keeper {
             warnings: Arc::default(),
             batch: Arc::new(Batch { history: history.clone(), limits, now, made: Mutex::default() }),
             may_change: None,
+            folder: String::new(),
         }
+    }
+
+    /// For git in a repository in a subfolder: forced captures (`force`, `force_staged`,
+    /// `force_repeatable`) take paths relative to `folder` and store them under the library path.
+    pub fn under(mut self, folder: &str) -> Keeper {
+        self.folder = folder.to_string();
+        self
     }
 
     /// For someone who may not change every file of the library (an AI client): links are only
@@ -1073,6 +1083,8 @@ impl Keeper {
 
     fn force_as(&self, rel: &str, part: &str, bytes: &[u8], reason: &str, kind: Kind) -> Result<(), Unkept> {
         let library = self.library.as_ref().map_err(|e| Unkept::Store(e.clone()))?;
+        let rel = if self.folder.is_empty() { rel.to_string() } else { format!("{}/{rel}", self.folder) };
+        let rel = rel.as_str();
         let hash = hash_of(bytes);
         let mut made = self.batch.made.lock().unwrap_or_else(|e| e.into_inner());
         let total = made.bytes + if made.hashes.contains(&hash) { 0 } else { bytes.len() as u64 };

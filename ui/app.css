@@ -4176,6 +4176,20 @@ html[data-theme="dark"] .ansi-fg-97 { color: #ffffff; }
 .git-more { width: 100%; height: 26px; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .git-clean { display: flex; align-items: center; gap: 6px; margin: 12px 0; }
 .git-clean .ic { color: var(--ok); }
+.git-repo { display: block; width: 100%; height: 24px; margin-bottom: 8px; font-size: 12px; background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px; }
+.git-folder { margin: 0 0 8px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.git-folder .ic { width: 13px; height: 13px; vertical-align: -2px; }
+.git-log { list-style: none; margin: 0 -8px; padding: 0; }
+.git-log.incoming { border-left: 2px solid var(--accent); }
+.git-row { display: block; width: 100%; padding: 4px 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); text-align: left; cursor: pointer; }
+.git-row:hover { background: var(--bg-hover); }
+.git-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.git-subject { display: block; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-faint); }
+.git-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-tag { display: inline-block; flex: none; margin-right: 4px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: 10px; color: var(--fg-muted); }
+.git-tag.new { margin: 0 0 0 auto; border-color: var(--accent); color: var(--accent); }
+.git-full { display: block; max-height: 30vh; overflow: auto; margin-bottom: 10px; white-space: pre-wrap; color: var(--fg); }
 pre.git-diff { max-height: 62vh; overflow: auto; font: 12px/1.45 var(--mono); margin: 0; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-sunken); text-align: left; white-space: pre; overflow-wrap: normal; }
 pre.git-diff .add { color: var(--ok); }
 pre.git-diff .del { color: var(--danger); }
