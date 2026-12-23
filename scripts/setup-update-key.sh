@@ -3,8 +3,9 @@
 # download only if it was signed with this key.
 #   - the private key stays in ~/.tauri/notedeck.key (or $1) and goes into the GitHub secrets
 #   - the public key goes into src-tauri/tauri.conf.json, to be committed
-# KEEP A BACKUP of the private key and its password. Without them, installed copies never accept
-# another update and everyone has to install the next version by hand.
+# The key has no password, so keep the file to yourself.
+# KEEP A BACKUP of it. Without it, installed copies never accept another update and everyone has to
+# install the next version by hand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 key=${1:-$HOME/.tauri/notedeck.key}
@@ -16,8 +17,9 @@ if [ -e "$key" ]; then
   echo "Using the key that is already there: $key"
 else
   mkdir -p "$(dirname "$key")"
-  echo "Choose a password for the new key. You need it again in a moment."
-  (umask 077; cargo tauri signer generate -w "$key")
+  (umask 077; cargo tauri signer generate --ci -w "$key" >/dev/null)
+  chmod 600 "$key"
+  echo "New key: $key"
 fi
 
 python3 - "$conf" "$key.pub" <<'PY'
@@ -33,7 +35,4 @@ open(conf, "w", encoding="utf-8").write(text)
 PY
 
 gh secret set TAURI_SIGNING_PRIVATE_KEY < "$key"
-echo "Now the password of the key, for GitHub:"
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-echo
-echo "Done. Back up $key and its password, then commit $conf."
+echo "Done. Back up $key, then commit $conf."

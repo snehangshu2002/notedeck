@@ -26,7 +26,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNCOEM2Q0JGOUIxQTdGREMKUldUY2Z4cWJ2MnlNTy9WMW9vK3FhWmZYZzJhN0hpdmo4TkEyeW5wNFBHaHJjRHlNZzJkN2N6aTEK",
       "endpoints": ["https://github.com/snehangshu2002/notedeck/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
