@@ -6,9 +6,10 @@ name: Publish website
 on:
   push:
     branches: [main]
+    # Not docs/**: the guide changes with almost every feature. Its new text goes online with the
+    # next website change or release, or when this workflow is started by hand.
     paths:
       - "website/**"
-      - "docs/**"
       - "scripts/build-apt-repo.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
