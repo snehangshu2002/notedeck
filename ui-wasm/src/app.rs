@@ -16,10 +16,9 @@ use crate::notes::NotesDrawer;
 use crate::search::SearchOverlay;
 use crate::sidebar::{ActivityRail, DropOverlay, Sidebar};
 use crate::state::{use_store, Current, MainView, Store};
-use crate::tabs::TabBar;
-use crate::toolbar::Toolbar;
+use crate::toolbar::{DocHead, DocMeta, StatusPath, TopBar};
 use crate::util::{body_class, locale_num, sleep, spawn};
-use crate::viewers::{Viewer, ViewerApi, ViewerCtx};
+use crate::viewers::{Viewer, ViewerApi, ViewerCtx, EDITABLE};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -40,6 +39,7 @@ pub fn App() -> impl IntoView {
     });
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
     Effect::new(move |_| body_class("zen", store.zen.get()));
+    Effect::new(move |_| body_class("editing", store.edit.get()));
     spawn_local(store.init());
 
     let words = move || {
@@ -50,25 +50,30 @@ pub fn App() -> impl IntoView {
     };
     view! {
         <div id="app">
-            <ActivityRail/>
-            <Sidebar/>
-            <main id="main">
-                <TabBar/>
-                <Toolbar/>
-                <div id="viewer-wrap">
-                    <div id="viewer" class=move || store.viewer_class.get()><Main/></div>
-                    <FindBar/>
-                    <OutlinePopover/>
-                </div>
-                <footer id="statusbar">
-                    <span class="status-left">
-                        <span class="status-text">{move || store.status.get()}</span>
-                        <span id="status-words" class="status-words">{words}</span>
-                    </span>
-                    <span class="status-right"><SaveState/></span>
-                </footer>
-            </main>
-            <NotesDrawer/>
+            <TopBar/>
+            <div id="workspace">
+                <ActivityRail/>
+                <Sidebar/>
+                <main id="main">
+                    <DocHead/>
+                    <DocMeta/>
+                    <div id="viewer-wrap">
+                        <div id="viewer" class=move || store.viewer_class.get()><Main/></div>
+                        <FindBar/>
+                        <OutlinePopover/>
+                    </div>
+                </main>
+                <NotesDrawer/>
+            </div>
+            <footer id="statusbar">
+                <span class="status-left"><StatusPath/></span>
+                <span class="status-right">
+                    // For an open file this text is in the row above the document.
+                    <span class="status-text" hidden=move || matches!(store.main.get(), MainView::File(_))>{move || store.status.get()}</span>
+                    <span id="status-words" class="status-words">{words}</span>
+                    <SaveState/>
+                </span>
+            </footer>
         </div>
         <SearchOverlay/>
         <crate::bulk::BulkPanel/>
@@ -81,13 +86,14 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Whether what is on screen is on disk, in words. Only while editing.
+/// Whether what is on screen is on disk, in words. Only for files that can be edited.
 #[component]
 fn SaveState() -> impl IntoView {
     let store = use_store();
     move || {
         store.main.track();
-        if !store.edit.get() && !store.dirty.get() || !matches!(store.main.get(), MainView::File(_)) {
+        let editable = store.current.with(|c| matches!(c, Some(Current::Entry { kind, .. }) if EDITABLE.contains(&kind.as_str())));
+        if !editable && !store.dirty.get() || !matches!(store.main.get(), MainView::File(_)) {
             return ().into_any();
         }
         let autosave = store.config.with(|c| c.autosave);
@@ -96,8 +102,8 @@ fn SaveState() -> impl IntoView {
             (true, true) => ("status-save failed", "Not saved".to_string(), "The last save failed. Press Ctrl+S to try again."),
             (true, false) if autosave => ("status-save", "Saving\u{2026}".into(), "Changes are saved automatically"),
             (true, false) => ("status-save unsaved", "Unsaved changes".into(), "Press Ctrl+S to save. Autosave can be turned on in the settings."),
-            _ if at.is_empty() => ("status-save", "Saved".into(), "The file on disk is up to date"),
-            _ => ("status-save", format!("Saved at {at}"), "The file on disk is up to date"),
+            _ if at.is_empty() => ("status-save saved", "Saved".into(), "The file on disk is up to date"),
+            _ => ("status-save saved", format!("Saved at {at}"), "The file on disk is up to date"),
         };
         view! { <span id="status-save" class=class title=title role="status">{text}</span> }.into_any()
     }

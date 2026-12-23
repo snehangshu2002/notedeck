@@ -398,8 +398,8 @@ pub fn GitPanel() -> impl IntoView {
     let roots = Memo::new(move |_| store.config.with(|c| c.roots.clone()));
     view! {
         <section class="side-section git-panel" id="sec-git">
-            <h3>"Source control"
-                <select class="git-root" title="Library" aria-label="Library" hidden=move || roots.with(|r| r.len() < 2)
+            <h3 hidden=move || roots.with(|r| r.len() < 2)>"Library"
+                <select class="git-root" title="Library" aria-label="Library"
                     on:change=move |ev| picked.set(event_target_value(&ev).parse().ok())>
                     {move || roots.get().into_iter().map(|r| {
                         let id = r.id;

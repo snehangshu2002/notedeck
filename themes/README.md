@@ -20,9 +20,9 @@ whose `name` matches an existing custom theme replaces that theme.
 | `base` | `"light"` or `"dark"` (default `"dark"`): the built-in palette the overrides sit on, and the mode used for PDFs, code highlighting and Markdown |
 | `colors` | Any of the keys below; leave a key out to keep the base value |
 | `fonts.ui`, `fonts.mono` | Comma-separated family names (letters, digits, spaces, `-`, `_`). Fonts must be installed; nothing is downloaded |
-| `radius` | Base corner radius in px, 0–16 (default 6). Small and large radii follow from it |
+| `radius` | Base corner radius in px, 0–16 (default 8). Small and large radii follow from it |
 
-Colour keys: `bg` (page), `sidebar` (sidebar, tab bar, status bar), `surface` (menus, dialogs,
+Colour keys: `bg` (page), `sidebar` (sidebar, top bar, status bar), `surface` (menus, dialogs,
 inputs), `sunken` (PDF and slide backdrop, code), `hover`, `active`, `selected`, `text`,
 `textMuted`, `textFaint`, `border`, `borderStrong`, `accent` (primary button, focus),
 `accentText` (text on the accent), `accentSoft`, `danger`, `warn`, `ok`, `highlight`,

@@ -64,7 +64,6 @@ pub fn SshPanel() -> impl IntoView {
 
     view! {
         <section class="side-section ssh-panel" id="sec-ssh">
-            <h3>"Remote (SSH)"</h3>
             <form class="ssh-form" on:submit=move |ev| {
                 ev.prevent_default();
                 connect();

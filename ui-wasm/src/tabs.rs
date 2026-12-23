@@ -532,6 +532,15 @@ pub fn TabBar() -> impl IntoView {
                         let (root, path) = (t.root, t.path.clone());
                         let gone = Memo::new(move |_| store.is_gone(root, &path));
                         let hint = move || pos.get().and_then(|i| hints.with(|h| h.get(i).cloned().flatten()));
+                        // A tab restored before its library was read gets its kind from the tree later.
+                        let (kind, kind_path) = (t.kind.clone(), t.path.clone());
+                        let kind = Memo::new(move |_| {
+                            if !kind.is_empty() {
+                                return kind.clone();
+                            }
+                            store.trees.track();
+                            store.find_node(root, &kind_path).map_or("file".to_string(), |n| n.kind)
+                        });
                         let path = t.path.clone();
                         let title = move || {
                             store.config.track();
@@ -555,7 +564,7 @@ pub fn TabBar() -> impl IntoView {
                                 role="tab" aria-selected=move || is_active.get().to_string()
                                 tabindex=move || if is_active.get() { "0" } else { "-1" }
                                 data-key=k.clone() title=title>
-                                {kind_icon_view(if t.kind.is_empty() { "file".to_string() } else { t.kind.clone() }, || false)}
+                                {move || kind_icon_view(kind.get(), || false)}
                                 <span class="tab-title">{label}</span>
                                 {move || hint().map(|h| view! { <span class="tab-hint">{h}</span> })}
                                 <span class="tab-end">
@@ -567,9 +576,9 @@ pub fn TabBar() -> impl IntoView {
                     }
                 </For>
             </div>
-            <button class="icon-btn" id="tab-list" title="All tabs" aria-label="All tabs" aria-haspopup="menu"
+            <button class="pill-btn" id="tab-list" title="All tabs" aria-label="All tabs" aria-haspopup="menu"
                 hidden=move || hidden.get() == (false, false)
-                on:click=move |ev| open_tab_list(store, ev, hints.get_untracked())>{icon_view("chevronDown", "")}</button>
+                on:click=move |ev| open_tab_list(store, ev, hints.get_untracked())>{move || format!("{} open", store.tabs.with(|t| t.len()))}{icon_view("chevronDown", "")}</button>
         </div>
     }
 }

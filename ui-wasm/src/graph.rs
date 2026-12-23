@@ -764,8 +764,8 @@ fn read_look(canvas: &HtmlCanvasElement) -> Look {
     };
     let dark = crate::util::document().document_element().is_some_and(|e| crate::util::attr(&e, "data-theme") == "dark");
     Look {
-        bg: var("--bg", if dark { "#111317" } else { "#ffffff" }),
-        fg: var("--fg", if dark { "#ededed" } else { "#171717" }),
+        bg: var("--bg", if dark { "#000000" } else { "#ffffff" }),
+        fg: var("--fg", if dark { "#ECEEF2" } else { "#171717" }),
         muted: var("--fg-muted", "#808080"),
         accent: var("--accent", "#3b82f6"),
         font: var("font-family", "sans-serif"),

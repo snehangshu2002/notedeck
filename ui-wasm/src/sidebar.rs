@@ -19,22 +19,19 @@ use crate::image_drop;
 use crate::tauri::listen_here;
 use crate::util::{
     add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
-    icon, kind_icon_static, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
+    icon, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
 };
 use crate::dialogs::{context_menu, CtxItem};
 use crate::folder_views::FolderMode;
 
-const SETTINGS_PATHS: &str = r##"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>"##;
 const GRAPH_PATHS: &str = r##"<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.1 16.2 15.9 7.8M8.5 18h7M18 8.5v7"/>"##;
-const MOON_PATHS: &str = r##"<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>"##;
-const SUN_PATHS: &str = r##"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>"##;
 const SIDEBAR_DEFAULT: u32 = 290;
 /// Recent files listed in the sidebar; the search palette and the home screen show more.
 const RECENT_SHOWN: usize = 5;
 
 const TABLE_PATHS: &str = r##"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12M3 15h18"/>"##;
 
-fn current_folder_target(store: Store) -> Option<(u32, String)> {
+pub fn current_folder_target(store: Store) -> Option<(u32, String)> {
     match store.current.get_untracked() {
         Some(Current::Entry { root, path, is_dir: true, .. }) => Some((root, path)),
         Some(Current::Entry { root, path, is_dir: false, .. }) => Some((root, parent_path(&path).to_string())),
@@ -51,7 +48,6 @@ pub fn ActivityRail() -> impl IntoView {
     let git_active = move || !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "git");
     let ssh_active = move || !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "ssh");
     let hidden = move |id: &'static str| move || store.rail_hidden.with(|h| h.iter().any(|x| x == id));
-    let search_active = move || store.search_open.get();
     let db_active = move || matches!(store.main.get(), MainView::Folder) && store.folder_mode.get() != FolderMode::Files;
     let graph_active = move || matches!(store.main.get(), MainView::Graph);
 
@@ -86,36 +82,13 @@ pub fn ActivityRail() -> impl IntoView {
                     on:click=move |_| store.show_pane("ssh")
                 >{icon_view("server", "")}</button>
                 <button
-                    class="rail-btn rail-search"
-                    class:active=search_active
-                    id="rail-search"
-                    hidden=hidden("search")
-                    title="Search and commands (Ctrl+K)"
-                    aria-label="Search and commands"
-                    on:click=move |_| store.open_search()
-                >{icon_view("search", "")}</button>
-                <button
-                    class="rail-btn"
-                    id="rail-new-note"
-                    hidden=hidden("new-note")
-                    title="New note (Ctrl+N)"
-                    aria-label="New note"
-                    on:click=move |_| {
-                        if let Some((root, dir)) = current_folder_target(store) {
-                            spawn(async move { store.new_note(root, &dir).await });
-                        } else {
-                            spawn(async move { store.add_root().await });
-                        }
-                    }
-                >{icon_view("plus", "")}</button>
-                <button
                     class="rail-btn"
                     id="rail-today"
                     hidden=hidden("today")
                     title="Today's note (Alt+D)"
                     aria-label="Today's note"
                     on:click=move |_| spawn(async move { store.open_today().await })
-                >{icon_view("clock", "")}</button>
+                >{icon_view("note", "")}</button>
                 <button
                     class="rail-btn"
                     class:active=db_active
@@ -172,6 +145,16 @@ pub fn ActivityRail() -> impl IntoView {
                     on:click=move |_| spawn(async move { store.open_calendar().await })
                     inner_html=icon("calendar", "")
                 ></button>
+            </div>
+            <div class="rail-spacer"></div>
+            <div class="rail-group">
+                <div class="rail-sep"></div>
+                <button class="rail-btn" id="rail-favorites" title="Favorites" aria-label="Favorites" aria-haspopup="menu" hidden=hidden("favorites")
+                    on:click=move |ev| rail_list(store, &ev, RailList::Favorites)>{icon_view("star", "")}</button>
+                <button class="rail-btn" id="rail-recent" title="Recent files" aria-label="Recent files" aria-haspopup="menu" hidden=hidden("recent")
+                    on:click=move |ev| rail_list(store, &ev, RailList::Recent)>{icon_view("clock", "")}</button>
+                <button class="rail-btn" id="rail-tags" title="Tags" aria-label="Tags" aria-haspopup="menu" hidden=hidden("tags")
+                    on:click=move |ev| rail_list(store, &ev, RailList::Tags)>{icon_view("tag", "")}</button>
                 <button
                     class="rail-btn"
                     id="rail-icons"
@@ -179,14 +162,8 @@ pub fn ActivityRail() -> impl IntoView {
                     aria-label="Show or hide sidebar icons"
                     on:click=move |ev: web_sys::MouseEvent| rail_icons_menu(store, ev.client_x() as f64, ev.client_y() as f64)
                 >{icon_view("sliders", "")}</button>
-            </div>
-            <div class="rail-spacer"></div>
-            <div class="rail-group">
-                <button
-                    class="rail-btn"
-                    id="rail-theme"
+                <button class="rail-btn" id="rail-theme" aria-label="Toggle theme"
                     title=move || if is_dark() { "Switch to the light theme" } else { "Switch to the dark theme" }
-                    aria-label="Toggle theme"
                     on:click=move |_| {
                         let next = if store.theme.get_untracked() == "dark" { "light" } else { "dark" };
                         store.config.update(|c| c.theme = next.to_string());
@@ -194,20 +171,9 @@ pub fn ActivityRail() -> impl IntoView {
                         spawn(async move {
                             let _ = crate::tauri::invoke_unit("set_settings", &serde_json::json!({"theme": next})).await;
                         });
-                    }
-                >
-                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
-                        inner_html=move || if is_dark() { SUN_PATHS } else { MOON_PATHS }></svg>
-                </button>
-                <button
-                    class="rail-btn"
-                    id="rail-settings"
-                    title="Settings"
-                    aria-label="Settings"
-                    on:click=move |_| spawn(async move { store.open_settings().await })
-                >
-                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" inner_html=SETTINGS_PATHS></svg>
-                </button>
+                    }>{move || icon_view(if is_dark() { "sun" } else { "moon" }, "")}</button>
+                <button class="rail-btn" id="rail-settings" title="Settings" aria-label="Settings"
+                    on:click=move |_| spawn(async move { store.open_settings().await })>{icon_view("gear", "")}</button>
             </div>
         </nav>
     }
@@ -218,14 +184,61 @@ const RAIL_ITEMS: &[(&str, &str)] = &[
     ("files", "Files"),
     ("git", "Source control"),
     ("ssh", "Remote (SSH)"),
-    ("search", "Search (while the sidebar is hidden)"),
-    ("new-note", "New note"),
     ("today", "Today's note"),
     ("folder-db", "Folder as a table"),
     ("graph", "Link graph"),
     ("tasks", "Tasks"),
     ("calendar", "Calendar"),
+    ("favorites", "Favorites"),
+    ("recent", "Recent files"),
+    ("tags", "Tags"),
 ];
+
+#[derive(Clone, Copy)]
+enum RailList {
+    Favorites,
+    Recent,
+    Tags,
+}
+
+/// Menu beside a rail button with the favorites, recent files or tags, so they are at hand
+/// while the sidebar is hidden too.
+fn rail_list(store: Store, ev: &web_sys::MouseEvent, list: RailList) {
+    const MOST: usize = 20;
+    let Some(r) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|e| e.get_bounding_client_rect()) else { return };
+    let entries = |list: &[Entry], icon: &'static str| {
+        list.iter()
+            .take(MOST)
+            .map(|e| {
+                let (root, path) = (e.root, e.path.clone());
+                CtxItem::new(&e.name, icon, move || {
+                    let path = path.clone();
+                    store.reveal_in_tree(root, &path);
+                    spawn(async move { store.open_entry(root, &path, None).await });
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let (items, none) = store.overview.with_untracked(|o| match list {
+        RailList::Favorites => (entries(&o.favorites, "star"), "No favorites yet. The star above a file adds it."),
+        RailList::Recent => (entries(&o.recent, "clock"), "No recent files yet"),
+        RailList::Tags => {
+            let tags = o.tags.iter().take(MOST).map(|(t, n)| {
+                let t = t.clone();
+                CtxItem::new(&format!("#{t} ({n})"), "tag", move || {
+                    let t = t.clone();
+                    spawn(async move { store.open_tag(&t).await });
+                })
+            });
+            (tags.collect(), "No tags yet. Add one under the tabs of an open file.")
+        }
+    });
+    if items.is_empty() {
+        toast(none, "info");
+        return;
+    }
+    context_menu(r.right() + 6.0, r.top(), items);
+}
 
 /// Menu of the rail-icons button: tick an icon to show it, untick to hide it.
 fn rail_icons_menu(store: Store, x: f64, y: f64) {
@@ -271,42 +284,34 @@ pub fn Sidebar() -> impl IntoView {
     view! {
         <aside id="sidebar" on:pointermove=|_| hover(true) on:pointerleave=|_| hover(false)>
             <div class="side-head">
-                <button class="brand" title="Home" on:click=move |_| spawn(async move {
-                    if store.confirm_leave().await {
-                        store.show_home();
-                    }
-                })><img src="icon.png" alt=""/><span>"NoteDeck"</span></button>
-                <button id="btn-collapse-sidebar" class="icon-btn" title="Hide sidebar (Ctrl+\\)" aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
-                    {icon_view("panelLeft", "")}
-                </button>
+                <span class="side-title">{move || store.side_pane.with(|p| match p.as_str() { "git" => "Source control", "ssh" => "Remote (SSH)", _ => "Files" })}</span>
+                <div class="side-head-actions">
+                    <span class="side-h3-actions" hidden=move || store.side_pane.with(|p| p != "files")>
+                        <button class="icon-btn small" id="btn-tree-filter" title="Filter files by name" aria-label="Filter files by name"
+                            class:active=move || store.tree_filter_open.get()
+                            on:click=move |_| store.toggle_tree_filter()>{icon_view("filter", "")}</button>
+                        <button class="icon-btn small" id="btn-collapse-all" title="Collapse all folders" aria-label="Collapse all folders"
+                            disabled=move || store.expanded.with(|e| e.is_empty())
+                            on:click=move |_| store.collapse_all()>{icon_view("collapseAll", "")}</button>
+                        <button class="icon-btn small" id="btn-add-library" title="New folder, import or open" aria-label="New folder, import or open"
+                            on:click=move |ev| {
+                                let (x, y) = below(&ev);
+                                context_menu(x, y, add_items(store));
+                            }>{icon_view("plus", "")}</button>
+                        <button class="icon-btn small" id="btn-tree-more" title="File list options" aria-label="File list options"
+                            on:click=move |ev| {
+                                let (x, y) = below(&ev);
+                                context_menu(x, y, tree_options(store));
+                            }>{icon_view("more", "")}</button>
+                    </span>
+                    <button id="btn-collapse-sidebar" class="icon-btn small" title="Hide sidebar (Ctrl+\\)" aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
+                        {icon_view("panelLeft", "")}
+                    </button>
+                </div>
             </div>
-            <button id="search-trigger" class="search-trigger" title="Search files, notes and commands" on:click=move |_| store.open_search()>
-                {icon_view("search", "")}
-                <span>"Search"</span><kbd>"Ctrl K"</kbd>
-            </button>
             <div id="side-files" class="side-pane" hidden=move || store.side_pane.with(|p| p != "files")>
                 <Overview/>
                 <section class="side-section" id="sec-libs">
-                    <h3>"Libraries"
-                        <span class="side-h3-actions">
-                            <button class="icon-btn small" id="btn-tree-filter" title="Filter files by name" aria-label="Filter files by name"
-                                class:active=move || store.tree_filter_open.get()
-                                on:click=move |_| store.toggle_tree_filter()>{icon_view("filter", "")}</button>
-                            <button class="icon-btn small" id="btn-collapse-all" title="Collapse all folders" aria-label="Collapse all folders"
-                                disabled=move || store.expanded.with(|e| e.is_empty())
-                                on:click=move |_| store.collapse_all()>{icon_view("collapseAll", "")}</button>
-                            <button class="icon-btn small" id="btn-add-library" title="Open a folder or file" aria-label="Open a folder or file"
-                                on:click=move |ev| {
-                                    let (x, y) = below(&ev);
-                                    context_menu(x, y, add_items(store));
-                                }>{icon_view("plus", "")}</button>
-                            <button class="icon-btn small" id="btn-tree-more" title="File list options" aria-label="File list options"
-                                on:click=move |ev| {
-                                    let (x, y) = below(&ev);
-                                    context_menu(x, y, tree_options(store));
-                                }>{icon_view("more", "")}</button>
-                        </span>
-                    </h3>
                     {move || store.tree_filter_open.get().then(|| view! { <TreeFilter/> })}
                     <div id="side-scroll">
                         <div id="trees" tabindex="0" aria-label="Files"
@@ -323,6 +328,8 @@ pub fn Sidebar() -> impl IntoView {
                         ><Trees/></div>
                     </div>
                 </section>
+                <TagSection/>
+                <SideFoot/>
             </div>
             <div id="side-git" class="side-pane" hidden=move || store.side_pane.with(|p| p != "git")>
                 <crate::git_panel::GitPanel/>
@@ -348,6 +355,25 @@ fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
 
 /// Ways to get files into the app (the "+" menu of the sidebar).
 fn add_items(store: Store) -> Vec<CtxItem> {
+    let mut items = Vec::new();
+    if let Some((root, dir)) = current_folder_target(store) {
+        let dir2 = dir.clone();
+        items.push(CtxItem::new("New folder\u{2026}", "folder", move || {
+            let dir = dir.clone();
+            spawn(async move { store.new_folder(root, &dir).await });
+        }));
+        items.push(CtxItem::new("Import files\u{2026}", "import", move || {
+            let dir = dir2.clone();
+            spawn(async move { store.import_dialog(root, &dir).await });
+        }));
+        items.push(CtxItem::sep());
+    }
+    items.extend(open_items(store));
+    items
+}
+
+/// Ways to open a library or a single file.
+pub fn open_items(store: Store) -> Vec<CtxItem> {
     vec![
         CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint("Ctrl+Shift+O"),
         CtxItem::new("Open folder over SSH\u{2026}", "server", move || store.show_ssh_panel()),
@@ -506,12 +532,11 @@ fn Overview() -> impl IntoView {
     let store = crate::state::use_store();
     let favorites = Memo::new(move |_| store.overview.with(|o| o.favorites.clone()));
     let recent = Memo::new(move |_| store.overview.with(|o| o.recent.iter().take(RECENT_SHOWN).cloned().collect::<Vec<_>>()));
-    let tags = Memo::new(move |_| store.overview.with(|o| o.tags.clone()));
 
     // Two files of the same name (main.tex …) are told apart by their folder.
-    let rows = move |list: Vec<Entry>| {
+    let rows = move |list: Vec<Entry>, icon: &'static str| {
         let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
-        list.into_iter().map(|e| { let same = names.iter().filter(|n| **n == e.name).count() > 1; item(store, e, same) }).collect_view()
+        list.into_iter().map(|e| { let same = names.iter().filter(|n| **n == e.name).count() > 1; item(store, e, same, icon) }).collect_view()
     };
     let click = move |ev: web_sys::MouseEvent| {
         let e: web_sys::Event = ev.into();
@@ -530,36 +555,59 @@ fn Overview() -> impl IntoView {
         <div id="side-overview">
             <div hidden=move || favorites.with(|f| f.is_empty()) on:click=click on:contextmenu=ctx>
                 <SideSection id="sec-fav" title="Favorites" open=true count=Signal::derive(move || favorites.with(|f| f.len()))>
-                    <ul>{move || rows(favorites.get())}</ul>
+                    <ul>{move || rows(favorites.get(), "star")}</ul>
                 </SideSection>
             </div>
             <div hidden=move || recent.with(|f| f.is_empty()) on:click=click on:contextmenu=ctx>
                 <SideSection id="sec-recent" title="Recent" open=true count=Signal::derive(move || recent.with(|f| f.len()))>
-                    <ul>{move || rows(recent.get())}</ul>
-                </SideSection>
-            </div>
-            <div hidden=move || tags.with(|f| f.is_empty())>
-                <SideSection id="sec-tags" title="Tags" open=false count=Signal::derive(move || tags.with(|f| f.len()))>
-                    <div class="tag-cloud">
-                        {move || tags.get().into_iter().map(|(t, n)| {
-                            let t2 = t.clone();
-                            let t3 = t.clone();
-                            view! {
-                                <button class="tag" data-tag=t.clone() title=format!("Files tagged #{t}")
-                                    class:active=move || store.current.with(|c| matches!(c, Some(Current::Tag(x)) if *x == t2))
-                                    on:click=move |_| { let t = t3.clone(); spawn(async move { store.open_tag(&t).await }) }>
-                                    {format!("#{t}")}" "<small>{n}</small>
-                                </button>
-                            }
-                        }).collect_view()}
-                    </div>
+                    <ul>{move || rows(recent.get(), "clock")}</ul>
                 </SideSection>
             </div>
         </div>
     }
 }
 
-fn item(store: Store, e: Entry, show_folder: bool) -> impl IntoView {
+/// Tags stay below the tree.
+#[component]
+fn TagSection() -> impl IntoView {
+    let store = crate::state::use_store();
+    let tags = Memo::new(move |_| store.overview.with(|o| o.tags.clone()));
+    view! {
+        <div id="side-tags" hidden=move || tags.with(|f| f.is_empty())>
+            <SideSection id="sec-tags" title="Tags" open=true count=Signal::derive(move || tags.with(|f| f.len()))>
+                <div class="tag-cloud">
+                    {move || tags.get().into_iter().map(|(t, n)| {
+                        let t2 = t.clone();
+                        let t3 = t.clone();
+                        view! {
+                            <button class="tag" data-tag=t.clone() title=format!("Files tagged #{t}")
+                                class:active=move || store.current.with(|c| matches!(c, Some(Current::Tag(x)) if *x == t2))
+                                on:click=move |_| { let t = t3.clone(); spawn(async move { store.open_tag(&t).await }) }>
+                                {format!("#{t}")}" "<small>{n}</small>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+            </SideSection>
+        </div>
+    }
+}
+
+/// Number of files in the library in use, and where it is.
+#[component]
+fn SideFoot() -> impl IntoView {
+    let store = crate::state::use_store();
+    let root = Memo::new(move |_| crate::toolbar::current_root(store));
+    let files = Memo::new(move |_| root.get().and_then(|r| store.trees.with(|t| t.get(&r.id).map(|n| count_files(n)))));
+    view! {
+        <div class="side-foot" hidden=move || root.with(|r| r.is_none())>
+            <span>{move || files.get().map(|n| format!("{} file{}", crate::util::locale_num(n as _), if n == 1 { "" } else { "s" }))}</span>
+            <span>{move || root.with(|r| r.as_ref().map(|r| if r.path.starts_with("ssh://") { "SSH" } else { "Local" }))}</span>
+        </div>
+    }
+}
+
+fn item(store: Store, e: Entry, show_folder: bool, icon: &'static str) -> impl IntoView {
     let title = format!("{} / {}", store.root_name(e.root), e.path);
     let folder = show_folder.then(|| match parent_path(&e.path) {
         "" => store.root_name(e.root),
@@ -569,7 +617,7 @@ fn item(store: Store, e: Entry, show_folder: bool) -> impl IntoView {
     view! {
         <li><div class="row flat" data-root=e.root data-path=e.path.clone() data-dir=if e.kind == "folder" { "1" } else { "0" } data-kind=e.kind.clone() title=title
             class:current=move || store.current.with(|c| c.as_ref().and_then(Current::key).as_deref() == Some(k.as_str()))>
-            {kind_icon_static(&e.kind)}<span class="label">{e.name.clone()}{folder.map(|f| view! { " "<small>{f}</small> })}</span>
+            {icon_view(icon, &format!("side-{icon}"))}<span class="label">{e.name.clone()}{folder.map(|f| view! { " "<small>{f}</small> })}</span>
         </div></li>
     }
 }
@@ -706,7 +754,7 @@ fn Trees() -> impl IntoView {
                     <div class="tree-root">
                         <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=r.path.clone()>
                             <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
-                            {icon_view(if r.path.starts_with("ssh://") { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
+                            {r.path.starts_with("ssh://").then(|| icon_view("server", ""))}<span class="label">{r.name.clone()}</span>
                             <span class="count" title="Files">{move || nodes.with(|n| count_files(n))}</span>
                         </div>
                         {move || open.get().then(|| {

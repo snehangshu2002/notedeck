@@ -249,8 +249,8 @@ fn build_output_html_doc(raw_html: &str, theme: &str, base: &str, token: &str) -
         esc(&note_bridge_url()),
         esc(token)
     );
-    let bg = if theme == "dark" { "#111317" } else { "#ffffff" };
-    let fg = if theme == "dark" { "#ededed" } else { "#171717" };
+    let bg = if theme == "dark" { "#000000" } else { "#ffffff" };
+    let fg = if theme == "dark" { "#ECEEF2" } else { "#171717" };
     let border = if theme == "dark" { "rgba(255,255,255,0.12)" } else { "#e2e5ec" };
     let style = format!(
         "html, body {{ margin: 0; padding: 8px 10px; background: {bg}; color: {fg}; font: 13px/1.45 system-ui, -apple-system, sans-serif; overflow-x: auto; overflow-y: hidden; }}\
