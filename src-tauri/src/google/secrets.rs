@@ -109,9 +109,9 @@ impl KeyringStore {
                 None => slot.insert((self.connect)().map_err(|_| Unavailable)?).clone(),
             }
         };
-        #[cfg(windows)]
+        #[cfg(all(windows, not(test)))]
         let entry = Entry::new_in_store_with_modifiers(&store, SERVICE, key, &modifiers());
-        #[cfg(not(windows))]
+        #[cfg(any(not(windows), test))]
         let entry = Entry::new_in_store(&store, SERVICE, key);
         entry.map_err(|_| Unavailable)
     }
@@ -289,7 +289,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "the mock store refuses the modifiers used on Windows")]
     fn keyring_store_keeps_reads_and_forgets() {
         let store = KeyringStore::with(Box::new(|| Ok(keyring_core::mock::Store::new()? as Arc<CredentialStore>)));
         assert_eq!(store.get("k"), Ok(None));

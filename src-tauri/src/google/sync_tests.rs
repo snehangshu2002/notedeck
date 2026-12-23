@@ -110,6 +110,12 @@ impl Rig {
         }
     }
 
+    /// Move a library folder, as another program would.
+    fn move_away(&self, lib: &str, to: impl AsRef<std::path::Path>) {
+        self.state.close_dbs();
+        fs::rename(self.tmp.join(lib), to).unwrap();
+    }
+
     /// Another NoteDeck process with the same settings, data and account.
     fn another(&self) -> Rig {
         let dirs: Vec<PathBuf> = self.state.roots().iter().map(|r| PathBuf::from(&r.path)).collect();
@@ -652,7 +658,6 @@ fn keeping_in_google_unlinks_for_good() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn what_cannot_be_seen_is_not_gone() {
     // A trashed or absent note.
     let (rig, id, block) = sent("- [ ] Pay rent");
@@ -676,7 +681,7 @@ fn what_cannot_be_seen_is_not_gone() {
 
     // A library that is not there.
     let away = rig.tmp.join("away");
-    fs::rename(rig.tmp.join("a"), &away).unwrap();
+    rig.move_away("a", &away);
     rig.settle();
     assert!(rig.questions().is_empty() && rig.links().len() == 1);
     fs::rename(&away, rig.tmp.join("a")).unwrap();
@@ -1373,25 +1378,23 @@ fn sending_a_line_whose_note_vanished_adopts_the_old_link() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn sending_is_refused_while_the_old_home_cannot_be_looked_at() {
     let rig = Rig::new();
     rig.write("a/n.md", "- [ ] one ^mine\n");
     rig.send("a/n.md", 0);
     rig.write("b/m.md", "- [ ] one ^mine\n");
-    fs::rename(rig.tmp.join("a"), rig.tmp.join("away")).unwrap();
+    rig.move_away("a", rig.tmp.join("away"));
     assert!(rig.prepare("b/m.md", 0).is_err());
     assert_eq!(rig.api().alive().len(), 1);
 }
 
 /// 3: a library folder moved on disk and added again.
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_moved_library_is_found_again_when_the_match_is_unique() {
     for copies in [1, 2] {
         let (rig, id, block) = sent("- [ ] Pay rent");
         let text = rig.read("a/n.md");
-        fs::rename(rig.tmp.join("a"), rig.tmp.join("moved")).unwrap();
+        rig.move_away("a", rig.tmp.join("moved"));
         rig.state.config.lock().unwrap().roots[0] = Root { id: 3, path: rig.tmp.join("moved").to_string_lossy().into_owned(), name: "3".into() };
         if copies == 2 {
             fs::write(rig.tmp.join("b/copy.md"), &text).unwrap();
@@ -1413,7 +1416,6 @@ fn a_moved_library_is_found_again_when_the_match_is_unique() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_link_that_cannot_be_found_is_shown_and_can_be_removed() {
     // The library was removed from NoteDeck.
     let (rig, _, _) = sent("- [ ] Pay rent");
@@ -1440,7 +1442,7 @@ fn a_link_that_cannot_be_found_is_shown_and_can_be_removed() {
     assert_eq!(status(&rig).error, None);
 
     // A library whose folder is missing: said in the status, nothing to decide.
-    fs::rename(rig.tmp.join("a"), rig.tmp.join("away")).unwrap();
+    rig.move_away("a", rig.tmp.join("away"));
     rig.settle();
     assert!(rig.questions().is_empty());
     assert!(status(&rig).error.unwrap().contains("not available"));
@@ -1494,11 +1496,10 @@ fn a_stale_answer_is_refused_for_every_kind() {
 
 /// 5: a library that can't be looked at may hold the line.
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn nothing_is_gone_while_a_library_is_missing() {
     let (rig, _, block) = sent("- [ ] Pay rent");
     rig.write("b/m.md", &format!("- [ ] Pay rent ^{block}\n"));
-    fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
+    rig.move_away("b", rig.tmp.join("away"));
     fs::write(rig.file("a/n.md"), "nothing\n").unwrap();
     rig.reindex();
     rig.settle();
@@ -2011,10 +2012,9 @@ fn a_line_that_lost_its_id_is_not_reported_as_gone() {
 
 /// 5
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_library_that_is_missing_at_start_holds_nothing_up_and_is_taken_when_it_appears() {
     let rig = Rig::new();
-    fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
+    rig.move_away("b", rig.tmp.join("away"));
     let engine = Engine::default();
     engine.mark_absent(2);
     engine.indexed(1);
@@ -2273,10 +2273,9 @@ fn a_line_that_cannot_take_its_id_back_is_said() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_line_looked_for_while_a_library_is_missing_is_said() {
     let (rig, _, _) = sent("- [ ] Pay rent");
-    fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
+    rig.move_away("b", rig.tmp.join("away"));
     rig.write("a/n.md", "nothing\n");
     rig.settle();
     assert!(rig.questions().is_empty());

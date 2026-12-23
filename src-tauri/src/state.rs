@@ -196,6 +196,12 @@ impl AppState {
         Ok(db)
     }
 
+    /// Close every library database: Windows can't move a folder while one is open in it.
+    #[cfg(test)]
+    pub fn close_dbs(&self) {
+        self.dbs.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// A `RemoteLib` that isn't one of the libraries, to try out a connection.
     pub fn probe(&self, spec: RemoteSpec) -> RemoteLib {
         RemoteLib::new(0, spec, &self.cache_dir, &self.data_dir)

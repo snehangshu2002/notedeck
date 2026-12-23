@@ -3068,7 +3068,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "Windows reports a path below a file as missing, so there is no history to update")]
     fn a_broken_history_never_stops_a_change() {
         let b = Bench::new("follow-broken");
         b.file(1, "a.md", "a v1", "a");
