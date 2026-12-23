@@ -12,7 +12,7 @@
 //! * A file is only changed from the version the client has read, never while a window holds
 //!   unsaved text for it. What is replaced goes to the history, what is deleted to the trash.
 
-mod activity;
+pub mod activity;
 mod calendar;
 mod content;
 mod defs;
@@ -120,6 +120,8 @@ pub struct Ctx<'a> {
     pub jobs: Arc<LatexJobs>,
     pub kernels: KernelManager,
     app: Option<AppHandle>,
+    /// The name the client gave itself, for the activity list.
+    client: String,
     /// Without the app: held while this process works, so that two of them don't at once.
     turn: Option<server::Turn>,
 }
@@ -240,11 +242,16 @@ impl<'a> Ctx<'a> {
         };
         // Written with links resolved, as `At::abs` is.
         let unsaved = unsaved.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect();
-        Ctx { state, config, places, unsaved, sheets, jobs, kernels, app, turn: None }
+        Ctx { state, config, places, unsaved, sheets, jobs, kernels, app, client: String::new(), turn: None }
     }
 
     pub fn with_turn(mut self, turn: server::Turn) -> Self {
         self.turn = Some(turn);
+        self
+    }
+
+    pub fn with_client(mut self, client: &str) -> Self {
+        self.client = client.to_string();
         self
     }
 
@@ -477,13 +484,23 @@ pub fn call(ctx: &Ctx, tool: &str, v: Value) -> Reply {
         return Reply::error(OFF);
     }
     let Some(def) = defs::find(tool) else { return Reply::error(format!("There is no tool \u{201c}{tool}\u{201d}")) };
+    let note = (def.does != defs::Does::Read).then(|| activity::Note::of(ctx, def.name, &v));
+    let reply = match refused(ctx, def) {
+        Some(why) => Reply::error(why),
+        None => server::guarded(|| (def.run)(ctx, v).unwrap_or_else(|e| Reply::error(plain_error(e)))),
+    };
+    if let Some(note) = note {
+        note.done(ctx, &reply);
+    }
+    reply
+}
+
+/// A tool behind a switch of its own that is off.
+fn refused(ctx: &Ctx, def: &defs::Def) -> Option<&'static str> {
     if def.runs_code && !ctx.config.mcp_run_code {
-        return Reply::error("Running code is switched off for AI clients. The user can switch it on in NoteDeck, Settings > AI access.");
+        return Some("Running code is switched off for AI clients. The user can switch it on in NoteDeck, Settings > AI access.");
     }
-    if def.calendar && !ctx.config.mcp_calendar {
-        return Reply::error("The calendar is closed to AI clients. The user can open it in NoteDeck, Settings > AI access.");
-    }
-    (def.run)(ctx, v).unwrap_or_else(|e| Reply::error(plain_error(e)))
+    (def.calendar && !ctx.config.mcp_calendar).then_some("The calendar is closed to AI clients. The user can open it in NoteDeck, Settings > AI access.")
 }
 
 /// Add what the history has to tell to an answer.
@@ -497,9 +514,9 @@ fn with_notice(mut v: Value, keeper: &Keeper) -> Reply {
 // ------------------------------------------------------------------ in the app
 
 /// A call that came over the link, answered by the running app.
-pub fn call_in_app(app: &AppHandle, tool: &str, v: Value) -> Reply {
+pub fn call_in_app(app: &AppHandle, tool: &str, v: Value, client: &str) -> Reply {
     let state = app.state::<AppState>();
-    call(&Ctx::new(&state, unsaved::everywhere(app), Some(app.clone())), tool, v)
+    call(&Ctx::new(&state, unsaved::everywhere(app), Some(app.clone())).with_client(client), tool, v)
 }
 
 /// How a client starts this program: an AppImage runs from a folder that changes every time.
