@@ -31,6 +31,7 @@ mod meta_sync;
 mod nbrun;
 mod notebook;
 mod office_write;
+mod open;
 mod pdftext;
 #[cfg(target_os = "linux")]
 mod pinch;
@@ -84,6 +85,7 @@ fn main() {
     pdftext::helper_main();
     mcp::server::main_hook();
     let show_capture = capture::main_hook();
+    let paths = if show_capture { Vec::new() } else { open::main_hook() };
     #[cfg(target_os = "linux")]
     soften_realtime_limit();
     let builder = tauri::Builder::default()
@@ -107,6 +109,8 @@ fn main() {
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
             app.manage(unsaved::Unsaved::default());
+            app.manage(open::Opening::default());
+            app.state::<open::Opening>().add(paths);
             app.manage(git::GitSync::default());
             app.manage(bulk::BulkState::default());
             app.manage(google::init(app.handle())?);
@@ -331,6 +335,8 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        open::take_open_paths,
+        open::open_path,
         updates::update_status,
         updates::update_check,
         updates::update_set_automatic,
@@ -540,6 +546,8 @@ fn main() {
         google::cal_commands::google_meeting_note,
         google::cal_commands::google_meeting_note_create,
         reminders::test_reminder,
+        open::take_open_paths,
+        open::open_path,
         updates::update_status,
         updates::update_check,
         updates::update_set_automatic,

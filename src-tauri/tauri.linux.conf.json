@@ -1,13 +1,40 @@
 {
-  "productName": "notedeck",
+  "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "linux": {
-      "deb": {
-        "desktopTemplate": "notedeck.desktop",
-        "provides": ["note-deck"],
-        "replaces": ["note-deck"],
-        "conflicts": ["note-deck"]
-      }
-    }
+    "fileAssociations": [
+      {"name": "Folder", "ext": [], "mimeType": "inode/directory"},
+      {"name": "md", "ext": ["md", "markdown", "mdown", "mkd"], "mimeType": "text/markdown"},
+      {"name": "html", "ext": ["html", "htm"], "mimeType": "text/html"},
+      {"name": "xhtml", "ext": ["xhtml"], "mimeType": "application/xhtml+xml"},
+      {"name": "pdf", "ext": ["pdf"], "mimeType": "application/pdf"},
+      {"name": "tex", "ext": ["tex", "ltx", "latex"], "mimeType": "text/x-tex"},
+      {"name": "ipynb", "ext": ["ipynb"], "mimeType": "application/x-ipynb+json"},
+      {"name": "docx", "ext": ["docx"], "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+      {"name": "xlsx", "ext": ["xlsx"], "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+      {"name": "xlsm", "ext": ["xlsm"], "mimeType": "application/vnd.ms-excel.sheet.macroEnabled.12"},
+      {"name": "xls", "ext": ["xls"], "mimeType": "application/vnd.ms-excel"},
+      {"name": "ods", "ext": ["ods"], "mimeType": "application/vnd.oasis.opendocument.spreadsheet"},
+      {"name": "csv", "ext": ["csv"], "mimeType": "text/csv"},
+      {"name": "tsv", "ext": ["tsv"], "mimeType": "text/tab-separated-values"},
+      {"name": "pptx", "ext": ["pptx"], "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+      {"name": "doc", "ext": ["doc"], "mimeType": "application/msword"},
+      {"name": "odt", "ext": ["odt"], "mimeType": "application/vnd.oasis.opendocument.text"},
+      {"name": "rtf", "ext": ["rtf"], "mimeType": "application/rtf"},
+      {"name": "ppt", "ext": ["ppt"], "mimeType": "application/vnd.ms-powerpoint"},
+      {"name": "odp", "ext": ["odp"], "mimeType": "application/vnd.oasis.opendocument.presentation"},
+      {"name": "txt", "ext": ["txt", "text", "log"], "mimeType": "text/plain"},
+      {"name": "json", "ext": ["json"], "mimeType": "application/json"},
+      {"name": "yaml", "ext": ["yaml", "yml"], "mimeType": "application/yaml"},
+      {"name": "toml", "ext": ["toml"], "mimeType": "application/toml"},
+      {"name": "xml", "ext": ["xml"], "mimeType": "application/xml"},
+      {"name": "bib", "ext": ["bib"], "mimeType": "text/x-bibtex"},
+      {"name": "png", "ext": ["png"], "mimeType": "image/png"},
+      {"name": "jpg", "ext": ["jpg", "jpeg"], "mimeType": "image/jpeg"},
+      {"name": "gif", "ext": ["gif"], "mimeType": "image/gif"},
+      {"name": "webp", "ext": ["webp"], "mimeType": "image/webp"},
+      {"name": "svg", "ext": ["svg"], "mimeType": "image/svg+xml"},
+      {"name": "bmp", "ext": ["bmp"], "mimeType": "image/bmp"},
+      {"name": "avif", "ext": ["avif"], "mimeType": "image/avif"}
+    ]
   }
 }

@@ -117,6 +117,41 @@ pub fn take_window_request(dir: &Path) -> bool {
     fs::remove_file(&p).is_ok() && fresh
 }
 
+/// Folders and files another process was asked to open (`notedeck <path>`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct OpenAsk {
+    pub paths: Vec<String>,
+    /// The launcher's permission to take the focus ("": none).
+    #[serde(default)]
+    pub token: String,
+}
+
+/// Ask the running app to open them. It removes the returned file when it does.
+pub fn ask_open(dir: &Path, ask: &OpenAsk) -> Result<PathBuf, String> {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{ms:015}-{}.open", std::process::id()));
+    fsutil::atomic_write(&path, &serde_json::to_vec(ask).map_err(|e| e.to_string())?)?;
+    Ok(path)
+}
+
+/// What was asked for, oldest first. What nobody took back in time (its process died) is dropped.
+pub fn take_open(dir: &Path) -> Vec<OpenAsk> {
+    let Ok(read) = fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = read.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "open")).collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|p| {
+            let fresh = fs::metadata(&p).ok()?.modified().ok().and_then(|m| m.elapsed().ok()).is_none_or(|age| age.as_secs() < 30);
+            let ask = fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            // Whoever removes the file opens the paths.
+            fs::remove_file(&p).ok()?;
+            ask.filter(|_| fresh)
+        })
+        .collect()
+}
+
 /// How one file fared: where its line went, or why it is still waiting.
 pub struct Outcome<T> {
     pub name: String,

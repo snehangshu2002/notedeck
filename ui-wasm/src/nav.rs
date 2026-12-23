@@ -3,16 +3,16 @@
 //! method on the `Copy` `Store`, so handlers and tasks capture the store by value.
 
 use leptos::prelude::*;
-use notedeck_types::{Config, Meta, Node, Overview, TabRef};
+use notedeck_types::{Config, Meta, Node, Opened, Overview, TabRef};
 use serde::Serialize;
 use serde_json::json;
 use wasm_bindgen::JsValue;
 
-use crate::dialogs::{modal, Btn, ModalSpec};
+use crate::dialogs::{confirm_box, modal, Btn, ModalSpec};
 use crate::state::{key, Current, Hist, MainView, Store, Target};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
 use crate::util::{
-    base_name, esc, fmt_size, kind_label, spawn, storage_get, storage_set, time_hm, timeout, toast,
+    base_name, esc, fmt_size, kind_label, spawn, storage_get, storage_set, time_hm, timeout, toast, toast_err,
 };
 use crate::viewers::EDITABLE;
 
@@ -131,6 +131,48 @@ impl Store {
     }
 
     /// Config, every library tree and the overview (`refreshAll`).
+    /// Open what `notedeck <path>` or "Open with" asked for. True when something was opened.
+    pub async fn open_asked(self) -> bool {
+        let mut any = false;
+        for path in invoke::<_, Vec<String>>("take_open_paths", &NoArgs {}).await.unwrap_or_default() {
+            match self.open_outside(&path).await {
+                Ok(opened) => any |= opened,
+                Err(e) => toast_err(e),
+            }
+        }
+        any
+    }
+
+    async fn open_outside(self, path: &str) -> Result<bool, String> {
+        let mut got = invoke::<_, Opened>("open_path", &json!({"path": path, "sure": false})).await?;
+        if !got.ask.is_empty() {
+            let text = format!(
+                "NoteDeck opens files as part of a library, so everything in \u{201c}{}\u{201d} would be indexed. That can take long. Moving your notes to a folder of their own is usually better.",
+                got.ask
+            );
+            if !confirm_box("Add this large folder?", &text, "Add folder", false).await {
+                return Ok(false);
+            }
+            got = invoke("open_path", &json!({"path": path, "sure": true})).await?;
+        }
+        let root = got.root.id;
+        if got.added {
+            self.refresh_all().await;
+            toast(format!("Added library \u{201c}{}\u{201d} \u{2014} indexing in the background", got.root.name), "info");
+        } else {
+            self.need_tree(root).await;
+            if self.node_info(root, &got.path).is_none() {
+                self.load_tree(root).await; // made a moment ago
+            }
+        }
+        self.reveal_in_tree(root, &got.path);
+        if !got.is_dir {
+            self.pin_tab(root, &got.path);
+        }
+        self.open_entry(root, &got.path, None).await;
+        Ok(true)
+    }
+
     pub async fn refresh_all(self) {
         match invoke::<_, Config>("get_config", &NoArgs {}).await {
             Ok(cfg) => {
@@ -222,6 +264,8 @@ impl Store {
         }
         if !still_wanted(ask) {
             // Something else was asked for, or a restored draft has opened its file.
+        } else if self.open_asked().await {
+            // NoteDeck was started with files or folders.
         } else if let Some((root, path)) = last.filter(|(r, p)| self.node_info(*r, p).is_some()) {
             self.open_entry(root, &path, None).await;
         } else if let Some(t) = self.tabs.get_untracked().first().cloned() {

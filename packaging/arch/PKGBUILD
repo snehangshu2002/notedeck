@@ -61,11 +61,12 @@ package() {
 Type=Application
 Name=NoteDeck
 Comment=Notes library for Markdown, HTML, LaTeX, PDF and Office files
-Exec=notedeck
+Exec=notedeck %F
 Icon=notedeck
 Terminal=false
 Categories=Office;Utility;
 StartupWMClass=notedeck
+MimeType=inode/directory;text/markdown;text/html;application/xhtml+xml;application/pdf;text/x-tex;application/x-ipynb+json;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;text/csv;text/tab-separated-values;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/msword;application/vnd.oasis.opendocument.text;application/rtf;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;text/plain;application/json;application/yaml;application/toml;application/xml;text/x-bibtex;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;image/bmp;image/avif;
 DESKTOP
   install -Dm644 "${_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }
