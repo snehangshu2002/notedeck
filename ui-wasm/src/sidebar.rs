@@ -662,19 +662,17 @@ fn TreeRows(root: u32, nodes: Vec<Node>, depth: u32) -> AnyView {
             let kind = n.kind.clone();
             let children = n.children.clone().unwrap_or_default();
             view! {
-                <li>
+                <li style=format!("--depth:{depth}")>
                     <div class="row" class:active=active class=("kb-focus", kb)
                         data-root=root data-path=n.path.clone() data-dir=if is_dir { "1" } else { "0" } data-kind=n.kind.clone()
-                        style=format!("--depth:{depth}") title=n.name.clone()>
-                        <span class="twisty" class:open=move || is_open.get() class:none=!is_dir>
-                            {is_dir.then(|| icon_view("chevron", ""))}
-                        </span>
+                        title=n.name.clone()>
                         {kind_icon_view(kind, move || is_open.get())}
                         <span class="label">{n.name.clone()}</span>
+                        {is_dir.then(|| view! { <span class="twisty" class:open=move || is_open.get()>{icon_view("chevron", "")}</span> })}
                     </div>
                     {move || is_open.get().then(|| {
                         if children.is_empty() {
-                            return view! { <div class="row-empty" style=format!("--depth:{}", depth + 1)>"Empty"</div> }.into_any();
+                            return empty_row(depth + 1, "Empty").into_any();
                         }
                         view! { <ul><TreeRows root=root nodes=children.clone() depth=depth + 1/></ul> }.into_any()
                     })}
@@ -683,6 +681,11 @@ fn TreeRows(root: u32, nodes: Vec<Node>, depth: u32) -> AnyView {
         })
         .collect_view()
         .into_any()
+}
+
+/// A line of text where the children would be, on the same connector line.
+fn empty_row(depth: u32, text: &'static str) -> impl IntoView {
+    view! { <ul><li style=format!("--depth:{depth}")><div class="row-empty">{text}</div></li></ul> }
 }
 
 fn filtering(store: Store) -> bool {
@@ -753,14 +756,14 @@ fn Trees() -> impl IntoView {
                 view! {
                     <div class="tree-root">
                         <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=r.path.clone()>
-                            <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
-                            {r.path.starts_with("ssh://").then(|| icon_view("server", ""))}<span class="label">{r.name.clone()}</span>
+                            {icon_view(if r.path.starts_with("ssh://") { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
                             <span class="count" title="Files">{move || nodes.with(|n| count_files(n))}</span>
+                            <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
                         </div>
                         {move || open.get().then(|| {
                             if nodes.with(|n| n.is_empty()) {
                                 let text = if !loaded.get() { "Loading\u{2026}" } else if filtering(store) { "No matching files" } else { "Empty" };
-                                return view! { <div class="row-empty" style="--depth:1">{text}</div> }.into_any();
+                                return empty_row(1, text).into_any();
                             }
                             view! { <ul><TreeRows root=id nodes=nodes.get() depth=1/></ul> }.into_any()
                         })}

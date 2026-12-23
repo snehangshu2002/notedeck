@@ -459,8 +459,7 @@ body.is-dragging iframe, .split.dragging iframe { pointer-events: none; }
   align-items: center;
   gap: 7px;
   height: 26px;
-  /* A library's own files start where its name does. */
-  padding: 0 8px 0 calc(8px + max(0, var(--depth, 0) - 1) * 14px);
+  padding: 0 8px;
   margin: 0 8px 1px;
   border-radius: var(--radius-sm);
   cursor: pointer;
@@ -469,25 +468,16 @@ body.is-dragging iframe, .split.dragging iframe { pointer-events: none; }
   color: var(--fg-muted);
   position: relative;
 }
-.row.flat { padding-left: 8px; }
 .row.current { color: var(--fg); font-weight: 500; }
 .row .ic { width: 13px; height: 13px; }
 .row .label small { color: var(--fg-faint); font-size: 11px; margin-left: 4px; }
 /* `no-hover`: the list moved under a resting pointer (sidebar.rs). */
 #sidebar:not(.no-hover) .row:hover { background: var(--bg-hover); color: var(--fg); }
 .row.active, #sidebar:not(.no-hover) .row.active:hover { background: var(--bg-selected); color: var(--fg); font-weight: 500; }
-/* The keyboard's row, outlined while the arrow keys or a row's menu are in use. */
-#trees.kbd .row.kb-focus { outline: 1px solid var(--accent); outline-offset: -1px; }
-.row-empty { padding: 4px 8px 6px calc(28px + max(0, var(--depth, 0) - 1) * 14px); font-size: 12px; color: var(--fg-faint); }
 .row .label { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .row .count { font-size: 11px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
-.row.root-row { color: var(--fg-faint); font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
-.tree-root + .tree-root { margin-top: 8px; }
 .side-star { fill: var(--fav); stroke: none; }
-/* A file's type: a tinted icon in the tree, a dot of the same colour in the tabs. Folders in
-   the tree have their arrow. */
-#trees .k-folder { display: none; }
-#trees .row .ic[class*="k-"] { width: 15px; height: 15px; }
+/* A file's type: a tinted icon in the tree, a dot of the same colour in the tabs. */
 .tab .ic:where([class*="k-"]:not(.k-folder)) { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-faint); }
 .tab .ic[class*="k-"]:not(.k-folder) > * { display: none; }
 #trees .k-markdown { color: var(--dot-md); }
@@ -507,8 +497,68 @@ body.is-dragging iframe, .split.dragging iframe { pointer-events: none; }
 .twisty { width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-faint); transition: transform 0.12s ease; flex: none; }
 .twisty .ic { width: 12px; height: 12px; }
 .twisty.open { transform: rotate(90deg); }
-.twisty.none { visibility: hidden; }
 .row.drop-target { background: var(--accent-soft); outline: 1px dashed var(--accent); outline-offset: -1px; }
+
+/* The library tree. Each level is indented by --step (--depth is set on every li), and a line
+   runs from under the parent's icon down to its last child. */
+#side-scroll { container: tree / inline-size; }
+#trees { --row-h: 30px; --icon: 16px; --step: 20px; --pill-pad: 6px; }
+@container tree (max-width: 235px) {
+  #trees { --icon: 14px; --step: 15px; --pill-pad: 3px; }
+}
+#trees li { position: relative; }
+#trees .row, #trees .row-empty {
+  height: var(--row-h);
+  margin: 0 8px;
+  padding: 0 6px 0 calc(8px + var(--depth, 0) * var(--step));
+}
+/* A row takes the whole width for the pointer. Its background and outline are on ::before,
+   which starts at the icon, so they never lie over the lines. */
+#sidebar #trees .row { --row-bg: transparent; isolation: isolate; font-size: 13px; background: none; outline: none; }
+#trees .row::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 1px 0 1px calc(8px + var(--depth, 0) * var(--step) - var(--pill-pad));
+  border-radius: var(--radius-sm);
+  background: var(--row-bg);
+}
+#trees .root-row::before { left: 0; }
+#sidebar:not(.no-hover) #trees .row:where(:hover) { --row-bg: var(--bg-hover); }
+#sidebar #trees .row.active { --row-bg: var(--bg-selected); }
+/* The keyboard's row, outlined while the arrow keys or a row's menu are in use. */
+#trees.kbd .row.kb-focus::before { outline: 1px solid var(--accent); outline-offset: -1px; }
+#sidebar #trees .row.drop-target { --row-bg: var(--accent-soft); }
+#trees .row.drop-target::before { outline: 1px dashed var(--accent); outline-offset: -1px; }
+#trees .row-empty { display: flex; align-items: center; font-size: 12px; color: var(--fg-faint); }
+#trees .row > .ic { width: var(--icon); height: var(--icon); }
+#trees .row[data-dir="1"] { color: var(--fg); font-weight: 600; }
+#trees .k-folder { fill: currentColor; fill-opacity: 0.16; }
+#trees .row.root-row { color: var(--fg-muted); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
+#trees .root-row .count { font-weight: 500; letter-spacing: 0; }
+.tree-root + .tree-root { margin-top: 8px; }
+/* The arrow at the right edge: down when closed, up when open. */
+#trees .twisty { width: 20px; height: 20px; transform: rotate(90deg); }
+#trees .twisty.open { transform: rotate(-90deg); }
+#trees .twisty .ic { width: 14px; height: 14px; }
+#sidebar:not(.no-hover) #trees .row:hover .twisty { color: var(--fg); }
+/* The line beside a child: straight past it, or curving into the last one. */
+#trees li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(16px + (var(--depth) - 1) * var(--step) + var(--icon) / 2 - 1px);
+  width: calc(var(--step) - var(--icon) / 2 - var(--pill-pad));
+  border-left: 1px solid var(--border-strong);
+  pointer-events: none;
+}
+#trees li:last-child::before {
+  bottom: auto;
+  height: calc(var(--row-h) / 2);
+  border-bottom: 1px solid var(--border-strong);
+  border-bottom-left-radius: 6px;
+}
 
 .tag-cloud { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 14px 8px; }
 .tag {
@@ -2293,9 +2343,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 }
 .tex-notice-text { flex: 1 1 200px; }
 
-/* Contents and files of the document. */
+/* Outline and files of the document. */
 .tex-outline {
-  width: 220px;
+  width: 230px;
   flex: none;
   display: flex;
   flex-direction: column;
