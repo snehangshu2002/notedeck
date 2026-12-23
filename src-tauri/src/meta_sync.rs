@@ -27,6 +27,7 @@ const HEADER_PREFIX: &str = "<!-- notedeck-sidecar: v1 path=";
 const HEADER_SUFFIX: &str = " -->";
 const ANN_START: &str = "<!-- notedeck-pdf-annotations:start -->";
 const ANN_END: &str = "<!-- notedeck-pdf-annotations:end -->";
+const ANN_HEADING: &str = "## PDF Annotations";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MetaPropValue {
@@ -185,13 +186,16 @@ pub fn format_sidecar_md(rel: &str, note_body: &str, annotations: &[PdfAnnotatio
         }
     }
 
-    if !annotations.is_empty() {
+    // A note that quotes a highlights block gets an empty block of its own after it, because the
+    // reader takes the last one.
+    if !annotations.is_empty() || find_ann_block(note_body).is_some() {
         if has_note {
             out.push('\n');
         }
         out.push_str(ANN_START);
         out.push('\n');
-        out.push_str("## PDF Annotations\n\n");
+        out.push_str(ANN_HEADING);
+        out.push_str("\n\n");
         let mut sorted: Vec<PdfAnnotation> = annotations.to_vec();
         sorted.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| a.id.cmp(&b.id)));
         for ann in &sorted {
@@ -207,6 +211,8 @@ pub fn format_sidecar_md(rel: &str, note_body: &str, annotations: &[PdfAnnotatio
             }
         }
         let json = serde_json::to_string_pretty(&sorted).unwrap_or_else(|_| "[]".into());
+        // Backticks occur only inside strings here. Older versions end the block at the first ```.
+        let json = json.replace('`', "\\u0060");
         out.push_str("\n```json\n");
         out.push_str(&json);
         out.push_str("\n```\n");
@@ -221,6 +227,43 @@ pub struct ParsedSidecar {
     pub path: String,
     pub note_body: String,
     pub annotations: Vec<PdfAnnotation>,
+    /// There is a highlights block, but it is cut or unreadable.
+    pub damaged: bool,
+}
+
+/// The lines of `text` without their line ends, each with the byte offset where it starts.
+fn line_ranges(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    text.split_inclusive('\n').map(move |raw| {
+        let start = at;
+        at += raw.len();
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        (start, line.strip_suffix('\r').unwrap_or(line))
+    })
+}
+
+/// Where the last highlights block starts: the marker and the heading, each on a line of its own.
+/// Quotes and comments never match, because they are written with a prefix or inside JSON strings.
+fn find_ann_block(text: &str) -> Option<usize> {
+    let mut found = None;
+    let mut marker = None;
+    for (start, line) in line_ranges(text) {
+        if line == ANN_HEADING && marker.is_some() {
+            found = marker;
+        }
+        marker = (line == ANN_START).then_some(start);
+    }
+    found
+}
+
+/// The highlights in a block, or `None` if its JSON is missing, cut or broken.
+fn read_ann_block(block: &str) -> Option<Vec<PdfAnnotation>> {
+    let (start, fence) = line_ranges(block).filter(|(_, line)| *line == "```json").last()?;
+    // The JSON itself says where it ends: files of older versions can have ``` in its strings.
+    serde_json::Deserializer::from_str(&block[start + fence.len()..])
+        .into_iter::<Vec<PdfAnnotation>>()
+        .next()?
+        .ok()
 }
 
 pub fn parse_sidecar_md(content: &str, fallback_path: &str) -> Option<ParsedSidecar> {
@@ -246,23 +289,16 @@ pub fn parse_sidecar_md(content: &str, fallback_path: &str) -> Option<ParsedSide
     let mut annotations: Vec<PdfAnnotation> = Vec::new();
     let mut note_part = body_section;
 
-    if let (Some(start), Some(end)) = (body_section.rfind(ANN_START), body_section.rfind(ANN_END)) {
-        if start < end {
-            let block = &body_section[start + ANN_START.len()..end];
-            if let Some(json_start) = block.rfind("```json") {
-                let after = &block[json_start + "```json".len()..];
-                if let Some(json_end) = after.find("```") {
-                    let json_str = after[..json_end].trim();
-                    if let Ok(mut parsed) = serde_json::from_str::<Vec<PdfAnnotation>>(json_str) {
-                        for ann in &mut parsed {
-                            ann.path = path.clone();
-                        }
-                        annotations = parsed;
-                    }
-                }
-            }
-            note_part = body_section[..start].trim_end_matches(['\r', '\n']);
+    let mut damaged = false;
+    if let Some(start) = find_ann_block(body_section) {
+        match read_ann_block(&body_section[start..]) {
+            Some(parsed) => annotations = parsed,
+            None => damaged = true,
         }
+        for ann in &mut annotations {
+            ann.path = path.clone();
+        }
+        note_part = body_section[..start].trim_end_matches(['\r', '\n']);
     }
 
     // Drop the single trailing newline we added when serializing if present.
@@ -282,6 +318,7 @@ pub fn parse_sidecar_md(content: &str, fallback_path: &str) -> Option<ParsedSide
         path,
         note_body,
         annotations,
+        damaged,
     })
 }
 
@@ -406,7 +443,10 @@ fn restore_sidecar_file(conn: &mut Connection, path: &Path, fallback_rel: &str) 
         return false;
     };
     let mut restored_any = false;
-    if !parsed.note_body.trim().is_empty() {
+    // A damaged sidecar only fills gaps. Its highlights are left out, so they replace nothing.
+    let keep_note = parsed.damaged
+        && db::get_file_note(conn, &parsed.path).map_or(true, |n| !n.trim().is_empty());
+    if !parsed.note_body.trim().is_empty() && !keep_note {
         if db::restore_file_note(conn, &parsed.path, &parsed.note_body).is_ok() {
             restored_any = true;
         }
@@ -632,6 +672,123 @@ mod tests {
         assert!(sidecar_path(&root, "../escape.md", false).is_err());
         assert!(sidecar_path(&root, "../escape.md", true).is_err());
         assert!(sidecar_path(&root, "", false).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn ann(id: &str, quote: &str, comment: &str) -> PdfAnnotation {
+        PdfAnnotation {
+            id: id.into(),
+            path: "a.pdf".into(),
+            page: 1,
+            rect_json: "[[0.1,0.2,0.8,0.25]]".into(),
+            quote: quote.into(),
+            comment: comment.into(),
+            color: "yellow".into(),
+            updated: 5,
+        }
+    }
+
+    /// Texts that look like the parts of a sidecar.
+    fn tricky_annotations() -> Vec<PdfAnnotation> {
+        vec![
+            ann("1", "use ```rust fn main() {}``` here", "See:\n```json\n[]\n```\ndone"),
+            ann("2", ANN_START, &format!("{ANN_START}\n{ANN_HEADING}\n```json\n[]\n```\n{ANN_END}")),
+            ann("3", ANN_END, "```"),
+        ]
+    }
+
+    /// The JSON as versions up to 0.3 wrote it, with plain backticks.
+    fn as_old_version(md: &str) -> String {
+        md.replace("\\u0060", "`")
+    }
+
+    #[test]
+    fn highlights_with_code_fences_survive_losing_the_index() {
+        let root = temp_dir("fences");
+        fs::write(root.join("a.pdf"), b"%PDF-1.4\n").unwrap();
+        let anns = tricky_annotations();
+        let note = "Before\n```json\n[1]\n```\nAfter";
+        {
+            let mut conn = db::open(&root).unwrap();
+            db::save_file_note(&mut conn, "a.pdf", note).unwrap();
+            db::replace_pdf_annotations(&mut conn, "a.pdf", &anns).unwrap();
+            sync_file_sidecar(&root, &conn, "a.pdf", false).unwrap();
+        }
+        for name in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = fs::remove_file(root.join(META_DIR).join(name));
+        }
+        let conn = db::open(&root).unwrap();
+        assert_eq!(db::get_pdf_annotations(&conn, "a.pdf").unwrap(), anns);
+        assert_eq!(db::get_file_note(&conn, "a.pdf").unwrap(), note);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn json_in_a_sidecar_has_no_backticks() {
+        let md = format_sidecar_md("a.pdf", "", &tricky_annotations());
+        let json = md.rsplit_once("\n```json\n").unwrap().1;
+        let json = json.split_once("\n```\n").unwrap().0;
+        assert!(!json.contains('`'), "older versions end the block at the first fence");
+        assert_eq!(serde_json::from_str::<Vec<PdfAnnotation>>(json).unwrap(), tricky_annotations());
+    }
+
+    #[test]
+    fn old_sidecars_with_plain_backticks_load() {
+        let anns = tricky_annotations();
+        let old = as_old_version(&format_sidecar_md("a.pdf", "Note", &anns));
+        assert!(!old.contains("\\u0060"));
+        for text in [old.clone(), old.replace('\n', "\r\n")] {
+            let parsed = parse_sidecar_md(&text, "a.pdf").unwrap();
+            assert_eq!(parsed.annotations, anns);
+            assert_eq!(parsed.note_body, "Note");
+        }
+    }
+
+    #[test]
+    fn a_note_about_sidecars_stays_a_note() {
+        let pasted = format_sidecar_md("b.pdf", "Inner", &[ann("9", "q", "c")]);
+        let notes = [
+            format!("Look:\n{pasted}\nEnd"),
+            format!("The line\n{ANN_START}\nstarts a block"),
+            format!("Only `{ANN_END}` and `{ANN_START}`"),
+        ];
+        for note in &notes {
+            for anns in [vec![], tricky_annotations()] {
+                let parsed = parse_sidecar_md(&format_sidecar_md("a.pdf", note, &anns), "a.pdf").unwrap();
+                assert_eq!(&parsed.note_body, note);
+                assert_eq!(parsed.annotations, anns);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_sidecar_does_not_replace_good_data() {
+        let root = temp_dir("cut");
+        let good = vec![ann("1", "good", "kept"), ann("2", "good too", "")];
+        let full = format_sidecar_md("a.pdf", "Older note", &good);
+        let file = root.join("a.pdf.notes.md");
+        let json_at = full.find("```json").unwrap();
+        // Cut in the readable list, at the start of the JSON and inside it.
+        for cut in [json_at - 5, json_at + 8, json_at + 60, full.rfind(']').unwrap()] {
+            for tail in ["", "\n```\n<!-- notedeck-pdf-annotations:end -->\n"] {
+                fs::write(&file, format!("{}{tail}", &full[..cut])).unwrap();
+
+                let mut conn = Connection::open_in_memory().unwrap();
+                db::init_schema(&conn).unwrap();
+                db::save_file_note(&mut conn, "a.pdf", "Good note").unwrap();
+                db::replace_pdf_annotations(&mut conn, "a.pdf", &good).unwrap();
+                restore_sidecar_file(&mut conn, &file, "a.pdf");
+                assert_eq!(db::get_pdf_annotations(&conn, "a.pdf").unwrap(), good, "cut at {cut}");
+                assert_eq!(db::get_file_note(&conn, "a.pdf").unwrap(), "Good note", "cut at {cut}");
+
+                // With nothing to lose, the note is still used, without the cut block.
+                let mut empty = Connection::open_in_memory().unwrap();
+                db::init_schema(&empty).unwrap();
+                restore_sidecar_file(&mut empty, &file, "a.pdf");
+                assert_eq!(db::get_file_note(&empty, "a.pdf").unwrap(), "Older note", "cut at {cut}");
+                assert!(db::get_pdf_annotations(&empty, "a.pdf").unwrap().is_empty());
+            }
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }
