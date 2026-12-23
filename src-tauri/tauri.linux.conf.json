@@ -1,0 +1,13 @@
+{
+  "productName": "notedeck",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "desktopTemplate": "notedeck.desktop",
+        "provides": ["note-deck"],
+        "replaces": ["note-deck"],
+        "conflicts": ["note-deck"]
+      }
+    }
+  }
+}

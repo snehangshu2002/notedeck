@@ -29,28 +29,36 @@ WebView2 on Windows), so it doesn't ship its own browser.
 
 ## Download
 
-**Latest version: [0.3.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.3.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
+**Latest version: [0.3.1](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.3.1) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
 
 | Platform | Installer | Notes |
 |---|---|---|
-| **Linux** (Debian, Ubuntu, Mint) | [NoteDeck_0.3.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.0/NoteDeck_0.3.0_amd64.deb) | Recommended for Debian-based systems |
-| **Linux** (any distribution) | [NoteDeck_0.3.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.0/NoteDeck_0.3.0_amd64.AppImage) | Portable, no installation |
-| **Windows 10/11** | [NoteDeck_0.3.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.0/NoteDeck_0.3.0_x64-setup.exe) | Recommended installer |
-| **Windows 10/11** | [NoteDeck_0.3.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.0/NoteDeck_0.3.0_x64_en-US.msi) | For managed / silent installs |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Recommended for Debian-based systems |
+| **Linux** (any distribution) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
+| **Windows 10/11** | [NoteDeck_0.3.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64-setup.exe) | Recommended installer |
+| **Windows 10/11** | [NoteDeck_0.3.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64_en-US.msi) | For managed / silent installs |
 
 ### Installing
 
-**Debian / Ubuntu / Mint**
+**Debian / Ubuntu / Mint with apt** (Ubuntu 24.04+, Debian 13+; updates arrive with `apt upgrade`)
 
 ```bash
-sudo apt install ./NoteDeck_0.3.0_amd64.deb
+curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehangshu2002.github.io/notedeck stable main" | sudo tee /etc/apt/sources.list.d/notedeck.list
+sudo apt update && sudo apt install notedeck
+```
+
+Or install the downloaded file:
+
+```bash
+sudo apt install ./notedeck_0.3.1_amd64.deb
 ```
 
 **AppImage**
 
 ```bash
-chmod +x NoteDeck_0.3.0_amd64.AppImage
-./NoteDeck_0.3.0_amd64.AppImage
+chmod +x notedeck_0.3.1_amd64.AppImage
+./notedeck_0.3.1_amd64.AppImage
 ```
 
 **Windows:** run the `-setup.exe` (or the `.msi`). The installers are not code-signed yet, so
@@ -232,7 +240,7 @@ Press `F1` in the app for this list.
 
 ## Google Tasks and Calendar (optional)
 
-*Not in the 0.3.0 installers.* Sign in under **Settings > Google** and choose Tasks, Calendar or
+*New in 0.3.1.* Sign in under **Settings > Google** and choose Tasks, Calendar or
 both. A build without its own Google client needs yours: see
 [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md).
 
@@ -346,7 +354,7 @@ cargo install tauri-cli --version "^2" --locked
 ./scripts/fetch-tectonic.sh    # bundled LaTeX engine (downloaded once, checksum verified)
 cd src-tauri
 cargo tauri build --bundles deb
-sudo apt install --reinstall ./target/release/bundle/deb/NoteDeck_*.deb
+sudo apt install --reinstall ./target/release/bundle/deb/notedeck_*.deb
 ```
 
 On Arch or Manjaro, build a pacman package. It uses an installed TeX Live or `tectonic` for LaTeX:

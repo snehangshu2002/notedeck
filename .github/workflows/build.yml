@@ -130,3 +130,47 @@ jobs:
           else
             gh release create "$TAG" "${files[@]}" --title "NoteDeck ${TAG#v}" --generate-notes --verify-tag --repo "$GITHUB_REPOSITORY"
           fi
+
+  # Publishes the .deb of this release as a signed APT repository on GitHub Pages, for
+  # `sudo apt install notedeck`. Needs the APT_GPG_KEY secret (a key without a passphrase).
+  apt:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: notedeck-Linux
+          path: in
+
+      - name: Build and sign the APT repository
+        env:
+          APT_GPG_KEY: ${{ secrets.APT_GPG_KEY }}
+        run: |
+          echo "$APT_GPG_KEY" | gpg --batch --import
+          mkdir -p site/pool/main site/dists/stable/main/binary-amd64
+          find in -name '*.deb' -exec cp {} site/pool/main/ \;
+          cd site
+          apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
+          gzip -kf dists/stable/main/binary-amd64/Packages
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=NoteDeck \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o APT::FTPArchive::Release::Components=main \
+            -o APT::FTPArchive::Release::Architectures=amd64 \
+            release dists/stable > ../Release
+          mv ../Release dists/stable/Release
+          gpg --batch --clearsign -o dists/stable/InRelease dists/stable/Release
+          gpg --batch -abs -o dists/stable/Release.gpg dists/stable/Release
+          gpg --export > key.gpg
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4
