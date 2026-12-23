@@ -7,12 +7,14 @@ This guide explains every feature, with pictures. You don't have to read it in o
 [Part 1](#1-getting-started), then use the table
 [Which feature do I need?](#which-feature-do-i-need) to jump to the right place.
 
-> The pictures show version 0.3.1 on Windows with an invented demo library. In the text,
-> **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
+> The pictures show the newest NoteDeck on Linux with an invented demo library. In the text, **bold** words are buttons or
+> menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
-> **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
-> [Updates](#updates), [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
-> foldable file outline and the plain click in the PDF. The pictures don't show them yet.
+> **Coming with the next version.** Version 0.3.1 doesn't have these yet: [Updates](#updates), [AI access](#ai-access),
+> [your own shortcuts](#change-or-create-a-shortcut), the commit list in [Source control](#16-source-control-with-git), the
+> [example theme file](#make-your-own-theme), the new [file tree](#the-file-tree), notes on [PDF highlights](#pdf) that you can
+> hover, and in [LaTeX](#latex) the suggestions, the foldable outline, the plain click in the PDF, the PDF in spite of
+> errors and the single row at the top.
 
 ## Contents
 
@@ -134,8 +136,9 @@ lecture notes or a letter. Your own [templates](#templates) are listed too.
 | **Sidebar** | Recent files, the file tree of each library, and tags. |
 | **Tabs** | The open files. |
 | **File buttons** (right of the tabs) | **View** / **Edit**, **TOC** (headings), **Info** (notes about the file), star, open in the default program, and a menu with more. |
-| **Tag row** | The tags of the file, with its type, size and date. |
+| **Tag row** | The tags of the file, with its type, size and date. LaTeX files have no tag row, so that the text gets more height: their tags are beside the tabs, and the type, size and date are in the status bar. |
 | **Status bar** | The location, the word count, and whether your text is saved. |
+| **What's new** and the update button | Only there when there is news: at the top right, and at the bottom of the sidebar. See [Updates](#updates). |
 
 **The icon rail, from top to bottom:** Files, Source control, Remote (SSH), Today's note, Folder as a
 table, Link graph, Tasks, Calendar. Below the gap: Favorites, Recent files, Tags, *Show or hide
@@ -171,6 +174,8 @@ Switch between libraries here, add another folder (`Ctrl+Shift+O`), open a folde
 file (`Ctrl+O`) or manage the libraries.
 
 ### The file tree
+
+![The file tree with folder icons, connecting lines and coloured file icons](screenshots/guide/file-tree.png)
 
 - Click a file to open it, and a folder to open or close it.
 - A folder has a folder icon, a bold name and an arrow at the right edge. The arrow points down when the folder is closed
@@ -575,6 +580,10 @@ You can go to a page, zoom, search and select text. In the dark theme, **Night P
 
 A highlight with a note has a small orange mark at its end. Hold the mouse on it to read the note.
 
+![A note shown while the mouse is on the mark of a highlight](screenshots/guide/pdf-note.png)
+
+The text under a highlight stays dark and easy to read. On Linux you can pinch on a touchpad to zoom.
+
 **Tip:** give each colour a meaning, such as yellow for definitions and pink for questions.
 
 ![The highlight colours above selected text](screenshots/guide/pdf-highlight-bar.png)
@@ -613,6 +622,10 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
 
 **When you need it:** papers, a thesis, or anything with many formulas and references.
 
+**The bar above the text**, from left to right: the outline button, the main file of the project, buttons for bold, italic,
+headings, lists, math, pictures, tables, citations and links, the state of the PDF (such as **Up to date** or **1 error**),
+**Compile**, the three layout buttons and **⋯**.
+
 **Your first document, step by step**
 
 1. Press `Ctrl+N` and choose **LaTeX — article (.tex)** as the type.
@@ -625,6 +638,8 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
 
 **Suggestions while you type**
 
+![Commands suggested after typing \sec](screenshots/guide/latex-suggest.png)
+
 - Type `\` and the first letters of a command, such as `\sec`. The list has commands, whole environments such as
   `\figure`, and the macros you defined in this file.
 - Inside `\ref{` you get your labels, and inside `\cite{` your citation keys. `\begin{` lists the environments.
@@ -632,10 +647,16 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
   equation or list. Go on typing to narrow it: `/tab` finds the table.
 - `Enter` or `Tab` accepts a suggestion. `Tab` then goes to the next place to fill in, and `Esc` closes the list.
 
+![The menu that opens after typing a slash](screenshots/guide/latex-insert.png)
+
+![The labels of the document, suggested inside \ref](screenshots/guide/latex-labels.png)
+
 > Labels and citation keys come only from the open file: `\label`, `\bibitem` and keys you have already cited there. Those in
 > other chapters or in a `.bib` file are not suggested, but you can type them and they work as usual.
 
 **Between the source and the PDF**
+
+![After a click on the word "slow" in the PDF, the cursor is on it in the source and the outline marks the section](screenshots/guide/latex-click.png)
 
 - `Ctrl+J` shows the current line in the PDF.
 - With the source and the PDF side by side, click a word in the PDF. The cursor goes to that word in the source, also when
@@ -660,9 +681,18 @@ The panel to the left of the text lists the abstract and the sections of the who
 - `F12` goes to the file, label or citation under the cursor.
 - **Projects with many files:** open any chapter and you still see the whole document. The menu with the
   file name chooses the main file.
-- Mistakes are listed under the text; click one to go to its line.
 - **⋯** has **Save the PDF next to the source**, the compiler log and more. Until you save the PDF,
   nothing is written into your folder.
+
+**When there is a mistake**
+
+![One error is listed under the text, the line is underlined, and the PDF is still there](screenshots/guide/latex-errors.png)
+
+- The state at the top shows the number of errors. They are listed under the text; click one to go to its line.
+  **Show log** opens the full compiler log.
+- As on Overleaf, NoteDeck goes on after an error when it can. You get a new PDF, also while you type, but parts of it can
+  be wrong until you correct the error.
+- When no PDF can be made, the last one stays.
 
 **Tables from a spreadsheet.** Put these two lines in the source, then choose **⋯ > Update linked tables**.
 NoteDeck writes the table between them, and you can update it whenever the spreadsheet changes.
@@ -1174,6 +1204,8 @@ still shows what is on your computer.
 **To pull**. Click a commit to see its full message, author, date and files. Click a file to see what that commit
 changed in it.
 
+![A commit with its author, date and changed files](screenshots/guide/git-commit.png)
+
 **Pull and push automatically** does step 4 on a timer. NoteDeck never commits for you. This setting is only for the
 repository of the library folder, not for repositories in folders inside it.
 
@@ -1228,6 +1260,8 @@ theme…** loads your own colours and fonts from a JSON file.
 2. Click **Save example file…** and choose where to save it.
 3. Open the file in any text editor. Change `name` and the colours, then save.
 4. Click **Import theme…** and choose your file. NoteDeck starts to use it at once.
+
+![The help for theme files in the settings](screenshots/guide/settings-theme-file.png)
 
 To change a theme later, edit the file and import it again. A theme with the same `name` is replaced. NoteDeck keeps its
 own copy, so you can move or delete the file afterwards.
@@ -1357,6 +1391,10 @@ Model Context Protocol (MCP). This is off until you switch it on.
    terminal. In VS Code, write `servers` instead of `mcpServers`.
 4. Restart the client. Ask it, for example, "What is in my NoteDeck libraries?"
 
+![AI access, with one library open for reading](screenshots/guide/settings-ai.png)
+
+![The configuration to copy into an AI client](screenshots/guide/settings-ai-connect.png)
+
 **What a client can do.** List, search and read all files. With write access also create, change, move and delete them: text
 files of any type, spreadsheets, notebooks, and Word, PowerPoint and PDF files made from Markdown. In an existing Word or
 PowerPoint file it can replace text; an existing PDF can only be replaced as a whole. It can also use tags, companion notes,
@@ -1384,6 +1422,8 @@ NoteDeck asks GitHub shortly after it starts, and then every 12 hours, whether t
 about you or your notes, and when you are offline nothing happens. **Settings > Updates** shows your version, has
 **Check now**, and has a switch that turns the automatic checks off.
 
+![The Updates page in the settings](screenshots/guide/settings-updates.png)
+
 What you do next depends on how you installed NoteDeck:
 
 | Installed with | What happens |
@@ -1392,7 +1432,13 @@ What you do next depends on how you installed NoteDeck:
 | apt or the `.deb` on Linux | **Update available** appears at the bottom of the sidebar. It opens [a page with the command](https://snehangshu2002.github.io/notedeck/update.html). Once you have run it, the button becomes **Relaunch**. |
 | Windows `.msi`, or a package of another distribution | You see a notice with a link to the release page. |
 
+!["Relaunch to update" at the bottom of the sidebar](screenshots/guide/update-ready.png)
+
 The **What's new** button at the top right shows the version and its changes.
+
+![What's new, with the changes of the version](screenshots/guide/whats-new.png)
+
+The version numbers in these pictures are examples.
 
 > Version 0.3.1 and older have no update check. Update them once by hand: install the newest version as described in
 > [Install](#install).
@@ -1412,7 +1458,11 @@ Press `F1` in the app to see your shortcuts. The tables below show the keys you 
 3. Press **Change**, or **Set key** if the command says **Not set**.
 4. Press the new keys. Press `Escape` if you want to cancel.
 
-The new key works at once, in every open window.
+![The page with all shortcuts](screenshots/guide/settings-shortcuts.png)
+
+![Setting a key for "Open tasks"](screenshots/guide/shortcut-record.png)
+
+The new key works at once, in every open window, and buttons and menus show it.
 
 - **Add** gives the command one more key. A command can have up to four.
 - **Remove** leaves the command without a key.
@@ -1429,6 +1479,8 @@ Commands under **More commands**, such as **Open tasks** or **Open calendar**, h
 - Some keys belong to the editor and the viewers, such as `Ctrl+B` for bold. You can't change those. NoteDeck warns
   you if you pick one of them for a command.
 - In the text editor, `Ctrl+S`, `Ctrl+F` and `Ctrl+E` keep working even if you give these commands other keys.
+
+![NoteDeck asks before it moves a key that is in use](screenshots/guide/shortcut-in-use.png)
 
 **General**
 

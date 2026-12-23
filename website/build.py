@@ -29,7 +29,7 @@ FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter n
 TOUR = [
     ("PDF", "Highlight in four colours", "Mark a sentence and add a comment. Highlights are kept beside the PDF, so the file itself never changes.",
      "pdf-highlights", "A PDF with highlighted sentences, listed in a panel on the right", "pdf"),
-    ("LaTeX", "Source and PDF, side by side", "The bundled engine compiles while you write. Jump from a line to its place in the PDF, and back. Coming with the next version: suggestions as you type, a file outline, and one click on a word in the PDF to find it in the source.",
+    ("LaTeX", "Source and PDF, side by side", "The bundled engine compiles while you write. Jump from a line to its place in the PDF, and back. New in the next version: suggestions as you type, a file outline that folds, one click on a word in the PDF to find it in the source, and a PDF even when there are errors.",
      "latex", "LaTeX source on the left and the finished PDF on the right", "latex"),
     ("Notebooks", "Run Python cells", "Open a notebook with its saved results. Code runs only when you press Run.",
      "notebook", "A Jupyter notebook with code, output and a chart", "jupyter-notebooks"),
@@ -41,6 +41,14 @@ TOUR = [
      "tasks", "The task list with due dates", "11-tasks-and-calendar"),
     ("Calendar", "Your days and deadlines", "See tasks and daily notes by month or week. Google Tasks and Calendar sync is optional.",
      "calendar-month", "The month view of the calendar", "the-calendar"),
+    ("Git", "Your history, commit by commit", "Coming with the next version: see all commits, what is not pushed yet and what waits on the server, and open any commit with its changes.",
+     "git", "The source control panel with changes and commits", "16-source-control-with-git"),
+    ("Shortcuts", "Keys that suit you", "Coming with the next version: change the keys of every command, or add keys to commands that have none.",
+     "settings-shortcuts", "The settings page with all keyboard shortcuts", "change-or-create-a-shortcut"),
+    ("AI access", "Let your AI client help", "Coming with the next version: Claude, Cursor, VS Code and others can work on the libraries you choose. It is off until you switch it on.",
+     "settings-ai", "The AI access settings with one library open for reading", "ai-access"),
+    ("Updates", "New versions find you", "Coming with the next version: NoteDeck tells you about updates. The Windows setup and the AppImage install them at a relaunch.",
+     "update-ready", "The button Relaunch to update in the sidebar", "updates"),
 ]
 
 FAQ = [
