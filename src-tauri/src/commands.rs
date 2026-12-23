@@ -2326,6 +2326,20 @@ pub fn add_pdf_annotation(
     comment: String,
     color: String,
 ) -> R<PdfAnnotation> {
+    add_pdf_annotation_sync(&state, root, path, page, rect_json, quote, comment, color)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_pdf_annotation_sync(
+    state: &AppState,
+    root: u32,
+    path: String,
+    page: i64,
+    rect_json: String,
+    quote: String,
+    comment: String,
+    color: String,
+) -> R<PdfAnnotation> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
     if state.is_remote(root) {
@@ -2339,8 +2353,15 @@ pub fn add_pdf_annotation(
     let root_path = state.meta_root(root)?;
     let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
     let now = db::now();
+    let db = state.db(root)?;
+    let conn = lock(&db);
+    // Another process (`--mcp` without the app) counts from 1 too: never replace a highlight.
+    let mut id = format!("ann-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+    while db::get_pdf_annotation_by_id(&conn, &id).map_err(e)?.is_some() {
+        id = format!("ann-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+    }
     let ann = PdfAnnotation {
-        id: format!("ann-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed)),
+        id,
         path: path.clone(),
         page,
         rect_json,
@@ -2349,8 +2370,6 @@ pub fn add_pdf_annotation(
         color: embeds::sanitize_annot_color(&color),
         updated: now,
     };
-    let db = state.db(root)?;
-    let conn = lock(&db);
     db::upsert_pdf_annotation(&conn, &ann).map_err(e)?;
     let _ = meta_sync::sync_file_sidecar(&root_path, &conn, &path, adjacent);
     Ok(ann)
@@ -2359,6 +2378,16 @@ pub fn add_pdf_annotation(
 #[tauri::command]
 pub fn update_pdf_annotation(
     state: State<AppState>,
+    root: u32,
+    id: String,
+    comment: String,
+    color: String,
+) -> R<PdfAnnotation> {
+    update_pdf_annotation_sync(&state, root, id, comment, color)
+}
+
+pub(crate) fn update_pdf_annotation_sync(
+    state: &AppState,
     root: u32,
     id: String,
     comment: String,
@@ -2381,6 +2410,10 @@ pub fn update_pdf_annotation(
 
 #[tauri::command]
 pub fn delete_pdf_annotation(state: State<AppState>, root: u32, id: String) -> R<()> {
+    delete_pdf_annotation_sync(&state, root, id)
+}
+
+pub(crate) fn delete_pdf_annotation_sync(state: &AppState, root: u32, id: String) -> R<()> {
     let root_path = state.meta_root(root)?;
     let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
     let db = state.db(root)?;
