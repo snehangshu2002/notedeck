@@ -415,18 +415,18 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
     let mut outcome = attempt(req.full || !reused);
     // An .aux/.toc left by a cancelled run, or written with packages the document no longer
     // loads, breaks a correct document on every compile: try once more without them.
-    // A failed run leaves none behind (below), so a plain typo is only compiled twice once.
-    if reused && matches!(&outcome, Ok((false, log)) if !is_network_failure(log)) {
+    // A run with errors leaves none behind (below), so a plain typo is only compiled twice once.
+    if reused && matches!(&outcome, Ok(o) if o.errors && !is_network_failure(&o.log)) {
         clear_intermediates(&build, &build_tex);
         outcome = attempt(true);
     }
-    let (ok, log) = match outcome {
+    let Outcome { pdf: ok, errors, log } = match outcome {
         Ok(v) => v,
         Err(RunError::Cancelled) => {
             res.cancelled = true;
             return Ok(res);
         }
-        Err(RunError::Timeout) => (false, "Compilation timed out.".to_string()),
+        Err(RunError::Timeout) => Outcome { pdf: false, errors: true, log: "Compilation timed out.".to_string() },
         Err(RunError::Spawn(e)) => return Err(format!("Could not run {}: {e}", engine.name())),
     };
 
@@ -441,7 +441,7 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
                 .filter(|d| !(d.message.starts_with("errors were issued by BibTeX") && !blg.contains("error message")))
                 .collect();
             d.extend(parse_tex_log(&tex_log, &ctx).into_iter().filter(|d| d.severity == "warning"));
-            if !ok && is_network_failure(&log) {
+            if errors && is_network_failure(&log) {
                 d.insert(0, Diagnostic {
                     severity: "error".into(),
                     path: None,
@@ -459,10 +459,8 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
     if !ok && log.starts_with("Compilation timed out.") {
         res.diagnostics.insert(0, Diagnostic { severity: "error".into(), path: None, file: String::new(), line: None, message: "Compilation timed out.".into() });
     }
-    if !ok {
-        clear_intermediates(&build, &build_tex);
-    }
-    // Publish the new PDF only when the run succeeded, so the last good one stays visible.
+    // Like Overleaf, a PDF made in spite of errors is shown, with the errors listed. When the run
+    // made none, the last one stays visible.
     let produced = build.join(format!("{stem}.pdf"));
     let fresh = ok && produced.is_file();
     if fresh {
@@ -475,6 +473,7 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
             let _ = std::fs::rename(&syn, build.join(OUTPUT_SYNCTEX));
         }
     }
+    res.updated = fresh;
     res.ok = fresh && !res.diagnostics.iter().any(|d| d.severity == "error");
     res.has_pdf = build.join(OUTPUT_PDF).is_file();
     if !ok && res.diagnostics.iter().all(|d| d.severity != "error") {
@@ -521,6 +520,10 @@ pub fn compile(jobs: &LatexJobs, req: CompileRequest) -> Result<CompileResult, S
             "complete": complete && res.ok, "recorded": recorded, "deps": deps.list, "result": res,
         });
         let _ = std::fs::write(build.join(META_FILE), meta.to_string());
+    }
+    // Last, as the PDF and the list of files read are among them until here.
+    if errors {
+        clear_intermediates(&build, &build_tex);
     }
     Ok(res)
 }
@@ -929,6 +932,15 @@ fn tex_cmd(bin: &Path, cwd: &Path, src_dir: &Path, build: &Path) -> Result<Comma
     confine_to(cmd, build, tex_caches())
 }
 
+/// How a run of the engine ended.
+struct Outcome {
+    /// It wrote a PDF, possibly in spite of errors.
+    pdf: bool,
+    /// It reported errors, whether it could go on after them or not.
+    errors: bool,
+    log: String,
+}
+
 fn run_tex(
     bin: &Path,
     build: &Path,
@@ -937,23 +949,26 @@ fn run_tex(
     stem: &str,
     full: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(bool, String), RunError> {
+) -> Result<Outcome, RunError> {
     let timeout = Duration::from_secs(60);
-    let pass = || -> Result<(bool, String), RunError> {
+    let pdf = build.join(format!("{stem}.pdf"));
+    let pass = || -> Result<Outcome, RunError> {
+        // The exit code only says that there were errors: the file tells whether there is a PDF.
+        let _ = std::fs::remove_file(&pdf);
         let mut cmd = tex_cmd(bin, src_dir, src_dir, build)?;
-        cmd.args(["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-synctex=1", "-recorder", "-no-shell-escape"])
+        cmd.args(["-interaction=nonstopmode", "-file-line-error", "-synctex=1", "-recorder", "-no-shell-escape"])
             .arg(format!("-output-directory={}", build.display()))
             .arg(build_tex);
         let out = run(cmd, cancelled, timeout)?;
         let log = std::fs::read_to_string(build.join(format!("{stem}.log")))
             .or_else(|_| std::fs::read(build.join(format!("{stem}.log"))).map(|b| String::from_utf8_lossy(&b).into_owned()))
             .unwrap_or(out.output);
-        Ok((out.success, log))
+        Ok(Outcome { pdf: pdf.is_file(), errors: !out.success, log })
     };
 
-    let (mut ok, mut log) = pass()?;
-    if !ok || !full {
-        return Ok((ok, log));
+    let mut last = pass()?;
+    if !last.pdf || !full {
+        return Ok(last);
     }
     let bcf = build.join(format!("{stem}.bcf"));
     let bbl = build.join(format!("{stem}.bbl"));
@@ -992,15 +1007,15 @@ fn run_tex(
         }
     }
     let mut runs = 0;
-    while runs < 3 && (ran_bib && runs < 2 || needs_rerun(&log)) {
-        (ok, log) = pass()?;
+    while runs < 3 && (ran_bib && runs < 2 || needs_rerun(&last.log)) {
+        last = pass()?;
         runs += 1;
-        if !ok {
+        if !last.pdf {
             break;
         }
     }
-    log.push_str(&extra);
-    Ok((ok, log))
+    last.log.push_str(&extra);
+    Ok(last)
 }
 
 /// What the bibliography depends on: citation commands in the .aux files (or
@@ -1074,7 +1089,8 @@ fn run_tectonic(
     _full: bool,
     first_run: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(bool, String), RunError> {
+) -> Result<Outcome, RunError> {
+    let _ = std::fs::remove_file(build_tex.with_extension("pdf"));
     let mut cmd = Command::new(bin);
     // V1 interface. Not `--untrusted`: it also disables `-Z search-path`, which
     // `\input` of files next to the source needs. Shell escape stays off: it is
@@ -1085,6 +1101,7 @@ fn run_tectonic(
         .arg(build)
         .arg("-Z")
         .arg(format!("search-path={}", src_dir.display()))
+        .args(["-Z", "continue-on-errors"])
         .arg(build_tex);
     let cache = tectonic_cache();
     if let Some(dir) = &cache {
@@ -1095,7 +1112,8 @@ fn run_tectonic(
     // A newer compile still cancels this one immediately.
     let timeout = Duration::from_secs(if first_run { 900 } else { 300 });
     let out = run(cmd, cancelled, timeout)?;
-    Ok((out.success, out.output))
+    let errors = !out.success || out.output.lines().any(|l| l.starts_with("error: "));
+    Ok(Outcome { pdf: out.success, errors, log: out.output })
 }
 
 fn is_network_failure(out: &str) -> bool {
@@ -1342,7 +1360,7 @@ pub fn parse_tectonic_output(out: &str, ctx: &MapCtx) -> Vec<Diagnostic> {
         {
             continue;
         }
-        if severity == "warning" && (rest.starts_with("accessing absolute path") || rest.contains("may have changed") || rest.starts_with("failure fetching")) {
+        if severity == "warning" && (rest.starts_with("accessing absolute path") || rest.starts_with("errors were issued by the TeX engine, but were ignored") || rest.contains("may have changed") || rest.starts_with("failure fetching")) {
             continue;
         }
         if let Some((file, ln, msg)) = split_file_line(rest) {
@@ -1924,6 +1942,41 @@ Runaway argument?\n! File ended while scanning use of \\frac .\n\
             // Fixing it while typing (quick compile) gives a complete PDF again.
             let r = go(&good, false);
             assert!(r.ok && !r.diagnostics.iter().any(|d| d.message.contains("undefined")), "{engine}: {:#?}", r.diagnostics);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn errors_do_not_stop_the_pdf() {
+        let base = std::env::temp_dir().join(format!("nd-latex-goon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("lib")).unwrap();
+        let lib = base.join("lib").canonicalize().unwrap();
+        std::fs::write(lib.join("cv.tex"), "x").unwrap();
+        let cache = base.join("cache");
+        let jobs = LatexJobs::default();
+        // tikz loads xcolor, which clashes with the options given to color. Overleaf makes the PDF.
+        let doc = |body: &str| format!("\\documentclass{{article}}\n\\usepackage{{tikz}}\n\\usepackage[usenames,dvipsnames]{{color}}\n\\begin{{document}}\n\\section{{One}}\\label{{s1}} See \\ref{{s1}}.\n{body}\n\\end{{document}}\n");
+        for engine in test_engines() {
+            let go = |content: &str, full| {
+                compile(&jobs, CompileRequest { library_root: &lib, rel: "cv.tex", content, full, engine_setting: engine, cache_dir: &cache, choices: &[] }).unwrap()
+            };
+            let pdf = |r: &CompileResult| std::fs::read(output_pdf(&cache, &r.job).unwrap()).unwrap();
+            let r = go(&doc("text"), true);
+            assert!(!r.ok && r.updated && r.has_pdf, "{engine}: {r:#?}");
+            assert!(r.diagnostics.iter().any(|d| d.severity == "error" && d.message.contains("Option clash")), "{engine}: {:#?}", r.diagnostics);
+            assert!(!r.diagnostics.iter().any(|d| d.message.contains("undefined") || d.message.contains("ignored")), "{engine}: {:#?}", r.diagnostics);
+            assert!(output_synctex(&cache, &r.job).is_ok(), "{engine}");
+            // The PDF follows the text while typing, though the error is still there.
+            let before = pdf(&r);
+            let r = go(&doc("more\\newpage text"), false);
+            assert!(!r.ok && r.updated, "{engine}: {r:#?}");
+            let after = pdf(&r);
+            assert_ne!(after, before, "{engine}");
+            // Nothing can be made of this one: the last PDF stays, and is not said to be new.
+            let r = go("\\documentclass{article}\n\\begin{document}\n\\end{document}\n", true);
+            assert!(!r.ok && !r.updated && r.has_pdf, "{engine}: {r:#?}");
+            assert_eq!(pdf(&r), after, "{engine}");
         }
         let _ = std::fs::remove_dir_all(&base);
     }

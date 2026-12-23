@@ -1373,6 +1373,10 @@ NoteDeck doesn't calculate formulas. Open and save the file in Excel or LibreOff
 **A folder is missing in the file tree.**
 Hidden folders and tool folders (`node_modules`, `target`, `dist`, `build`, `venv`) are left out on purpose.
 
+**LaTeX lists errors, but there is a PDF.**
+As on Overleaf, NoteDeck goes on after an error when it can, and shows the PDF with the errors listed under the text.
+Parts of the PDF can be wrong until you correct them. When no PDF can be made, the last one stays.
+
 **LaTeX says "Compiling…" for a long time.**
 The first build downloads packages and needs the internet. Later builds are much faster.
 

@@ -2337,7 +2337,8 @@ pub fn pdf(title: &str, markdown: &str, images: Images, options: PdfOptions) -> 
         &crate::latex::LatexJobs::default(),
         crate::latex::CompileRequest { library_root: &library, rel: "doc.tex", content: &source, full: true, engine_setting: engine, cache_dir: &cache, choices: &[] },
     )?;
-    if !result.has_pdf {
+    // A PDF made in spite of errors can lack text, and nobody would see the errors here.
+    if !result.ok {
         let why = result.diagnostics.iter().find(|d| d.severity == "error").map_or("the LaTeX run failed", |d| d.message.trim());
         let hint = if source.contains("unicode-math}") { " If a formula is the cause, correct it or make the PDF without typeset formulas." } else { "" };
         return Err(format!("The PDF could not be made: {why}.{hint}").replace("..", "."));

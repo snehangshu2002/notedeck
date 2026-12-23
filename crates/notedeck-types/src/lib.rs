@@ -763,8 +763,10 @@ pub struct CompileResult {
     /// Engine that ran ("pdflatex", "tectonic", …).
     pub engine: String,
     pub ms: u64,
-    /// True when a PDF is available for this job (possibly from an earlier, successful run).
+    /// True when a PDF is available for this job (possibly from an earlier run).
     pub has_pdf: bool,
+    /// The PDF is from this run. With `ok` false it was made in spite of errors.
+    pub updated: bool,
     /// Library-relative path of the file that was compiled (differs from the
     /// open file when it names another with `% !TEX root`).
     pub main: String,
@@ -1048,7 +1050,7 @@ mod tests {
 
     #[test]
     fn latex_compile_result_round_trips() {
-        let json = r#"{"ok":false,"cancelled":false,"job":"j1","engine":"tectonic","ms":1200,"has_pdf":true,"main":"thesis/main.tex","redirected":false,"diagnostics":[{"severity":"error","path":"thesis/main.tex","file":"main.tex","line":12,"message":"Undefined control sequence."},{"severity":"warning","path":null,"file":"","line":null,"message":"Overfull hbox"}],"log":"...","notice":null,"stamp":0}"#;
+        let json = r#"{"ok":false,"cancelled":false,"job":"j1","engine":"tectonic","ms":1200,"has_pdf":true,"updated":true,"main":"thesis/main.tex","redirected":false,"diagnostics":[{"severity":"error","path":"thesis/main.tex","file":"main.tex","line":12,"message":"Undefined control sequence."},{"severity":"warning","path":null,"file":"","line":null,"message":"Overfull hbox"}],"log":"...","notice":null,"stamp":0}"#;
         let r: CompileResult = serde_json::from_str(json).unwrap();
         assert_eq!(r.diagnostics.len(), 2);
         assert_eq!(r.diagnostics[0].line, Some(12));

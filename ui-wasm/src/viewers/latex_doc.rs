@@ -349,7 +349,11 @@ impl Doc {
         let took = format!("{} compiled with {} in {:.1} s", base_name(&r.main), r.engine, r.ms as f64 / 1000.0);
         let n = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         if errors > 0 || !r.ok {
-            let old = if self.shown.borrow().is_some() { " The PDF is from the last build that worked." } else { "" };
+            let old = match (r.updated, self.shown.borrow().is_some()) {
+                (true, _) => " The PDF was made in spite of them, so parts of it can be wrong.",
+                (false, true) => " The PDF is from an earlier build.",
+                (false, false) => "",
+            };
             self.chip.fail(&n(errors.max(1), "error"), &format!("Go to the first error.{old}"));
         } else if warnings > 0 {
             self.chip.ok(&n(warnings, "warning"), &format!("{took}. Show the warnings."));
