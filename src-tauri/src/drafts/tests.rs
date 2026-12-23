@@ -97,11 +97,11 @@ fn a_sealed_draft_survives_later_writes_and_goes_with_a_save() {
 fn after_a_rename_a_save_or_discard_removes_the_draft() {
     let dir = fsutil::tests::temp_dir("drafts-rename-clear");
     let (_d, listed) = after_crash(&dir, |a| {
-        a.write(&draft("/a", "old.md", 1, "typed"), false).unwrap();
-        a.write(&draft("/a", "old.md", 2, "failed flush"), true).unwrap();
-        a.moved("/a", "old.md", "/a", "new.md").unwrap();
-        a.write(&draft("/a", "new.md", 3, "typed more"), false).unwrap();
-        a.clear("main", "/a", "new.md", "file", 4).unwrap();
+        a.write(&draft("/no-such-library", "old.md", 1, "typed"), false).unwrap();
+        a.write(&draft("/no-such-library", "old.md", 2, "failed flush"), true).unwrap();
+        a.moved("/no-such-library", "old.md", "/no-such-library", "new.md").unwrap();
+        a.write(&draft("/no-such-library", "new.md", 3, "typed more"), false).unwrap();
+        a.clear("main", "/no-such-library", "new.md", "file", 4).unwrap();
     });
     assert!(listed.is_empty(), "{:?}", texts(&listed));
 }

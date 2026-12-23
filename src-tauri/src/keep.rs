@@ -322,7 +322,7 @@ mod tests {
         assert_annotated(&conn, "sub/a.pdf");
         assert!(meta_sync::sidecar_path(&root, "sub/a.pdf", false).unwrap().is_file());
         assert!(all_trashed(&conn).unwrap().is_empty());
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
         fs::remove_dir_all(&trash).unwrap();
     }
 
@@ -369,7 +369,7 @@ mod tests {
         }
         assert_annotated(&conn2, "c.pdf");
         assert_annotated(&conn2, "z.pdf");
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
         fs::remove_dir_all(&other).unwrap();
     }
 }

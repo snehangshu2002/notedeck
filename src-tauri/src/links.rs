@@ -975,7 +975,7 @@ mod tests {
         assert_eq!(kept.of("ref.md"), [b"See [[old]].\n".to_vec()]);
         assert_eq!(kept.reasons("ref.md"), ["links"]);
         assert!(kept.keeper.take_notice().is_none());
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -994,7 +994,7 @@ mod tests {
         let told = keeper.take_notice().unwrap();
         assert!(told.contains("Links in 1 file was not updated: huge.md."), "{told}");
         assert!(told.contains("size limit"), "{told}");
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
         let _ = fs::remove_dir_all(&store); // a background prune may still be at work
     }
 
@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("ref.md")).unwrap(), "See [[old]].\n");
         assert!(kept.keeper.take_notice().unwrap().contains("Links in 2 files were not updated: huge.md, ref.md."));
         assert!(root.join("new.md").is_file());
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1041,7 +1041,7 @@ mod tests {
         rename("c", &other.keeper);
         let told = other.keeper.take_notice().unwrap();
         assert!(told.contains("saved") && told.contains("to-c.md."), "{told}");
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(rewrite_links_on_rename(&mut conn, &root, "old.md", "new.md", false, Some(&kept.keeper)).unwrap(), 0);
         assert!(kept.of("ref.md").is_empty());
         assert!(kept.keeper.take_notice().unwrap().contains("2 files"));
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[cfg(unix)]
@@ -1104,7 +1104,7 @@ mod tests {
         let kept = crate::history::testing::Kept::broken(&root);
         assert_eq!(rewrite_links_on_rename(&mut conn, &root, "img.png", "photo.png", false, Some(&kept.keeper)).unwrap(), 0);
         assert_eq!(intact(&conn), 0);
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1132,7 +1132,7 @@ mod tests {
         rewrite_links_on_rename(&mut conn, &root, "notes/n.md", "done/n.md", false, Some(&kept.keeper)).unwrap();
         assert_eq!(fs::read_to_string(root.join("done/n.md")).unwrap(), "![](../notes/assets/c.png) [[other]]\n");
         assert_eq!(fs::read_to_string(root.join("notes/other.md")).unwrap(), "see [n](../done/n.md)\n");
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(fs::read(root.join("latin1.md")).unwrap(), b"\xe9 ![](a.png)\n");
         let told = kept.keeper.take_notice().unwrap();
         assert!(told.contains("n.md") && told.contains("latin1.md"), "{told}");
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1170,7 +1170,7 @@ mod tests {
         mdlinks::rewrite_companion_links(&mut conn, &root, &moved, &kept.keeper, false);
         assert_eq!(db::get_file_note(&conn, "paper.pdf").unwrap(), "![](d/assets/a.png)");
         assert_eq!(kept.note_of("paper.pdf"), [b"![](assets/a.png)".to_vec()]);
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1199,7 +1199,7 @@ mod tests {
                 assert_eq!(now, "new ![](b.png)");
                 assert_eq!(kept.note_of("paper.pdf"), [b"new ![](a.png)".to_vec(), b"old".to_vec()]);
             }
-            fs::remove_dir_all(&root).unwrap();
+            let _ = fs::remove_dir_all(&root); // Windows: the index is still open
         }
     }
 }

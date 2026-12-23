@@ -652,6 +652,7 @@ fn keeping_in_google_unlinks_for_good() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn what_cannot_be_seen_is_not_gone() {
     // A trashed or absent note.
     let (rig, id, block) = sent("- [ ] Pay rent");
@@ -1372,6 +1373,7 @@ fn sending_a_line_whose_note_vanished_adopts_the_old_link() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn sending_is_refused_while_the_old_home_cannot_be_looked_at() {
     let rig = Rig::new();
     rig.write("a/n.md", "- [ ] one ^mine\n");
@@ -1384,6 +1386,7 @@ fn sending_is_refused_while_the_old_home_cannot_be_looked_at() {
 
 /// 3: a library folder moved on disk and added again.
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_moved_library_is_found_again_when_the_match_is_unique() {
     for copies in [1, 2] {
         let (rig, id, block) = sent("- [ ] Pay rent");
@@ -1410,6 +1413,7 @@ fn a_moved_library_is_found_again_when_the_match_is_unique() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_link_that_cannot_be_found_is_shown_and_can_be_removed() {
     // The library was removed from NoteDeck.
     let (rig, _, _) = sent("- [ ] Pay rent");
@@ -1490,6 +1494,7 @@ fn a_stale_answer_is_refused_for_every_kind() {
 
 /// 5: a library that can't be looked at may hold the line.
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn nothing_is_gone_while_a_library_is_missing() {
     let (rig, _, block) = sent("- [ ] Pay rent");
     rig.write("b/m.md", &format!("- [ ] Pay rent ^{block}\n"));
@@ -2006,6 +2011,7 @@ fn a_line_that_lost_its_id_is_not_reported_as_gone() {
 
 /// 5
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_library_that_is_missing_at_start_holds_nothing_up_and_is_taken_when_it_appears() {
     let rig = Rig::new();
     fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();
@@ -2267,6 +2273,7 @@ fn a_line_that_cannot_take_its_id_back_is_said() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows does not rename a folder whose index is open")]
 fn a_line_looked_for_while_a_library_is_missing_is_said() {
     let (rig, _, _) = sent("- [ ] Pay rent");
     fs::rename(rig.tmp.join("b"), rig.tmp.join("away")).unwrap();

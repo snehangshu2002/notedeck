@@ -343,6 +343,7 @@ fn another_account_is_refused_while_one_is_connected() {
     assert!(rig.keyring.get(&token_key("100")).unwrap().is_some());
     assert_eq!(rig.keyring.get(&token_key("200")), Ok(None));
     // After a disconnect the other account can sign in, and finds nothing of the first.
+    drop(store); // Windows does not delete an open file.
     google.disconnect().unwrap();
     google.connect(BOTH, &browser).unwrap();
     let store = Store::existing(&rig.dir.join("google")).unwrap().unwrap();

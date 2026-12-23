@@ -1362,7 +1362,7 @@ mod tests {
         assert_eq!(db::all_indexed_paths(&conn).unwrap().len(), 3, "it is there by name");
         assert_eq!(db::search(&conn, 1, "words", 9).unwrap().len(), 2);
         drop(conn);
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 
     #[test]
@@ -1378,7 +1378,7 @@ mod tests {
         assert_eq!(db::get_file_note(&conn, "b.txt").unwrap(), "mine");
         assert_eq!(db::get_file_note(&conn, "a.txt").unwrap(), "");
         drop(conn);
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;

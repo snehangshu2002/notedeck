@@ -775,6 +775,6 @@ mod tests {
         assert!(kept.of("note.md").is_empty() && kept.of("paper.pdf").is_empty());
         set("note.md", "b");
         assert_eq!(kept.of("note.md"), [old.as_bytes().to_vec()]);
-        fs::remove_dir_all(&root).unwrap();
+        let _ = fs::remove_dir_all(&root); // Windows: the index is still open
     }
 }

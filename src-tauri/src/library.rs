@@ -486,7 +486,6 @@ Write here. Inline math: $e^{{i\pi}} + 1 = 0$.
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_cannot_go_into_itself() {
         let dir = crate::fsutil::tests::temp_dir("into-itself");
@@ -501,6 +500,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn names_that_differ_in_case_are_different_files() {
         let dir = crate::fsutil::tests::temp_dir("case");
