@@ -540,6 +540,12 @@ impl Google {
         &self.dir
     }
 
+    /// Whether an account may be signed in: the file of the Google data is there. No more than
+    /// one look at the disk, for the threads that sleep while nobody is connected.
+    pub fn has_data(&self) -> bool {
+        store::Store::file_in(&self.dir).exists()
+    }
+
     /// Revoke, then delete the Google data and the token. What is local goes even when Google
     /// can't be told; the result then says what is left to do.
     pub fn disconnect(&self) -> Result<GoogleDisconnected, Error> {
@@ -766,6 +772,8 @@ pub async fn google_connect(app: AppHandle, google: State<'_, Managed>, parts: G
     let handle = app.clone();
     blocking(&google, move |g| g.connect(parts, &|url| open_browser(&handle, url))).await?;
     app.state::<engine::Engine>().request();
+    crate::reminders::wake();
+    crate::desktop::signed_in_to_google(&app);
     Ok(())
 }
 

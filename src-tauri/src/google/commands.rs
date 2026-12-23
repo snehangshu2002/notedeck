@@ -52,7 +52,7 @@ fn sync(app: &AppHandle, env: &Env) {
 
 /// One turn of the calendar's own thread.
 pub(super) fn calendar_step(engine: &Engine, google: &Google, holds: &dyn Fn() -> bool) {
-    if engine.wait_calendar(holds) {
+    if engine.wait_calendar(|| google.has_data(), holds) {
         if let Err(e) = engine.sync_calendar(google, false) {
             eprintln!("google calendar: {e}");
         }
@@ -77,7 +77,7 @@ pub fn start(app: AppHandle) {
         for root in engine.take_returned(&app.state::<AppState>()) {
             crate::commands::activate_root(&app, &root);
         }
-        if engine.wait(&app.state::<AppState>(), || db::now() as u64, || desktop::holds_app_lock(&app)) {
+        if engine.wait(&app.state::<AppState>(), || db::now() as u64, || google.has_data(), || desktop::holds_app_lock(&app)) {
             with_env(&app, &google, |env| {
                 if let Err(e) = engine.sync_all(env) {
                     eprintln!("google sync: {e}");
@@ -85,6 +85,11 @@ pub fn start(app: AppHandle) {
             });
         }
     });
+}
+
+/// Whether somebody is connected, or was. One look at the disk.
+pub fn has_account(app: &AppHandle) -> bool {
+    app.state::<Managed>().get().is_ok_and(|g| g.has_data())
 }
 
 /// Mark the linked tasks of a list. For someone who never connected this is one file check.

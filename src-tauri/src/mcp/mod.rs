@@ -538,7 +538,9 @@ fn change_settings(c: &mut Config, enabled: Option<bool>, run_code: Option<bool>
 }
 
 #[tauri::command]
-pub fn set_mcp(state: State<AppState>, enabled: Option<bool>, run_code: Option<bool>, access: Option<AccessChange>) -> R<()> {
+pub fn set_mcp(app: tauri::AppHandle, state: State<AppState>, enabled: Option<bool>, run_code: Option<bool>, access: Option<AccessChange>) -> R<()> {
     change_settings(&mut lock(&state.config), enabled, run_code, access)?;
-    state.save_config()
+    let saved = state.save_config();
+    crate::desktop::settings_changed(&app);
+    saved
 }

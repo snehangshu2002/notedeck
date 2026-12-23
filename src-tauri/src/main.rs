@@ -114,6 +114,8 @@ fn main() {
             // After `desktop::start`, which takes the app lock it asks about.
             google::commands::start(app.handle().clone());
             reminders::start(app.handle().clone());
+            // Watching starts now; the full indexes wait until the window shows its content.
+            indexer::hold_until_ui_is_up();
             for root in roots {
                 if remote::is_remote(&root.path) || std::path::Path::new(&root.path).is_dir() {
                     commands::activate_root(app.handle(), &root);
@@ -323,6 +325,7 @@ fn main() {
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
+        commands::ui_ready,
         debug_log,
     ]);
 
@@ -519,6 +522,7 @@ fn main() {
         mcp::mcp_setup,
         mcp::set_mcp,
         commands::reindex,
+        commands::ui_ready,
     ]);
 
     let app = builder

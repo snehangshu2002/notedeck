@@ -29,18 +29,69 @@ fn build_stem(name: &str) -> Option<&str> {
         .map(|e| &name[..name.len() - e.len() - 1])
 }
 
-/// `nodes` without LaTeX build files, in every folder.
-pub fn without_build_files(nodes: Vec<Node>) -> Vec<Node> {
+thread_local! {
+    /// The number of the last tag edit of the open file.
+    static TAG_EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The entries of one folder without the files a LaTeX build leaves beside its source.
+pub fn without_build_files(nodes: &[Node]) -> impl Iterator<Item = &Node> {
     let sources: std::collections::HashSet<String> =
         nodes.iter().filter(|n| n.kind == "latex").filter_map(|n| n.name.rsplit_once('.').map(|(s, _)| s.to_string())).collect();
-    nodes
-        .into_iter()
-        .filter(|n| n.is_dir || !build_stem(&n.name).is_some_and(|s| sources.contains(s)))
-        .map(|mut n| {
-            n.children = n.children.map(without_build_files);
-            n
-        })
-        .collect()
+    nodes.iter().filter(move |n| n.is_dir || !build_stem(&n.name).is_some_and(|s| sources.contains(s)))
+}
+
+/// What the sidebar and the folder page show of a tree. A folder whose name contains every word
+/// of the filter keeps everything inside; else only the matches and the folders to them stay.
+pub struct Shown<'a> {
+    pub hide_build: bool,
+    /// Lower-cased words of the file filter.
+    pub words: &'a [String],
+}
+
+impl Shown<'_> {
+    fn matches(&self, name: &str) -> bool {
+        if self.words.is_empty() {
+            return true;
+        }
+        let name = name.to_lowercase();
+        self.words.iter().all(|w| name.contains(w.as_str()))
+    }
+
+    fn visible<'n>(&self, nodes: &'n [Node]) -> Box<dyn Iterator<Item = &'n Node> + 'n> {
+        if self.hide_build {
+            Box::new(without_build_files(nodes))
+        } else {
+            Box::new(nodes.iter())
+        }
+    }
+
+    fn has_match(&self, nodes: &[Node]) -> bool {
+        self.visible(nodes).any(|n| self.matches(&n.name) || n.children.as_deref().is_some_and(|c| self.has_match(c)))
+    }
+
+    /// The shown entries of the folder `path` in a library's tree.
+    pub fn entries<'n>(&self, tree: &'n [Node], path: &str) -> Vec<&'n Node> {
+        // Inside a folder that matches, nothing is filtered out.
+        let inside = !path.is_empty() && !self.words.is_empty() && path.split('/').any(|part| self.matches(part));
+        let nodes = crate::state::children_of(Some(tree), path).unwrap_or_default();
+        self.visible(nodes)
+            .filter(|n| inside || self.matches(&n.name) || n.children.as_deref().is_some_and(|c| self.has_match(c)))
+            .collect()
+    }
+
+    /// Files shown below these entries of one folder.
+    pub fn count(&self, nodes: &[Node], inside: bool) -> usize {
+        self.visible(nodes)
+            .map(|n| {
+                let all = inside || self.matches(&n.name);
+                match n.children.as_deref() {
+                    Some(c) if n.is_dir => self.count(c, all),
+                    _ => usize::from(!n.is_dir && all),
+                }
+            })
+            .sum()
+    }
 }
 
 /// `base`, or `base 2`, `base 3` … if one of `taken` (lower-cased names, without extension)
@@ -84,7 +135,7 @@ impl Store {
         let Some(stem) = build_stem(base_name(path)) else { return false };
         ["tex", "ltx", "latex"].iter().any(|e| {
             let src = format!("{stem}.{e}");
-            self.find_node(root, &if dir.is_empty() { src } else { format!("{dir}/{src}") }).is_some()
+            self.node_info(root, &if dir.is_empty() { src } else { format!("{dir}/{src}") }).is_some()
         })
     }
 
@@ -204,7 +255,7 @@ impl Store {
                 items.push(CtxItem::new(if fav { "Remove from favorites" } else { "Add to favorites" }, "star", move || {
                     let p = p.clone();
                     spawn(async move {
-                        if let Ok(on) = invoke::<_, bool>("toggle_favorite", &json!({"root": r, "path": p})).await {
+                        if let Ok(on) = crate::tauri::toggle_favorite(r, &p).await {
                             toast(if on { "Added to favorites" } else { "Removed from favorites" }, "info");
                             self.load_overview().await;
                             if self.is_current(r, &p) {
@@ -424,12 +475,12 @@ impl Store {
 
     /// Lower-cased names (without extension) in folder `dir`.
     fn names_in(self, root: u32, dir: &str) -> Vec<String> {
-        self.find_node(root, dir)
-            .and_then(|n| n.children)
-            .unwrap_or_default()
-            .iter()
-            .map(|n| if n.is_dir { n.name.as_str() } else { n.name.rsplit_once('.').map_or(n.name.as_str(), |(s, _)| s) }.to_lowercase())
-            .collect()
+        self.with_children(root, dir, |c| {
+            c.unwrap_or_default()
+                .iter()
+                .map(|n| if n.is_dir { n.name.as_str() } else { n.name.rsplit_once('.').map_or(n.name.as_str(), |(s, _)| s) }.to_lowercase())
+                .collect()
+        })
     }
 
     pub async fn new_note(self, root: u32, parent: &str) {
@@ -547,19 +598,34 @@ impl Store {
 
     pub async fn save_tags(self, root: u32, path: &str, tags: Vec<String>) {
         let tags: Vec<String> = tags.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-        if let Err(e) = invoke::<_, Vec<String>>("set_tags", &json!({"root": root, "path": path, "tags": tags})).await {
-            toast_err(e);
-            return;
-        }
-        self.load_overview().await;
+        // Shown at once: the next edit starts from the list on screen, not from the one before.
         if self.is_current(root, path) {
-            self.load_meta(root, path);
+            self.meta.update(|m| m.tags = tags.clone());
+        }
+        let seq = TAG_EDITS.get() + 1;
+        TAG_EDITS.set(seq);
+        let stored = crate::tauri::set_tags(root, path, &tags).await;
+        // While a newer edit waits, the list on screen is ahead of the stored one.
+        let newest = seq == TAG_EDITS.get() && self.is_current(root, path);
+        match stored {
+            Ok(tags) => {
+                if newest {
+                    self.meta.update(|m| m.tags = tags);
+                }
+                self.load_overview().await;
+            }
+            Err(e) => {
+                toast_err(e);
+                if newest {
+                    self.load_meta(root, path);
+                }
+            }
         }
     }
 
     pub async fn toggle_favorite_current(self) {
         let Some(Current::Entry { root, path, .. }) = self.current.get_untracked() else { return };
-        if let Ok(on) = invoke::<_, bool>("toggle_favorite", &json!({"root": root, "path": path})).await {
+        if let Ok(on) = crate::tauri::toggle_favorite(root, &path).await {
             self.meta.update(|m| m.favorite = on);
             self.load_overview().await;
         }
@@ -636,7 +702,7 @@ impl Store {
     }
 
     pub async fn rename_entry(self, root: u32, path: &str) {
-        let is_dir = self.find_node(root, path).is_some_and(|n| n.is_dir);
+        let is_dir = self.node_info(root, path).is_some_and(|n| n.is_dir);
         let mut field = Field::text("v", "Name", base_name(path));
         if !is_dir {
             field = field.file_name();
@@ -683,7 +749,7 @@ impl Store {
                 self.load_tree(root).await;
                 if moved {
                     if let Some(Current::Entry { path: cp, is_dir, .. }) = self.current.get_untracked() {
-                        if let Some(n) = self.find_node(root, &cp) {
+                        if let Some(n) = self.node_info(root, &cp) {
                             self.current.update(|c| {
                                 if let Some(Current::Entry { kind, .. }) = c {
                                     *kind = n.kind.clone();
@@ -870,4 +936,55 @@ const SSH_RECENTS: usize = 6;
 
 pub fn ssh_recents() -> Vec<SshRecent> {
     storage_get("ndSshRecent").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(path: &str, children: Option<Vec<Node>>) -> Node {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        let kind = match (&children, name.rsplit_once('.')) {
+            (Some(_), _) => "folder",
+            (None, Some((_, "tex"))) => "latex",
+            _ => "text",
+        };
+        Node { name, path: path.into(), is_dir: children.is_some(), kind: kind.into(), size: 1, modified: 1, children }
+    }
+
+    fn names<'a>(n: Vec<&'a Node>) -> Vec<&'a str> {
+        n.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    #[test]
+    fn what_the_tree_shows_folder_by_folder() {
+        let tree = vec![
+            node("Paper", Some(vec![node("Paper/main.tex", None), node("Paper/main.aux", None), node("Paper/fig", Some(vec![node("Paper/fig/plot.txt", None)]))])),
+            node("Other", Some(vec![node("Other/main.aux", None)])),
+            node("plot notes.txt", None),
+        ];
+        let all = Shown { hide_build: false, words: &[] };
+        assert_eq!(names(all.entries(&tree, "")), ["Paper", "Other", "plot notes.txt"]);
+        assert_eq!(all.count(&tree, false), 5);
+        // Build files go only where their source is beside them.
+        let hidden = Shown { hide_build: true, words: &[] };
+        assert_eq!(names(hidden.entries(&tree, "Paper")), ["main.tex", "fig"]);
+        assert_eq!(names(hidden.entries(&tree, "Other")), ["main.aux"]);
+        assert_eq!(hidden.count(&tree, false), 4);
+
+        let words = vec!["plot".to_string()];
+        let filtered = Shown { hide_build: true, words: &words };
+        assert_eq!(names(filtered.entries(&tree, "")), ["Paper", "plot notes.txt"], "the folders on the way stay");
+        assert_eq!(names(filtered.entries(&tree, "Paper")), ["fig"]);
+        assert_eq!(names(filtered.entries(&tree, "Paper/fig")), ["plot.txt"]);
+        assert_eq!(filtered.count(&tree, false), 2);
+
+        // A folder that matches keeps everything inside, at every depth.
+        let words = vec!["paper".to_string()];
+        let filtered = Shown { hide_build: true, words: &words };
+        assert_eq!(names(filtered.entries(&tree, "")), ["Paper"]);
+        assert_eq!(names(filtered.entries(&tree, "Paper")), ["main.tex", "fig"]);
+        assert_eq!(names(filtered.entries(&tree, "Paper/fig")), ["plot.txt"]);
+        assert_eq!(filtered.count(&tree, false), 2);
+    }
 }

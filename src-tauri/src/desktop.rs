@@ -3,11 +3,14 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use notedeck_types::daily::{CaptureNotice, Expanded, NoteRef, Template};
 use notedeck_types::{Config, Root};
+use notify_debouncer_mini::notify::{self, EventKind, RecursiveMode, Watcher};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
@@ -24,6 +27,11 @@ type R<T> = Result<T, String>;
 const CAPTURE_WINDOW: &str = "capture";
 /// How long a text that could not be added waits before the next try.
 const RETRY: Duration = Duration::from_secs(30);
+/// How often to look when the folder can't be watched or the lock can't be waited for.
+const FALLBACK: Duration = Duration::from_secs(3);
+/// From a change in the capture folder to looking at it: the process that wrote a text there
+/// for itself takes it first.
+const SETTLE: Duration = Duration::from_millis(200);
 
 pub struct Captures {
     dir: std::path::PathBuf,
@@ -31,6 +39,116 @@ pub struct Captures {
     lock: Mutex<Option<File>>,
     /// One processing run at a time; holds why each waiting file waits.
     failed: Mutex<HashMap<String, (Instant, String)>>,
+    /// Wakes the thread that takes captures in.
+    signal: Sender<Signal>,
+}
+
+impl Captures {
+    fn wake(&self) {
+        let _ = self.signal.send(Signal::Changed);
+    }
+}
+
+/// What can wake the thread of the capture folder.
+enum Signal {
+    /// Something in the folder, or a setting, changed.
+    Changed,
+    /// The waiting for the app lock is over. `None`: it can't be waited for.
+    Locked(Option<File>),
+    #[cfg(test)]
+    Stop,
+}
+
+/// What the thread is left with after a look.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Waits {
+    /// Until a failed text is tried again.
+    retry: Option<Duration>,
+    /// AI access is wanted, but its door could not be opened.
+    door_closed: bool,
+}
+
+/// How long to sleep when nothing wakes the thread. `None`: until something does.
+fn next_wait(waits: Waits, watching: bool, lock_to_poll: bool) -> Option<Duration> {
+    let door = waits.door_closed.then_some(RETRY);
+    let fallback = (!watching || lock_to_poll).then_some(FALLBACK);
+    [waits.retry, door, fallback].into_iter().flatten().min()
+}
+
+/// Until the first of the waiting texts is due again. `None` when nothing waits.
+fn retry_in(waiting: &[String], failed: &HashMap<String, (Instant, String)>) -> Option<Duration> {
+    let left = |name: &String| failed.get(name).map_or(RETRY, |(at, _)| RETRY.saturating_sub(at.elapsed()));
+    // Never at once: a look that could do nothing must not repeat without a pause.
+    waiting.iter().map(left).min().map(|d| d.max(Duration::from_secs(1)))
+}
+
+/// A change that a look has to follow. Reading is not one, and neither is what is gone again.
+fn matters(event: &notify::Event) -> bool {
+    let ours = |p: &Path| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        (name == "show" || name == "google" || (name.ends_with(".json") && !name.starts_with('.'))) && p.exists()
+    };
+    event.need_rescan() || (!matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|p| ours(p)))
+}
+
+fn watch(dir: &Path, signal: Sender<Signal>) -> notify::Result<notify::RecommendedWatcher> {
+    std::fs::create_dir_all(dir).map_err(notify::Error::io)?;
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // After an error something may have been missed, so look.
+        if event.as_ref().map_or(true, matters) {
+            let _ = signal.send(Signal::Changed);
+        }
+    })?;
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    Ok(watcher)
+}
+
+fn wait_for_lock(dir: &Path, signal: Sender<Signal>) {
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = signal.send(Signal::Locked(spool::app_lock_wait(&dir)));
+    });
+}
+
+/// Sleep until there is something to take in, and `look` then. `owned`: this process holds the
+/// app lock. `look` gets the lock when it is won later, and whether this process holds it.
+fn attend(dir: &Path, signal: Sender<Signal>, wake: Receiver<Signal>, mut owned: bool, mut look: impl FnMut(Option<File>, bool) -> Waits) {
+    // Watched before the first look, so that nothing written in between is missed.
+    let watcher = watch(dir, signal.clone()).map_err(|e| eprintln!("capture: cannot watch {}, looking every few seconds: {e}", dir.display()));
+    if !owned {
+        wait_for_lock(dir, signal);
+    }
+    let mut poll_lock = false;
+    let mut won = None;
+    loop {
+        let waits = look(won.take(), owned);
+        let woken = match next_wait(waits, watcher.is_ok(), !owned && poll_lock) {
+            None => wake.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(limit) => wake.recv_timeout(limit),
+        };
+        let mut next = match woken {
+            Ok(s) => Some(s),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if matches!(next, Some(Signal::Changed)) {
+            std::thread::sleep(SETTLE);
+        }
+        // One look answers everything that has piled up.
+        while let Some(s) = next.take().or_else(|| wake.try_recv().ok()) {
+            match s {
+                Signal::Changed => {}
+                Signal::Locked(Some(f)) => (won, owned) = (Some(f), true),
+                Signal::Locked(None) => poll_lock = true,
+                #[cfg(test)]
+                Signal::Stop => return,
+            }
+        }
+        if !owned && poll_lock {
+            won = spool::app_lock(dir);
+            owned = won.is_some();
+        }
+    }
 }
 
 fn config_of(state: &AppState) -> Config {
@@ -100,38 +218,71 @@ pub fn holds_app_lock(app: &AppHandle) -> bool {
 pub fn start(app: &AppHandle, show_window: bool) -> R<()> {
     let config_dir = crate::state::AppDirs::of(app)?.config;
     let dir = spool::dir(&config_dir);
-    let lock = Mutex::new(spool::app_lock(&dir));
-    app.manage(Captures { dir, lock, failed: Mutex::default() });
+    let lock = spool::app_lock(&dir);
+    let owned = lock.is_some();
+    let (signal, wake) = channel();
+    app.manage(Captures { dir: dir.clone(), lock: Mutex::new(lock), failed: Mutex::default(), signal: signal.clone() });
     let app = app.clone();
     std::thread::spawn(move || {
         if show_window {
             open_window(&app);
         }
-        loop {
-            let captures = app.state::<Captures>();
-            let mine = {
-                let mut lock = captures.lock.lock().unwrap_or_else(|e| e.into_inner());
-                // Another instance held it: take over when that one ends.
-                if lock.is_none() {
-                    *lock = spool::app_lock(&captures.dir);
-                }
-                lock.is_some()
-            };
-            if mine {
-                crate::mcp::link::tend(&app, &config_dir);
-                if spool::take_window_request(&captures.dir) {
-                    open_window(&app);
-                }
-                if !spool::list(&captures.dir).is_empty() {
-                    if let Err(e) = drain(&app, None) {
-                        eprintln!("capture: {e}");
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(700));
-        }
+        attend(&dir, signal, wake, owned, |won, owned| look(&app, &config_dir, won, owned));
     });
     Ok(())
+}
+
+/// One look at what there is to do. Only the NoteDeck that holds the app lock does any of it.
+fn look(app: &AppHandle, config_dir: &Path, won: Option<File>, owned: bool) -> Waits {
+    let captures = app.state::<Captures>();
+    let wake_google = || {
+        app.state::<crate::google::engine::Engine>().wake_up();
+        crate::reminders::wake();
+    };
+    if let Some(lock) = won {
+        // Not locked while waiting for it: `holds_app_lock` takes this mutex.
+        *captures.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(lock);
+        wake_google();
+    }
+    if !owned {
+        return Waits::default();
+    }
+    let door_closed = crate::mcp::link::tend(app, config_dir);
+    if spool::take_window_request(&captures.dir) {
+        open_window(app);
+    }
+    if spool::take_google_news(&captures.dir) {
+        wake_google();
+    }
+    let due = {
+        let failed = captures.failed.lock().unwrap_or_else(|e| e.into_inner());
+        spool::list(&captures.dir).iter().any(|n| failed.get(n).is_none_or(|(at, _)| at.elapsed() >= RETRY))
+    };
+    if due {
+        if let Err(e) = drain(app, None) {
+            eprintln!("capture: {e}");
+        }
+    }
+    let waiting = spool::list(&captures.dir);
+    let mut failed = captures.failed.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|name, _| waiting.contains(name));
+    Waits { retry: retry_in(&waiting, &failed), door_closed }
+}
+
+/// Something this thread looks after may have changed (the AI access setting).
+pub fn settings_changed(app: &AppHandle) {
+    if let Some(captures) = app.try_state::<Captures>() {
+        captures.wake();
+    }
+}
+
+/// This process signed in to Google. The one that syncs and reminds may be another.
+pub fn signed_in_to_google(app: &AppHandle) {
+    if let Some(captures) = app.try_state::<Captures>() {
+        if let Err(e) = spool::tell_google(&captures.dir) {
+            eprintln!("google: {e}");
+        }
+    }
 }
 
 /// Show the quick capture window. Not to be called on the main thread (Windows deadlocks).
@@ -332,7 +483,11 @@ pub async fn set_daily_setting(app: AppHandle, key: String, value: String) -> R<
         let state = app.state::<AppState>();
         set_setting(&mut state.config.lock().unwrap_or_else(|e| e.into_inner()), &key, &value)?;
         // What waits may fit the new setting.
-        app.state::<Captures>().failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let captures = app.state::<Captures>();
+        captures.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        captures.wake();
+        // The reminders may have something to wake up for now.
+        crate::reminders::wake();
         state.save_config()
     })
     .await
@@ -376,6 +531,118 @@ pub async fn capture_status(app: AppHandle) -> R<Vec<CaptureNotice>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsutil::tests::temp_dir;
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// `attend` on a thread of its own; what each look saw comes back on the channel.
+    fn attending<T: Send + 'static>(
+        dir: &Path,
+        owned: bool,
+        mut look: impl FnMut(Option<File>, bool) -> (T, Waits) + Send + 'static,
+    ) -> (Sender<Signal>, Receiver<T>, std::thread::JoinHandle<()>) {
+        let (signal, wake) = channel();
+        let (saw, seen) = channel();
+        let (dir, tx) = (dir.to_path_buf(), signal.clone());
+        let thread = std::thread::spawn(move || {
+            attend(&dir, tx, wake, owned, |won, owned| {
+                let (what, waits) = look(won, owned);
+                let _ = saw.send(what);
+                waits
+            })
+        });
+        (signal, seen, thread)
+    }
+
+    fn stop(signal: Sender<Signal>, thread: std::thread::JoinHandle<()>) {
+        signal.send(Signal::Stop).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn what_another_process_leaves_is_noticed_without_a_timer() {
+        let d = temp_dir("attend");
+        // Asked before the app started.
+        spool::ask_window(&d).unwrap();
+        let dir = d.clone();
+        let (signal, seen, thread) = attending(&d, true, move |_, _| {
+            let found = (spool::take_window_request(&dir), spool::list(&dir).len(), spool::take_google_news(&dir));
+            (found, Waits::default())
+        });
+        assert_eq!(seen.recv_timeout(SOON).unwrap(), (true, 0, false));
+        assert!(seen.recv_timeout(Duration::from_millis(1500)).is_err(), "asleep");
+        // Looks until one finds what was written: a watcher may report it more than once.
+        let find = |want: (bool, usize, bool)| {
+            let began = Instant::now();
+            while seen.recv_timeout(SOON).expect("not noticed") != want {}
+            began.elapsed()
+        };
+        spool::add(&d, &Entry { text: "one".into(), time: 1, pending: None }).unwrap();
+        assert!(find((false, 1, false)) < Duration::from_secs(2));
+        spool::ask_window(&d).unwrap();
+        find((true, 1, false));
+        spool::tell_google(&d).unwrap();
+        find((false, 1, true));
+        while seen.recv_timeout(Duration::from_millis(800)).is_ok() {}
+        // Lock files and what is read are nothing to wake up for.
+        std::fs::read(d.join(spool::list(&d).remove(0))).unwrap();
+        std::fs::write(d.join("drain.lock"), b"").unwrap();
+        assert!(seen.recv_timeout(Duration::from_millis(800)).is_err());
+        stop(signal, thread);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_app_takes_over_when_the_one_with_the_lock_ends() {
+        let d = temp_dir("takeover");
+        let held = spool::app_lock(&d).unwrap();
+        let mut lock = None;
+        let (signal, seen, thread) = attending(&d, false, move |won, owned| {
+            let got = won.is_some();
+            lock = lock.take().or(won);
+            ((got, owned), Waits::default())
+        });
+        assert_eq!(seen.recv_timeout(SOON).unwrap(), (false, false));
+        assert!(seen.recv_timeout(Duration::from_millis(800)).is_err(), "no polling meanwhile");
+        drop(held);
+        assert_eq!(seen.recv_timeout(SOON).unwrap(), (true, true));
+        assert!(spool::app_lock(&d).is_none(), "it is held now");
+        stop(signal, thread);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_timer_runs_only_while_something_waits_for_it() {
+        let idle = Waits::default();
+        assert_eq!(next_wait(idle, true, false), None, "no timer when idle");
+        assert_eq!(next_wait(idle, false, false), Some(FALLBACK), "no watcher");
+        assert_eq!(next_wait(idle, true, true), Some(FALLBACK), "no way to wait for the lock");
+        assert_eq!(next_wait(Waits { door_closed: true, ..idle }, true, false), Some(RETRY));
+        let second = Duration::from_secs(1);
+        assert_eq!(next_wait(Waits { retry: Some(second), door_closed: true }, false, false), Some(second));
+
+        let mut failed = HashMap::new();
+        assert_eq!(retry_in(&[], &failed), None);
+        failed.insert("a".to_string(), (Instant::now(), "no".to_string()));
+        let left = retry_in(&["a".to_string()], &failed).unwrap();
+        assert!(left > RETRY - second && left <= RETRY);
+        failed.insert("b".to_string(), (Instant::now().checked_sub(RETRY).unwrap_or_else(Instant::now), "no".to_string()));
+        assert!(retry_in(&["a".to_string(), "b".to_string()], &failed).unwrap() >= second);
+
+        // A look that asks to be woken again is, and then sleeps.
+        let d = temp_dir("retry");
+        let mut looks = 0;
+        let (signal, seen, thread) = attending(&d, true, move |_, _| {
+            looks += 1;
+            (looks, Waits { retry: (looks < 3).then_some(Duration::from_millis(100)), door_closed: false })
+        });
+        for n in 1..=3 {
+            assert_eq!(seen.recv_timeout(SOON).unwrap(), n);
+        }
+        assert!(seen.recv_timeout(Duration::from_millis(800)).is_err());
+        stop(signal, thread);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn settings_are_checked() {

@@ -196,15 +196,20 @@ pub fn FolderDbView(
     let error_msg: RwSignal<Option<String>> = RwSignal::new(None);
 
     let fp_eff = folder_path.clone();
+    let asked_last = StoredValue::new(0u64);
     Effect::new(move |_| {
         let _tick = reload_tick.get();
         // Files added, renamed or deleted meanwhile.
         store.trees.track();
+        store.index_rev.track();
         let inc = subfolders.get();
         let tag = filter_tag.get();
         let sb = sort_by.get();
         let dir = if sort_asc.get() { "asc" } else { "desc" };
         let fp = fp_eff.clone();
+        // Answers can arrive out of order: only the newest question's counts.
+        let asked = asked_last.get_value() + 1;
+        asked_last.set_value(asked);
         spawn(async move {
             let q = FolderViewQuery {
                 root,
@@ -215,7 +220,11 @@ pub fn FolderDbView(
                 sort_by: Some(sb.as_str()),
                 sort_dir: Some(dir),
             };
-            match query_folder_view(&q).await {
+            let answer = query_folder_view(&q).await;
+            if asked_last.try_get_value() != Some(asked) {
+                return;
+            }
+            match answer {
                 Ok(res) => {
                     error_msg.set(None);
                     data.set(Some(res));

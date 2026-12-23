@@ -1826,8 +1826,70 @@ fn a_due_round_waits_for_whoever_holds_the_lock() {
     engine.indexed(1);
     engine.indexed(2);
     engine.request();
-    assert!(!engine.wait(&rig.state, || 1000, || false));
-    assert!(engine.wait(&rig.state, || 1002, || true));
+    assert!(!engine.wait(&rig.state, || 1000, || true, || false));
+    assert!(engine.wait(&rig.state, || 1002, || true, || true));
+}
+
+/// Calls `wait` on a thread of its own and tells when each call returns.
+fn waiting_thread<'a>(
+    scope: &'a std::thread::Scope<'a, '_>,
+    work: impl Fn() -> bool + Send + 'a,
+    calls: usize,
+) -> std::sync::mpsc::Receiver<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    scope.spawn(move || {
+        for _ in 0..calls {
+            let _ = tx.send(work());
+        }
+    });
+    rx
+}
+
+#[test]
+fn without_an_account_the_sync_sleeps_until_something_is_asked() {
+    let rig = Rig::new();
+    let engine = Engine::default();
+    let connected = std::sync::atomic::AtomicBool::new(false);
+    let is_connected = || connected.load(std::sync::atomic::Ordering::SeqCst);
+    let state = &rig.state;
+    std::thread::scope(|scope| {
+        let rounds = waiting_thread(scope, || engine.wait(state, || 1000, is_connected, || true), 2);
+        let calendar = waiting_thread(scope, || engine.wait_calendar(is_connected, || true), 1);
+        // With a timer they would be back after one and two seconds.
+        assert!(rounds.recv_timeout(Duration::from_millis(2600)).is_err(), "no wake-up");
+        assert!(calendar.try_recv().is_err(), "no wake-up");
+        // Waking them changes nothing while there is still no account.
+        engine.wake_up();
+        assert!(rounds.recv_timeout(Duration::from_millis(200)).is_err());
+        assert!(calendar.try_recv().is_err());
+        engine.request_calendar();
+        assert!(calendar.recv_timeout(Duration::from_secs(5)).unwrap(), "a request is served");
+        // An account appears (another NoteDeck signed in): the timers run again.
+        connected.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.wake_up();
+        assert!(rounds.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert!(rounds.recv_timeout(Duration::from_secs(10)).is_ok(), "and keep running");
+    });
+}
+
+#[test]
+fn an_absent_library_is_still_looked_for_without_an_account() {
+    let rig = Rig::new();
+    let engine = Engine::default();
+    let state = &rig.state;
+    std::thread::scope(|scope| {
+        let rounds = waiting_thread(scope, || engine.wait(state, || 1000, || false, || true), 3);
+        assert!(rounds.recv_timeout(Duration::from_millis(300)).is_err(), "asleep");
+        // Marking it wakes the sleeper, which from then on looks every two seconds.
+        engine.mark_absent(1);
+        assert!(rounds.recv_timeout(Duration::from_secs(1)).is_ok());
+        assert_eq!(engine.take_returned(state).iter().map(|r| r.id).collect::<Vec<_>>(), [1], "its folder is there again");
+        // The look that was under way ends with its timer; after that nothing is absent.
+        assert!(rounds.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(rounds.recv_timeout(Duration::from_millis(2600)).is_err(), "asleep again");
+        engine.request();
+        assert!(rounds.recv_timeout(Duration::from_secs(5)).unwrap(), "until asked");
+    });
 }
 
 /// 15: the screens are told which answers can't be used.

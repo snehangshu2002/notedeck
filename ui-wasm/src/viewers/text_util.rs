@@ -66,6 +66,16 @@ impl Debounce {
     }
 }
 
+/// How long to wait after a key press before work that reads the whole text: longer the larger
+/// the text is, so that such work does not get between key presses.
+pub fn typing_delay(len: usize, base: i32) -> i32 {
+    match len {
+        0..=100_000 => base,
+        100_001..=500_000 => base * 3,
+        _ => base * 8,
+    }
+}
+
 // ------------------------------------------------------------------ frames and messages
 
 /// Post `{nd: true, token, ...msg}` to the frame's window (viewers.js `post`).

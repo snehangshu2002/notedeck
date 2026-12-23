@@ -539,7 +539,7 @@ pub fn TabBar() -> impl IntoView {
                                 return kind.clone();
                             }
                             store.trees.track();
-                            store.find_node(root, &kind_path).map_or("file".to_string(), |n| n.kind)
+                            store.node_info(root, &kind_path).map_or("file".to_string(), |n| n.kind)
                         });
                         let path = t.path.clone();
                         let title = move || {

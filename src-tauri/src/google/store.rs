@@ -56,6 +56,11 @@ impl Store {
         Self::open_file(&file(dir))
     }
 
+    /// The file that exists once somebody connected.
+    pub fn file_in(dir: &Path) -> std::path::PathBuf {
+        file(dir)
+    }
+
     /// `None` when nobody ever connected: nothing is created then.
     pub fn existing(dir: &Path) -> Result<Option<Self>, String> {
         if !file(dir).exists() {

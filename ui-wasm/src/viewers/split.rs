@@ -17,7 +17,7 @@ use super::disk::Disk;
 use super::editor_bridge::{ensure_editor_loaded, EditorCallbacks, EditorConfig, EditorHandle};
 use super::markdown::{drag_gutter, SYNC_ICON};
 use super::text_util::{
-    drop_preview, inject_into_html, listen_frame, on_load_once, post, set_preview, set_timeout, word_stats, Debounce,
+    drop_preview, inject_into_html, listen_frame, on_load_once, post, set_preview, set_timeout, typing_delay, word_stats, Debounce,
     Local, MsgGuard, NOT_UTF8,
 };
 use super::text::editor_disk_api;
@@ -38,6 +38,8 @@ struct Split {
     destroyed: Cell<bool>,
     scroll_sync: Cell<bool>,
     refresh: Debounce,
+    /// The number of lines of the text and when it was counted, for scrolling along.
+    lines: Cell<Option<(usize, f64)>>,
 }
 
 impl Split {
@@ -45,11 +47,25 @@ impl Split {
         self.editor.borrow().as_ref().map(|e| e.get_value()).unwrap_or_default()
     }
 
+    /// Counting copies the whole text, too much to do at every scroll event: a count is used
+    /// until the next key press, and for a second at most (the file may be reloaded).
+    fn line_count(&self) -> usize {
+        let now = js_sys::Date::now();
+        if let Some((n, at)) = self.lines.get() {
+            if now - at < 1000.0 {
+                return n;
+            }
+        }
+        let n = self.text().lines().count();
+        self.lines.set(Some((n, now)));
+        n
+    }
+
     /// Scroll the page as far as the source is scrolled.
     fn sync_post(&self) {
         let (Some(ed), Some(f)) = (self.editor.borrow().clone(), self.pf.borrow().clone()) else { return };
         if self.scroll_sync.get() {
-            let lines = ed.get_value().lines().count().max(2) as f64;
+            let lines = self.line_count().max(2) as f64;
             let ratio = ((ed.get_top_line() - 1.0) / (lines - 1.0)).clamp(0.0, 1.0);
             post(&f, &self.token, serde_json::json!({"type": "scroll-ratio", "ratio": ratio}));
         }
@@ -72,8 +88,9 @@ impl Split {
 
     fn on_change(self: &Rc<Self>, value: String) {
         (self.ctx.on_dirty)(value != *self.original.borrow()); // the shell autosaves
+        self.lines.set(None);
         let me = self.clone();
-        self.refresh.call(250, move || spawn_local(me.update_preview()));
+        self.refresh.call(typing_delay(value.len(), 250), move || spawn_local(me.update_preview()));
     }
 
     async fn update_preview(self: Rc<Self>) {
@@ -148,6 +165,7 @@ pub fn SplitEditor(ctx: ViewerCtx) -> impl IntoView {
         original: Rc::default(),
         disk: Disk::new(ctx.root, String::new(), ctx.remote),
         editor: RefCell::default(),
+        lines: Cell::new(None),
         pv: RefCell::default(),
         pf: RefCell::default(),
         guard: RefCell::default(),
@@ -211,6 +229,10 @@ pub fn SplitEditor(ctx: ViewerCtx) -> impl IntoView {
 }
 
 async fn mount(st: Rc<Split>, el: Element) {
+    // Fetched while the file is read; awaited below.
+    spawn_local(async {
+        let _ = ensure_editor_loaded(false).await;
+    });
     let ctx = st.ctx.clone();
     let path = st.path.borrow().clone();
     let loaded = async {
@@ -266,7 +288,7 @@ async fn mount(st: Rc<Split>, el: Element) {
         move |m| {
             if m.kind == "scroll" && s2.scroll_sync.get() {
                 if let Some(ed) = s2.editor.borrow().as_ref() {
-                    let lines = ed.get_value().lines().count().max(1) as f64;
+                    let lines = s2.line_count().max(1) as f64;
                     ed.scroll_to_line(1.0 + m.ratio * (lines - 1.0));
                 }
             }

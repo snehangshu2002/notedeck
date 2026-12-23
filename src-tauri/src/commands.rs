@@ -346,12 +346,14 @@ fn add_root_path(app: &AppHandle, state: &AppState, path: &std::path::Path) -> R
     };
     state.save_config()?;
     activate_root(app, &root);
+    indexer::index_now();
     Ok(root)
 }
 
+// Async: watching a large folder takes a while, and the window must not freeze meanwhile.
 #[tauri::command]
-pub fn add_root(app: AppHandle, state: State<AppState>, path: String) -> R<Root> {
-    add_root_path(&app, &state, std::path::Path::new(&path))
+pub async fn add_root(app: AppHandle, path: String) -> R<Root> {
+    blocking(move || add_root_path(&app, &app.state::<AppState>(), std::path::Path::new(&path))).await
 }
 
 /// Add a folder on another machine, given as `ssh://[user@]host[:port]/path` or
@@ -387,6 +389,7 @@ pub async fn add_remote_root(app: AppHandle, spec: String, password: Option<Stri
         lib.set_password(password);
     }
     activate_root(&app, &root);
+    indexer::index_now();
     Ok(root)
 }
 
@@ -414,7 +417,12 @@ pub fn remote_status(state: State<AppState>, root: u32) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn open_file_path(app: AppHandle, state: State<AppState>, path: String) -> R<(Root, String)> {
+pub async fn open_file_path(app: AppHandle, path: String) -> R<(Root, String)> {
+    blocking(move || open_file_sync(&app, path)).await
+}
+
+fn open_file_sync(app: &AppHandle, path: String) -> R<(Root, String)> {
+    let state = app.state::<AppState>();
     let file_abs = fs::canonicalize(&path).map_err(|_| "File not found".to_string())?;
     if !file_abs.is_file() {
         return Err("Not a file".into());
@@ -431,7 +439,7 @@ pub fn open_file_path(app: AppHandle, state: State<AppState>, path: String) -> R
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| "Invalid file name".to_string())?;
-    let root = add_root_path(&app, &state, parent)?;
+    let root = add_root_path(app, &state, parent)?;
     Ok((root, file_name))
 }
 
@@ -475,6 +483,7 @@ pub fn rename_root(state: State<AppState>, id: u32, name: String) -> R<()> {
 
 #[tauri::command]
 pub async fn list_tree(state: State<'_, AppState>, root: u32) -> R<Vec<Node>> {
+    indexer::user_is_waiting();
     match state.loc(root)? {
         Loc::Local(path) => blocking(move || Ok(library::tree(&path, &path, 0))).await,
         Loc::Remote(lib) => blocking(move || lib.tree()).await,
@@ -483,6 +492,7 @@ pub async fn list_tree(state: State<'_, AppState>, root: u32) -> R<Vec<Node>> {
 
 #[tauri::command]
 pub async fn read_text(state: State<'_, AppState>, root: u32, path: String) -> R<TextFile> {
+    indexer::user_is_waiting();
     let loc = state.loc(root)?;
     blocking(move || {
         let bytes = loc.read(&path)?;
@@ -769,6 +779,7 @@ pub fn startup_notice(state: State<AppState>) -> Option<String> {
 
 #[tauri::command]
 pub async fn read_bytes(state: State<'_, AppState>, root: u32, path: String) -> R<Response> {
+    indexer::user_is_waiting();
     let loc = state.loc(root)?;
     let bytes = blocking(move || loc.read(&path)).await?;
     Ok(Response::new(bytes))
@@ -1251,6 +1262,7 @@ pub fn render_markdown(text: String) -> String {
 /// Rendered HTML plus outline (h1–h4, ids matching the HTML) and word stats, in one parse.
 #[tauri::command]
 pub async fn render_markdown_full(text: String) -> R<Rendered> {
+    indexer::user_is_waiting();
     blocking(move || Ok(markdown::render_full(&text))).await
 }
 
@@ -1960,8 +1972,16 @@ fn more_row(n: usize) -> SearchResult {
     }
 }
 
+// These wait for the library's database, which the indexer uses too, so none of them may run on
+// the main thread.
+
 #[tauri::command]
-pub fn get_meta(state: State<AppState>, root: u32, path: String) -> R<Meta> {
+pub async fn get_meta(app: AppHandle, root: u32, path: String) -> R<Meta> {
+    indexer::user_is_waiting();
+    blocking(move || get_meta_sync(&app.state::<AppState>(), root, path)).await
+}
+
+fn get_meta_sync(state: &AppState, root: u32, path: String) -> R<Meta> {
     let db = state.db(root)?;
     let conn = lock(&db);
     Ok(Meta {
@@ -2015,8 +2035,8 @@ pub(crate) fn save_note_sync(db: &Mutex<Connection>, keeper: &Keeper, meta_root:
 }
 
 #[tauri::command]
-pub fn set_tags(state: State<AppState>, root: u32, path: String, tags: Vec<String>) -> R<Vec<String>> {
-    set_tags_sync(&state, root, &path, &tags)
+pub async fn set_tags(app: AppHandle, root: u32, path: String, tags: Vec<String>) -> R<Vec<String>> {
+    blocking(move || set_tags_sync(&app.state::<AppState>(), root, &path, &tags)).await
 }
 
 pub(crate) fn set_tags_sync(state: &AppState, root: u32, path: &str, tags: &[String]) -> R<Vec<String>> {
@@ -2029,8 +2049,8 @@ pub(crate) fn set_tags_sync(state: &AppState, root: u32, path: &str, tags: &[Str
 }
 
 #[tauri::command]
-pub fn toggle_favorite(state: State<AppState>, root: u32, path: String) -> R<bool> {
-    toggle_favorite_sync(&state, root, path)
+pub async fn toggle_favorite(app: AppHandle, root: u32, path: String) -> R<bool> {
+    blocking(move || toggle_favorite_sync(&app.state::<AppState>(), root, path)).await
 }
 
 pub(crate) fn toggle_favorite_sync(state: &AppState, root: u32, path: String) -> R<bool> {
@@ -2043,10 +2063,13 @@ pub(crate) fn toggle_favorite_sync(state: &AppState, root: u32, path: String) ->
 }
 
 #[tauri::command]
-pub fn touch_recent(state: State<AppState>, root: u32, path: String) -> R<()> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    db::touch_recent(&conn, &path).map_err(e)
+pub async fn touch_recent(app: AppHandle, root: u32, path: String) -> R<()> {
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        db::touch_recent(&conn, &path).map_err(e)
+    })
+    .await
 }
 
 fn entry(state: &AppState, root: u32, path: String) -> Option<Entry> {
@@ -2078,7 +2101,11 @@ fn entry(state: &AppState, root: u32, path: String) -> Option<Entry> {
 
 /// Everything the sidebar's Favorites / Recent / Tags sections need.
 #[tauri::command]
-pub fn overview(state: State<AppState>) -> Overview {
+pub async fn overview(app: AppHandle) -> R<Overview> {
+    blocking(move || Ok(overview_sync(&app.state::<AppState>()))).await
+}
+
+fn overview_sync(state: &AppState) -> Overview {
     let mut favorites = Vec::new();
     let mut recent: Vec<(i64, Entry)> = Vec::new();
     let mut tags: std::collections::BTreeMap<String, i64> = Default::default();
@@ -2092,10 +2119,10 @@ pub fn overview(state: State<AppState>) -> Overview {
                 db::tag_counts(&conn).unwrap_or_default(),
             )
         };
-        favorites.extend(favs.into_iter().filter_map(|p| entry(&state, root.id, p)));
+        favorites.extend(favs.into_iter().filter_map(|p| entry(state, root.id, p)));
         recent.extend(
             recs.into_iter()
-                .filter_map(|(p, t)| entry(&state, root.id, p).map(|e| (t, Entry { opened: t, ..e }))),
+                .filter_map(|(p, t)| entry(state, root.id, p).map(|e| (t, Entry { opened: t, ..e }))),
         );
         for (t, c) in tcs {
             *tags.entry(t).or_default() += c;
@@ -2110,15 +2137,19 @@ pub fn overview(state: State<AppState>) -> Overview {
 }
 
 #[tauri::command]
-pub fn files_with_tag(state: State<AppState>, tag: String) -> Vec<Entry> {
+pub async fn files_with_tag(app: AppHandle, tag: String) -> R<Vec<Entry>> {
+    blocking(move || Ok(files_with_tag_sync(&app.state::<AppState>(), &tag))).await
+}
+
+fn files_with_tag_sync(state: &AppState, tag: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     for root in state.roots() {
         let Ok(db) = state.db(root.id) else { continue };
         let paths = {
             let conn = lock(&db);
-            db::paths_with_tag(&conn, &tag).unwrap_or_default()
+            db::paths_with_tag(&conn, tag).unwrap_or_default()
         };
-        out.extend(paths.into_iter().filter_map(|p| entry(&state, root.id, p)));
+        out.extend(paths.into_iter().filter_map(|p| entry(state, root.id, p)));
     }
     out
 }
@@ -2126,43 +2157,56 @@ pub fn files_with_tag(state: State<AppState>, tag: String) -> Vec<Entry> {
 const LINK_TARGET_LIMIT: usize = 50;
 
 #[tauri::command]
-pub fn list_link_targets(state: State<AppState>, root: u32, query: String) -> R<Vec<LinkTarget>> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    db::list_link_targets(&conn, &query, LINK_TARGET_LIMIT).map_err(e)
+pub async fn list_link_targets(app: AppHandle, root: u32, query: String) -> R<Vec<LinkTarget>> {
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        db::list_link_targets(&conn, &query, LINK_TARGET_LIMIT).map_err(e)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_backlinks(state: State<AppState>, root: u32, path: String) -> R<Vec<Backlink>> {
-    let root_path = state.loc(root)?.work_root();
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    links::get_backlinks(&conn, &root_path, &path)
+pub async fn get_backlinks(app: AppHandle, root: u32, path: String) -> R<Vec<Backlink>> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let root_path = state.loc(root)?.work_root();
+        let db = state.db(root)?;
+        let conn = lock(&db);
+        links::get_backlinks(&conn, &root_path, &path)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn resolve_link(
-    state: State<AppState>,
+pub async fn resolve_link(
+    app: AppHandle,
     root: u32,
     from_path: String,
     raw_target: String,
 ) -> R<Option<ResolvedLink>> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    Ok(links::resolve_link(&conn, &from_path, &raw_target))
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        Ok(links::resolve_link(&conn, &from_path, &raw_target))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_graph_data(state: State<AppState>, root: u32) -> R<GraphData> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    links::get_graph_data(&conn)
+pub async fn get_graph_data(app: AppHandle, root: u32) -> R<GraphData> {
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        links::get_graph_data(&conn)
+    })
+    .await
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn query_folder_view(
-    state: State<AppState>,
+pub async fn query_folder_view(
+    app: AppHandle,
     root: u32,
     folder_path: String,
     include_subfolders: Option<bool>,
@@ -2171,17 +2215,20 @@ pub fn query_folder_view(
     sort_by: Option<String>,
     sort_dir: Option<String>,
 ) -> R<FolderViewResult> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    views::query_folder_view(
-        &conn,
-        &folder_path,
-        include_subfolders.unwrap_or(false),
-        filter_ext.as_deref(),
-        filter_tag.as_deref(),
-        sort_by.as_deref(),
-        sort_dir.as_deref(),
-    )
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        views::query_folder_view(
+            &conn,
+            &folder_path,
+            include_subfolders.unwrap_or(false),
+            filter_ext.as_deref(),
+            filter_tag.as_deref(),
+            sort_by.as_deref(),
+            sort_dir.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2253,14 +2300,17 @@ pub async fn resolve_embed(
 }
 
 #[tauri::command]
-pub fn list_pdf_annotations(
-    state: State<AppState>,
+pub async fn list_pdf_annotations(
+    app: AppHandle,
     root: u32,
     path: String,
 ) -> R<Vec<PdfAnnotation>> {
-    let db = state.db(root)?;
-    let conn = lock(&db);
-    db::get_pdf_annotations(&conn, &path).map_err(e)
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        db::get_pdf_annotations(&conn, &path).map_err(e)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2607,8 +2657,15 @@ pub async fn nb_install(
     blocking(move || pyenv::install(packages, target_python)).await
 }
 
+/// The window shows what it opens with: the first full index may begin soon.
+#[tauri::command]
+pub fn ui_ready() {
+    indexer::ui_is_up();
+}
+
 #[tauri::command]
 pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
+    indexer::index_now();
     if let Some(lib) = state.remote(root) {
         let db = state.db(root)?;
         std::thread::spawn(move || {

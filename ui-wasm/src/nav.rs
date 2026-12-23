@@ -19,11 +19,30 @@ use crate::viewers::EDITABLE;
 thread_local! {
     /// SSH libraries whose password was already asked for this session.
     static ASKED_PASSWORD: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// Per library: the number of the last tree asked for, and of the one shown.
+    static TREE_LOADS: std::cell::RefCell<std::collections::HashMap<u32, (u64, u64)>> = Default::default();
+    /// Whether LibreOffice has been looked for.
+    static LIBREOFFICE_KNOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The number of the last thing that was asked to be shown.
+    static SHOWN_ASKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The number of the last overview asked for.
+    static OVERVIEW_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Serialize)]
 struct RootArg {
     root: u32,
+}
+
+/// Something is asked to be shown. Returns its number.
+fn new_ask() -> u64 {
+    SHOWN_ASKS.set(SHOWN_ASKS.get() + 1);
+    SHOWN_ASKS.get()
+}
+
+/// Whether nothing else has been asked for since `ask`.
+fn still_wanted(ask: u64) -> bool {
+    SHOWN_ASKS.get() == ask
 }
 
 fn is_editable(kind: &str) -> bool {
@@ -46,6 +65,11 @@ impl Store {
     // ============================================================== loading
 
     pub async fn load_tree(self, root: u32) {
+        let seq = TREE_LOADS.with_borrow_mut(|l| {
+            let n = l.entry(root).or_default();
+            n.0 += 1;
+            n.0
+        });
         let nodes = match invoke::<_, Vec<Node>>("list_tree", &RootArg { root }).await {
             Ok(n) => n,
             Err(e) => {
@@ -59,14 +83,50 @@ impl Store {
                 Vec::new()
             }
         };
+        // Loads overlap: an older listing that arrives late must not replace a newer one.
+        let late = TREE_LOADS.with_borrow_mut(|l| {
+            let n = l.entry(root).or_default();
+            let late = seq < n.1;
+            n.1 = n.1.max(seq);
+            late
+        });
+        // Nothing to redraw when nothing changed.
+        if late || self.trees.with_untracked(|t| t.get(&root) == Some(&nodes)) {
+            return;
+        }
         self.trees.update(|t| {
             t.insert(root, nodes);
         });
     }
 
+    /// Load the tree of a library of the settings that has not been read yet.
+    async fn need_tree(self, root: u32) {
+        let unread = !self.trees.with_untracked(|t| t.contains_key(&root))
+            && self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root));
+        if unread {
+            self.load_tree(root).await;
+        }
+    }
+
     pub async fn load_overview(self) {
+        let seq = OVERVIEW_LOADS.get() + 1;
+        OVERVIEW_LOADS.set(seq);
         if let Ok(o) = invoke::<_, Overview>("overview", &NoArgs {}).await {
-            self.overview.set(o);
+            // A newer request is on its way: its answer counts.
+            if seq == OVERVIEW_LOADS.get() && self.overview.with_untracked(|now| *now != o) {
+                self.overview.set(o);
+            }
+        }
+    }
+
+    /// Whether LibreOffice is installed, asked once.
+    pub async fn ensure_libreoffice(self) {
+        if LIBREOFFICE_KNOWN.get() {
+            return;
+        }
+        if let Ok(b) = invoke::<_, bool>("has_libreoffice", &NoArgs {}).await {
+            self.has_libreoffice.set(b);
+            LIBREOFFICE_KNOWN.set(true);
         }
     }
 
@@ -87,11 +147,8 @@ impl Store {
         self.load_overview().await;
     }
 
-    /// Startup (`init` in app.js).
+    /// Startup (`init` in app.js). Only what the first screen needs is waited for.
     pub async fn init(self) {
-        if let Ok(b) = invoke::<_, bool>("has_libreoffice", &NoArgs {}).await {
-            self.has_libreoffice.set(b);
-        }
         match invoke::<_, Config>("get_config", &NoArgs {}).await {
             Ok(cfg) => self.config.set(cfg),
             Err(e) => {
@@ -107,33 +164,136 @@ impl Store {
                 self.apply_theme();
             }
         });
-        self.refresh_all().await;
+        // Before anything is read, so that no change on disk is missed.
         self.bind_events().await;
         self.listen_daily().await;
-        // A window made for one tab shows just that; the saved tabs belong to the main window.
-        if let Some(t) = crate::tauri::window_target() {
-            self.reveal_in_tree(t.root, &t.path);
-            self.open_entry(t.root, &t.path, None).await;
-            return;
-        }
-        self.restore_tabs();
-        if let Ok(Some(msg)) = invoke::<_, Option<String>>("startup_notice", &NoArgs {}).await {
-            let mut spec = ModalSpec::new("Settings problem");
-            spec.message = esc(&msg).replace('\n', "<br>");
-            spec.buttons = vec![Btn::primary("OK", "ok")];
-            modal(spec).await;
-        }
-        self.recover_drafts().await;
+        spawn(self.ensure_libreoffice());
 
+        let window = crate::tauri::window_target();
         let last: Option<(u32, String)> = storage_get("last")
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| Some((v.get("root")?.as_u64()? as u32, v.get("path")?.as_str()?.to_string())));
-        if let Some((root, path)) = last.filter(|(r, p)| self.find_node(*r, p).is_some()) {
+        // The library of the file that opens first is read first.
+        let first = match &window {
+            Some(t) => Some(t.root),
+            None => last.as_ref().map(|(r, _)| *r).or_else(|| self.config.with_untracked(|c| c.open_tabs.first().map(|t| t.root))),
+        };
+        // An SSH library can take long: it must not hold the others back.
+        let remote = self.config.with_untracked(|c| c.roots.iter().any(|r| Some(r.id) == first && r.path.starts_with("ssh://")));
+        let early = remote.then(|| self.load_other_trees(first));
+        // Reading can take long, and the user can open something meanwhile: that stays.
+        let ask = SHOWN_ASKS.get();
+        if let Some(root) = first {
+            self.need_tree(root).await;
+        }
+        // A window made for one tab shows just that; the saved tabs belong to the main window.
+        if let Some(t) = window {
+            if still_wanted(ask) {
+                self.reveal_in_tree(t.root, &t.path);
+                self.open_entry(t.root, &t.path, None).await;
+            }
+            self.finish_loading(early.unwrap_or_else(|| self.load_other_trees(first))).await;
+            return;
+        }
+        let restored = self.restore_tabs();
+        let notice = invoke::<_, Option<String>>("startup_notice", &NoArgs {}).await;
+        let drafts = invoke::<_, Vec<serde_json::Value>>("draft_list", &NoArgs {}).await;
+        let mut rest = early;
+        // A dialog comes before the last file, and restoring a draft may need any library.
+        if matches!(notice, Ok(Some(_))) || !matches!(&drafts, Ok(d) if d.is_empty()) {
+            let trees = rest.take().unwrap_or_else(|| self.load_other_trees(first));
+            self.finish_loading(trees).await;
+            self.settle_tabs(&restored);
+            if let Ok(Some(msg)) = notice {
+                let mut spec = ModalSpec::new("Settings problem");
+                spec.message = esc(&msg).replace('\n', "<br>");
+                spec.buttons = vec![Btn::primary("OK", "ok")];
+                modal(spec).await;
+            }
+            self.recover_drafts().await;
+        }
+
+        // `recover_drafts` may have opened another file, which is then the last one.
+        let last: Option<(u32, String)> = storage_get("last")
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| Some((v.get("root")?.as_u64()? as u32, v.get("path")?.as_str()?.to_string())));
+        if let Some((root, _)) = &last {
+            self.need_tree(*root).await;
+        }
+        if !still_wanted(ask) {
+            // Something else was asked for, or a restored draft has opened its file.
+        } else if let Some((root, path)) = last.filter(|(r, p)| self.node_info(*r, p).is_some()) {
             self.open_entry(root, &path, None).await;
         } else if let Some(t) = self.tabs.get_untracked().first().cloned() {
             self.open_entry(t.root, &t.path, None).await;
         } else {
             self.show_home();
+        }
+        let trees = rest.unwrap_or_else(|| self.load_other_trees(first));
+        self.finish_loading(trees).await;
+        self.settle_tabs(&restored);
+    }
+
+    /// Start reading every library but `first`, all at once.
+    fn load_other_trees(self, first: Option<u32>) -> Vec<crate::util::Receiver<()>> {
+        let ids: Vec<u32> = self.config.with_untracked(|c| c.roots.iter().map(|r| r.id).filter(|id| Some(*id) != first).collect());
+        ids.into_iter()
+            .map(|id| {
+                let (tx, rx) = crate::util::oneshot::<()>();
+                spawn(async move {
+                    self.need_tree(id).await;
+                    tx.send(());
+                });
+                rx
+            })
+            .collect()
+    }
+
+    /// What can wait until the first file is on screen.
+    async fn finish_loading(self, trees: Vec<crate::util::Receiver<()>>) {
+        // The first full index waits for this.
+        spawn(async move {
+            let _ = invoke_unit("ui_ready", &NoArgs {}).await;
+        });
+        spawn(self.load_overview());
+        for tree in trees {
+            tree.await;
+        }
+        // Libraries listed above the open file push its row down.
+        if let Some(Current::Entry { root, path, .. }) = self.current.get_untracked() {
+            if !self.sidebar_collapsed.get_untracked() {
+                self.scroll_tree_to(root, &path);
+            }
+        }
+    }
+
+    /// The restored tabs of libraries that have been read since: give them their type from the
+    /// tree, and drop those whose file is gone.
+    fn settle_tabs(self, restored: &[String]) {
+        let open = self.current_target().map(|t| key(t.root, &t.path));
+        let mut changed = false;
+        let mut tabs = self.tabs.get_untracked();
+        tabs.retain_mut(|t| {
+            let k = key(t.root, &t.path);
+            if !restored.contains(&k) {
+                return true;
+            }
+            match self.node_info(t.root, &t.path) {
+                Some(n) => {
+                    changed |= t.kind != n.kind || t.is_dir != n.is_dir;
+                    (t.kind, t.is_dir) = (n.kind, n.is_dir);
+                    true
+                }
+                None => {
+                    let keep = open.as_ref() == Some(&k) || !untrack(|| self.is_gone(t.root, &t.path));
+                    changed |= !keep;
+                    keep
+                }
+            }
+        });
+        if changed {
+            self.preview_tabs.update(|p| p.retain(|k| tabs.iter().any(|t| key(t.root, &t.path) == *k)));
+            self.tabs.set(tabs);
         }
     }
 
@@ -154,6 +314,8 @@ impl Store {
         .await;
         let _ = crate::tauri::listen("index-done", move |_| {
             self.index_rev.update(|r| *r += 1);
+            // Tags come from the index.
+            spawn(self.load_overview());
             if self.search_open.get_untracked() {
                 self.run_search();
             }
@@ -168,13 +330,13 @@ impl Store {
         }
         let h = timeout(350, move || {
             spawn(async move {
-                let before = self.current_target().filter(|t| t.root == root).and_then(|t| self.find_node(root, &t.path));
+                let before = self.current_target().filter(|t| t.root == root).and_then(|t| self.node_info(root, &t.path));
                 self.load_tree(root).await;
                 self.load_overview().await;
                 // A missing file came back (undone, or saved by delete-and-replace): show it again.
                 if let Some((t, _)) = self.missing.get_untracked() {
                     if t.root == root && self.main.with_untracked(|m| matches!(m, MainView::Missing(_))) {
-                        if self.find_node(root, &t.path).is_some() {
+                        if self.node_info(root, &t.path).is_some() {
                             self.open_entry(root, &t.path, None).await;
                         }
                         return;
@@ -184,7 +346,7 @@ impl Store {
                 if cur.root != root {
                     return;
                 }
-                let Some(node) = self.find_node(root, &cur.path) else {
+                let Some(node) = self.node_info(root, &cur.path) else {
                     if self.trees.with_untracked(|t| t.get(&root).is_none_or(|n| n.is_empty())) {
                         return; // the library itself did not load
                     }
@@ -258,7 +420,18 @@ impl Store {
 
     // ============================================================== tabs & history
 
-    pub fn restore_tabs(self) {
+    /// Returns the keys of the restored tabs.
+    pub fn restore_tabs(self) -> Vec<String> {
+        // What this window knew about each tab, for those whose library is not read yet.
+        let known: std::collections::HashMap<String, (String, bool)> = storage_get("openTabs")
+            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| {
+                let k = key(t.get("root")?.as_u64()? as u32, t.get("path")?.as_str()?);
+                Some((k, (t.get("kind")?.as_str()?.to_string(), t.get("isDir")?.as_bool()?)))
+            })
+            .collect();
         let cfg = self.config.get_untracked();
         let mut previews: std::collections::HashSet<String> =
             cfg.open_tabs.iter().filter(|t| t.preview).map(|t| key(t.root, &t.path)).collect();
@@ -280,18 +453,21 @@ impl Store {
             if !seen.insert(key(root, &path)) {
                 continue;
             }
-            match self.find_node(root, &path) {
+            match self.node_info(root, &path) {
                 Some(node) => valid.push(Target { root, path, kind: node.kind, is_dir: node.is_dir }),
                 // Its library is not connected (SSH): keep the tab, it opens once the library does.
-                None if cfg.roots.iter().any(|r| r.id == root) && !self.is_gone(root, &path) => {
-                    valid.push(Target { root, path, kind: String::new(), is_dir: false })
+                None if cfg.roots.iter().any(|r| r.id == root) && !untrack(|| self.is_gone(root, &path)) => {
+                    let (kind, is_dir) = known.get(&key(root, &path)).cloned().unwrap_or_default();
+                    valid.push(Target { root, path, kind, is_dir })
                 }
                 None => {}
             }
         }
         previews.retain(|k| valid.iter().any(|t| key(t.root, &t.path) == *k));
         self.preview_tabs.set(previews);
+        let keys = valid.iter().map(|t| key(t.root, &t.path)).collect();
         self.tabs.set(valid);
+        keys
     }
 
     pub fn persist_tabs(self) {
@@ -673,6 +849,8 @@ impl Store {
         if crate::versions::restoring() {
             return; // the open editor is about to be reloaded
         }
+        // A newer call wins over one that is still waiting.
+        let ask = new_ask();
         // Already open: clicking its row or tab again must not reload it.
         if self.is_current(root, path) && self.main.with_untracked(|m| matches!(m, MainView::File(_))) {
             let opening = js_sys::Date::now() - self.opened_ms.get_value() < 1000.0;
@@ -684,11 +862,20 @@ impl Store {
                 return;
             }
         }
-        if !self.confirm_leave().await {
+        if !self.confirm_leave().await || !still_wanted(ask) {
             return;
         }
         self.flush_notes_save().await;
-        let Some(node) = self.find_node(root, path) else {
+        // Just after the start not every library has been read.
+        self.need_tree(root).await;
+        if self.node_info(root, path).is_some_and(|n| n.kind == "pptx") {
+            self.ensure_libreoffice().await;
+        }
+        // What was open stayed editable meanwhile.
+        if !still_wanted(ask) || (self.dirty.get_untracked() && !self.confirm_leave().await) || !still_wanted(ask) {
+            return;
+        }
+        let Some(node) = self.node_info(root, path) else {
             let t = self.tabs.with_untracked(|v| v.iter().find(|x| x.root == root && x.path == path).cloned());
             self.show_missing(t.unwrap_or(Target { root, path: path.to_string(), kind: String::new(), is_dir: false }), None);
             return;
@@ -738,7 +925,7 @@ impl Store {
 
     pub fn set_file_status(self) {
         let Some(Current::Entry { root, path, kind, .. }) = self.current.get_untracked() else { return };
-        let node = self.find_node(root, &path);
+        let node = self.node_info(root, &path);
         let size = node.as_ref().map_or(0, |n| n.size);
         let mut text = format!("{} \u{b7} {}", kind_label(&kind), if size == 0 { "Empty".into() } else { fmt_size(size) });
         if let Some(when) = node.as_ref().map(|n| n.modified).filter(|m| *m > 0).map(crate::util::fmt_when) {
@@ -749,13 +936,17 @@ impl Store {
     }
 
     pub fn set_folder_status(self, root: u32, path: &str) {
-        if let Some(node) = self.find_node(root, path) {
-            let kids = node.children.unwrap_or_default();
-            fn count(n: &[Node]) -> usize {
-                n.iter().map(|x| if x.is_dir { x.children.as_deref().map_or(0, count) } else { 1 }).sum()
-            }
-            let dirs = kids.iter().filter(|k| k.is_dir).count();
-            self.status.set(folder_summary(dirs, kids.len() - dirs, count(&kids)));
+        fn count(n: &[Node]) -> usize {
+            n.iter().map(|x| if x.is_dir { x.children.as_deref().map_or(0, count) } else { 1 }).sum()
+        }
+        let summary = self.with_children(root, path, |kids| {
+            kids.map(|kids| {
+                let dirs = kids.iter().filter(|k| k.is_dir).count();
+                folder_summary(dirs, kids.len() - dirs, count(kids))
+            })
+        });
+        if let Some(summary) = summary {
+            self.status.set(summary);
         }
     }
 
@@ -791,8 +982,14 @@ impl Store {
         if d {
             self.pin_current(); // an edited file keeps its tab
         }
-        self.dirty.set(d);
-        self.update_title();
+        // Set only when it changes: else every key press runs everything that follows it.
+        let changed = self.dirty.get_untracked() != d;
+        if changed {
+            self.dirty.set(d);
+        }
+        if changed || !d {
+            self.update_title();
+        }
         if d && self.config.with_untracked(|c| c.autosave) {
             self.autosave_timer.with_value(|t| {
                 t.set(1500, move || {
@@ -877,7 +1074,7 @@ impl Store {
                     toast("Saved", "info");
                 }
                 if let Some(Current::Entry { root, path, .. }) = self.current.get_untracked() {
-                    if let Some(n) = self.find_node(root, &path) {
+                    if let Some(n) = self.node_info(root, &path) {
                         self.modified.set_value(n.modified);
                     }
                 }
@@ -942,7 +1139,8 @@ impl Store {
 
     /// A page of its own, not about one file or folder.
     async fn open_page(self, page: MainView, class: &str) {
-        if !self.confirm_leave().await {
+        let ask = new_ask();
+        if !self.confirm_leave().await || !still_wanted(ask) {
             return;
         }
         self.flush_notes_save().await;
@@ -956,6 +1154,7 @@ impl Store {
     }
 
     pub fn show_home(self) {
+        new_ask();
         self.destroy_view();
         self.current.set(None);
         self.set_dirty(false);
@@ -970,7 +1169,8 @@ impl Store {
     }
 
     pub async fn open_tag(self, tag: &str) {
-        if !self.confirm_leave().await {
+        let ask = new_ask();
+        if !self.confirm_leave().await || !still_wanted(ask) {
             return;
         }
         self.flush_notes_save().await;

@@ -354,9 +354,16 @@ impl Store {
 
     /// Find a node in the loaded trees. `path == ""` is the library root as a synthetic folder
     /// (`findNode` in app.js), so opening a library root works.
+    /// A folder comes with a copy of everything below it: where its own fields are enough, use
+    /// `node_info`, and `with_children` to look at what is in it.
     pub fn find_node(&self, root: u32, path: &str) -> Option<Node> {
+        let children = self.with_children(root, path, |c| c.map(<[Node]>::to_vec));
+        self.node_info(root, path).map(|n| Node { children, ..n })
+    }
+
+    /// `find_node` without the children.
+    pub fn node_info(&self, root: u32, path: &str) -> Option<Node> {
         if path.is_empty() {
-            let children = self.trees.with_untracked(|t| t.get(&root).cloned()).unwrap_or_default();
             return Some(Node {
                 name: self.root_name(root),
                 path: String::new(),
@@ -364,23 +371,26 @@ impl Store {
                 kind: "folder".into(),
                 size: 0,
                 modified: 0,
-                children: Some(children),
+                children: None,
             });
         }
-        fn walk(nodes: &[Node], path: &str) -> Option<Node> {
-            for n in nodes {
-                if n.path == path {
-                    return Some(n.clone());
-                }
-                if path.starts_with(&format!("{}/", n.path)) {
-                    if let Some(c) = n.children.as_deref().and_then(|c| walk(c, path)) {
-                        return Some(c);
-                    }
-                }
-            }
-            None
-        }
-        self.trees.with_untracked(|t| t.get(&root).and_then(|nodes| walk(nodes, path)))
+        self.trees.with_untracked(|t| {
+            t.get(&root).and_then(|nodes| walk_to(nodes, path)).map(|n| Node {
+                name: n.name.clone(),
+                path: n.path.clone(),
+                is_dir: n.is_dir,
+                kind: n.kind.clone(),
+                size: n.size,
+                modified: n.modified,
+                children: None,
+            })
+        })
+    }
+
+    /// What is directly in a folder, borrowed. `None` for a file or an entry that is not there.
+    /// The library root (`""`) is always a folder, empty while its tree is not read.
+    pub fn with_children<T>(&self, root: u32, path: &str, f: impl FnOnce(Option<&[Node]>) -> T) -> T {
+        self.trees.with_untracked(|t| f(children_of(t.get(&root).map(Vec::as_slice), path)))
     }
 
     /// Whether an entry is in the loaded trees (reactive: tracks the trees).
@@ -429,4 +439,27 @@ impl Store {
 
 pub fn use_store() -> Store {
     expect_context::<Store>()
+}
+
+/// The node at `path` below `nodes` (`/`-separated, as in the tree).
+pub fn walk_to<'a>(nodes: &'a [Node], path: &str) -> Option<&'a Node> {
+    for n in nodes {
+        if n.path == path {
+            return Some(n);
+        }
+        if path.strip_prefix(n.path.as_str()).is_some_and(|r| r.starts_with('/')) {
+            if let Some(c) = n.children.as_deref().and_then(|c| walk_to(c, path)) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+/// The entries of the folder `path` in a library's tree (`None`: the tree is not read).
+pub fn children_of<'a>(tree: Option<&'a [Node]>, path: &str) -> Option<&'a [Node]> {
+    if path.is_empty() {
+        return Some(tree.unwrap_or_default());
+    }
+    walk_to(tree?, path)?.children.as_deref()
 }
