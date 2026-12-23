@@ -174,8 +174,6 @@ pub fn ActivityRail() -> impl IntoView {
                             let _ = crate::tauri::invoke_unit("set_settings", &serde_json::json!({"theme": next})).await;
                         });
                     }>{move || icon_view(if is_dark() { "sun" } else { "moon" }, "")}</button>
-                <button class="rail-btn" id="rail-help" title="User guide (opens the website)" aria-label="User guide (opens the website)"
-                    on:click=move |_| crate::dialogs::open_help("docs.html")>{icon_view("info", "")}</button>
                 <button class="rail-btn" id="rail-settings" title="Settings" aria-label="Settings"
                     on:click=move |_| spawn(async move { store.open_settings().await })>{icon_view("gear", "")}</button>
             </div>

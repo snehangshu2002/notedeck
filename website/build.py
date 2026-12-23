@@ -4,6 +4,8 @@
     pip install markdown
     python website/build.py                      # the site
     python website/build.py --standalone OUT.html  # also the guide as one self-contained file
+    python website/build.py --release release.json # download buttons that name the files of the
+                                                 # newest release (gh release view --json assets)
 
 The documentation comes from docs/USER_GUIDE.md and docs/screenshots/guide, and the changes on the
 update page from CHANGELOG.md: edit those, not dist.
@@ -11,6 +13,7 @@ update page from CHANGELOG.md: edit those, not dist.
 import argparse
 import base64
 import html
+import json
 import re
 import shutil
 import struct
@@ -92,7 +95,21 @@ def shell(page, *, home="", docs=False):
     return page
 
 
-def home_page():
+def downloads(release):
+    """The address of each installer: the file itself, or the release page if it isn't known."""
+    names = {"EXE": "_x64-setup.exe", "MSI": "_x64_en-US.msi", "DEB": "_amd64.deb", "APPIMAGE": "_amd64.AppImage"}
+    if not release:
+        return dict.fromkeys(names, f"{REPO}/releases/latest")
+    urls = [a["url"] for a in json.loads(read(release))["assets"]]
+    found = {}
+    for mark, end in names.items():
+        match = [u for u in urls if u.startswith(f"{REPO}/releases/download/") and u.endswith(end)]
+        assert len(match) == 1, f"the release has {len(match)} files ending in {end}, not one"
+        found[mark] = html.escape(match[0], quote=True)
+    return found
+
+
+def home_page(release):
     strip = "<ul>" + "".join(f"<li>{f}</li>" for f in FORMATS) + "</ul>"
     tabs, panels = [], []
     for i, (tab, title, text, pic, alt, link) in enumerate(TOUR):
@@ -105,7 +122,7 @@ def home_page():
     faq = "\n".join(f'<details class="card reveal"><summary>{q}</summary><p>{a}</p></details>' for q, a in FAQ)
     page = read(SRC / "index.html")
     for mark, text in {"HERO": read(SRC / "parts/hero.html"), "MARQUEE": strip + strip.replace("<ul>", '<ul aria-hidden="true">'),
-                       "TABS": "".join(tabs), "PANELS": "\n".join(panels), "FAQ": faq}.items():
+                       "TABS": "".join(tabs), "PANELS": "\n".join(panels), "FAQ": faq, **downloads(release)}.items():
         page = page.replace(f"<!--{mark}-->", text)
     return shell(page.replace("<!--APT-->", read(SRC / "parts/apt.html").strip()))
 
@@ -265,8 +282,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--standalone", type=Path, metavar="OUT.html", help="also write the guide as one file")
     ap.add_argument("--apt-online", action="store_true", help="leave out the note that the apt repository isn't online yet")
+    ap.add_argument("--release", type=Path, metavar="release.json", help="link the download buttons to the files of this release")
     args = ap.parse_args()
-    pages = {"index.html": home_page(), "docs.html": docs_page(args.apt_online),
+    pages = {"index.html": home_page(args.release), "docs.html": docs_page(args.apt_online),
              "update.html": update_page(), "share.html": share_page()}  # fail before touching dist
     if DIST.exists():
         shutil.rmtree(DIST)

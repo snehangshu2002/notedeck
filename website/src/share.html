@@ -35,20 +35,38 @@
 
 <section class="card">
   <h2 id="setup">Part 1: once on each computer</h2>
-  <p>Both people do this. You type the commands into a <b>terminal</b>: a window where you type a command and press Enter. On Linux, open the app called Terminal. On Windows, open the Start menu and type <b>Terminal</b> or <b>PowerShell</b>.</p>
+  <p>Both people do this. Choose the system of your computer:</p>
+  <div class="os-switch" role="group" aria-label="Your computer"><button type="button" data-os-pick="windows">Windows</button><button type="button" data-os-pick="linux">Linux</button></div>
+  <p>You type the commands into a <b>terminal</b>: a window where you type a command and press Enter.
+    <span data-for="windows"><b>On Windows:</b> open the Start menu, type <b>PowerShell</b> and press Enter.</span>
+    <span data-for="linux"><b>On Linux:</b> open the app called <b>Terminal</b>.</span></p>
 
   <h3>a. Make a GitHub account</h3>
   <p>Sign up for free at <a href="https://github.com/signup">github.com/signup</a>. Skip this if you have an account.</p>
 
   <h3>b. Install Git</h3>
-  <p>Get it from <a href="https://git-scm.com/downloads">git-scm.com/downloads</a>. On Ubuntu, Debian and Mint, run this:</p>
-  <div class="cmd"><button class="copy" type="button" data-copy="git-install" aria-label="Copy the command that installs Git">Copy</button><pre tabindex="0" aria-label="Command that installs Git"><code id="git-install">sudo apt install git</code></pre></div>
-  <p>Then check the version. It must be <b>2.38 or newer</b>, or NoteDeck cannot join your changes with theirs.</p>
+  <div data-for="windows">
+    <p><b>Windows:</b> run this command, or download the installer from <a href="https://git-scm.com/downloads/win">git-scm.com</a> and keep all its suggested settings.</p>
+    <div class="cmd"><button class="copy" type="button" data-copy="git-windows" aria-label="Copy the command that installs Git on Windows">Copy</button><pre tabindex="0" aria-label="Command that installs Git on Windows"><code id="git-windows">winget install --id Git.Git -e --source winget</code></pre></div>
+    <p>Then close PowerShell and open it again, so that it finds Git.</p>
+  </div>
+  <div data-for="linux">
+    <p><b>Ubuntu, Debian and Mint:</b> run this command. For other systems see <a href="https://git-scm.com/downloads/linux">git-scm.com</a>.</p>
+    <div class="cmd"><button class="copy" type="button" data-copy="git-linux" aria-label="Copy the command that installs Git on Linux">Copy</button><pre tabindex="0" aria-label="Command that installs Git on Linux"><code id="git-linux">sudo apt install git</code></pre></div>
+  </div>
+  <p>Check the version. It must be <b>2.38 or newer</b>, or NoteDeck cannot join your changes with theirs.</p>
   <div class="cmd"><button class="copy" type="button" data-copy="git-version" aria-label="Copy the command that shows the Git version">Copy</button><pre tabindex="0" aria-label="Command that shows the Git version"><code id="git-version">git --version</code></pre></div>
 
   <h3>c. Install GitHub CLI and sign in</h3>
-  <p><b>Linux:</b> follow <a href="https://github.com/cli/cli/blob/trunk/docs/install_linux.md">the steps for your system</a>.<br><b>Windows:</b> run this command, or get it from <a href="https://cli.github.com">cli.github.com</a>.</p>
-  <div class="cmd"><button class="copy" type="button" data-copy="gh-install" aria-label="Copy the command that installs GitHub CLI on Windows">Copy</button><pre tabindex="0" aria-label="Command that installs GitHub CLI on Windows"><code id="gh-install">winget install --id GitHub.cli</code></pre></div>
+  <div class="os-switch" role="group" aria-label="Your computer"><button type="button" data-os-pick="windows">Windows</button><button type="button" data-os-pick="linux">Linux</button></div>
+  <div data-for="windows">
+    <p><b>Windows:</b> run this command, or download the installer from <a href="https://cli.github.com">cli.github.com</a>.</p>
+    <div class="cmd"><button class="copy" type="button" data-copy="gh-windows" aria-label="Copy the command that installs GitHub CLI on Windows">Copy</button><pre tabindex="0" aria-label="Command that installs GitHub CLI on Windows"><code id="gh-windows">winget install --id GitHub.cli</code></pre></div>
+  </div>
+  <div data-for="linux">
+    <p><b>Ubuntu, Debian and Mint:</b> run this command. For other systems see <a href="https://github.com/cli/cli/blob/trunk/docs/install_linux.md">the steps by GitHub</a>.</p>
+    <div class="cmd"><button class="copy" type="button" data-copy="gh-linux" aria-label="Copy the command that installs GitHub CLI on Linux">Copy</button><pre tabindex="0" aria-label="Command that installs GitHub CLI on Linux"><code id="gh-linux">sudo apt install gh</code></pre></div>
+  </div>
   <p>Close the terminal, open a new one, and sign in:</p>
   <div class="cmd"><button class="copy" type="button" data-copy="gh-login" aria-label="Copy the sign-in command">Copy</button><pre tabindex="0" aria-label="Sign-in command"><code id="gh-login">gh auth login</code></pre></div>
   <p>It asks some questions. Answer like this:</p>

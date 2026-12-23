@@ -17,6 +17,19 @@
     });
   }
 
+  /* Windows or Linux: theme.html has set it from the browser; the buttons change it on every page. */
+  const picks = document.querySelectorAll('[data-os-pick]');
+  const showOs = () => picks.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.osPick === root.dataset.os)));
+  showOs();
+  picks.forEach((b) => b.addEventListener('click', () => {
+    const top = b.getBoundingClientRect().top;
+    root.dataset.os = b.dataset.osPick;
+    store('nd-os', root.dataset.os);
+    showOs();
+    // What is above may have become longer or shorter: keep the button where it was clicked.
+    scrollBy({ top: b.getBoundingClientRect().top - top, behavior: 'instant' });
+  }));
+
   const menuBtn = $('#menu'), menu = $('#nav-links');
   if (menuBtn && menu) {
     const open = (on) => { menu.classList.toggle('open', on); menuBtn.setAttribute('aria-expanded', String(on)); };

@@ -214,3 +214,9 @@
   .under{bottom:-.24em}.under path{stroke-width:6}
   #graph-svg text{font-size:19px}
 }
+.dl-pick{text-align:center}
+.dl-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;max-width:720px;margin-inline:auto}
+.dl>.btn{margin-top:20px}
+.dl li a,.dl-all a{color:var(--accent-text);text-underline-offset:4px}
+.dl li a code{color:inherit}
+.dl-all{text-align:center}

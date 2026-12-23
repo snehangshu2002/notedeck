@@ -41,6 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download --repo "$GITHUB_REPOSITORY" --pattern '*_amd64.deb' --dir deb
+          # The download buttons name the files of this release.
+          gh release view --repo "$GITHUB_REPOSITORY" --json assets > release.json
           package=$(dpkg-deb --field deb/*.deb Package)
           # Up to 0.3.0 the package had another name, and `apt install notedeck` would not find it.
           if [ "$package" = notedeck ]; then
@@ -59,7 +61,7 @@ jobs:
           APT: ${{ steps.deb.outputs.apt }}
         run: |
           pip install markdown==3.6
-          if [ "$APT" = true ]; then python website/build.py --apt-online; else python website/build.py; fi
+          if [ "$APT" = true ]; then python website/build.py --release release.json --apt-online; else python website/build.py --release release.json; fi
 
       - uses: actions/upload-artifact@v4
         with:

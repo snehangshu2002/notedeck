@@ -12,17 +12,25 @@ use crate::theme::custom_themes;
 use crate::util::{icon_view, query, spawn, timeout, toast, toast_err};
 use notedeck_types::{Config, CustomTheme, EngineInfo};
 
-const SECTIONS: &[(&str, &str, &str)] = &[
-    ("appearance", "Appearance", "eye"),
-    ("editor", "Editor", "edit"),
-    ("shortcuts", "Keyboard shortcuts", "list"),
-    ("latex", "LaTeX", "tex"),
-    ("daily", "Daily notes", "clock"),
-    ("libraries", "Libraries", "library"),
-    ("history", "History", "clock"),
-    ("google", "Google", "sync"),
-    ("ai", "AI access", "plug"),
-    ("updates", "Updates", "download"),
+type Section = (&'static str, &'static str, &'static str);
+
+/// The list on the left, in groups: (id, name, icon).
+const SECTIONS: &[(&str, &[Section])] = &[
+    ("General", &[("appearance", "Appearance", "palette"), ("editor", "Editor", "edit"), ("shortcuts", "Keyboard shortcuts", "keyboard")]),
+    ("Notes and files", &[
+        ("libraries", "Libraries", "library"),
+        ("daily", "Daily notes", "calendar"),
+        ("latex", "LaTeX", "tex"),
+        ("history", "History", "history"),
+    ]),
+    ("Connections", &[("google", "Google", "sync"), ("ai", "AI access", "plug")]),
+    ("NoteDeck", &[("updates", "Updates", "download"), ("help", "Help", "book")]),
+];
+/// (icon, name, hint, page of the website or full address)
+const HELP: &[(&str, &str, &str, &str)] = &[
+    ("book", "User guide", "Every part of NoteDeck, step by step, with pictures.", "docs.html"),
+    ("users", "Share a folder", "Work on a folder with someone else through GitHub, from the first step.", crate::share::GUIDE),
+    ("alert", "Report a problem", "Tell us what went wrong, or what you miss. You need a GitHub account.", "https://github.com/snehangshu2002/notedeck/issues"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
 /// A complete theme file; a backend test keeps it in step with the parser.
@@ -202,16 +210,21 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
     spawn(async move {
         engines.set(invoke::<_, Vec<EngineInfo>>("latex_engines", &NoArgs {}).await.unwrap_or_default());
     });
-    let title = move || SECTIONS.iter().find(|s| Some(s.0) == section.get()).map_or("", |s| s.1);
+    let title = move || SECTIONS.iter().flat_map(|g| g.1).find(|s| Some(s.0) == section.get()).map_or("", |s| s.1);
     view! {
         <div class="settings-backdrop" on:mousedown=move |ev| if ev.target() == ev.current_target() { close() }>
             <div class="settings" role="dialog" aria-modal="true" aria-label="Settings" on:keydown=move |ev| trap_tab(&ev, ".settings")>
                 <nav class="settings-nav" aria-label="Settings sections">
                     <h2>"Settings"</h2>
-                    {SECTIONS.iter().map(|&(id, label, icon)| view! {
-                        <button class="settings-tab" class:active=move || section.get() == Some(id)
-                            aria-current=move || (section.get() == Some(id)).then_some("true")
-                            on:click=move |_| section.set(Some(id))>{icon_view(icon, "")}<span>{label}</span></button>
+                    {SECTIONS.iter().map(|&(group, entries)| view! {
+                        <div class="settings-group" role="group" aria-label=group>
+                            <span aria-hidden="true">{group}</span>
+                            {entries.iter().map(|&(id, label, icon)| view! {
+                                <button class="settings-tab" class:active=move || section.get() == Some(id)
+                                    aria-current=move || (section.get() == Some(id)).then_some("true")
+                                    on:click=move |_| section.set(Some(id))>{icon_view(icon, "")}<span>{label}</span></button>
+                            }).collect_view()}
+                        </div>
                     }).collect_view()}
                 </nav>
                 <div class="settings-page">
@@ -230,11 +243,29 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             Some("google") => view! { <crate::google::GooglePage/> }.into_any(),
                             Some("ai") => view! { <crate::ai_access::AiPage/> }.into_any(),
                             Some("updates") => view! { <crate::updates::UpdatesPage/> }.into_any(),
+                            Some("help") => view! { <HelpPage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),
                         }}
                     </div>
                 </div>
             </div>
+        </div>
+    }
+}
+
+/// Where to read more; everything here opens in the browser.
+#[component]
+fn HelpPage() -> impl IntoView {
+    view! {
+        <p class="set-intro">"These pages open in your browser."</p>
+        <div class="set-list">
+            {HELP.iter().map(|&(icon, label, hint, page)| view! {
+                <button class="set-item set-link" on:click=move |_| crate::dialogs::open_help(page)>
+                    {icon_view(icon, "")}
+                    <span class="set-text"><span class="set-label">{label}</span><small>{hint}</small></span>
+                    {icon_view("external", "")}
+                </button>
+            }).collect_view()}
         </div>
     }
 }
