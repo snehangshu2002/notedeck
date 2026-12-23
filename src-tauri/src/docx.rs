@@ -240,7 +240,7 @@ impl Pkg {
 }
 
 /// Resolve a relationship target against the folder of the part that refers to it.
-fn resolve_target(dir: &str, target: &str) -> String {
+pub(crate) fn resolve_target(dir: &str, target: &str) -> String {
     let mut parts: Vec<&str> = if target.starts_with('/') {
         vec![]
     } else {

@@ -313,14 +313,6 @@ impl PdfHandle {
         self.0.placeholder.try_set(text.to_string());
     }
 
-    pub fn has_doc(&self) -> bool {
-        self.0.has_doc.try_get_untracked().unwrap_or(false)
-    }
-
-    pub fn num_pages(&self) -> u32 {
-        self.0.core.borrow().as_ref().map_or(0, |c| c.num_pages())
-    }
-
     /// pdf.js find; `again` steps to the next/previous match of the same query.
     pub async fn find(&self, query: &str, again: bool, prev: bool) -> FindCount {
         let p = {

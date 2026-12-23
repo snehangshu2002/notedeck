@@ -1,8 +1,5 @@
 //! NoteDeck UI in Leptos (CSR).
 
-// Contracts (state, IPC, viewer API) are written ahead of the stages that use them.
-#![allow(dead_code)]
-
 mod actions;
 mod ai_access;
 mod app;

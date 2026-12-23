@@ -9,11 +9,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::state::lock;
 use crate::fsutil;
 use crate::history::Keeper;
 use crate::library::{is_hidden, kind_of};
@@ -23,6 +24,10 @@ use notedeck_types::Node;
 
 /// How often an open SSH library is checked for changes made elsewhere.
 const POLL_EVERY: Duration = Duration::from_secs(4);
+/// The same while no window of the app is in use.
+const POLL_IDLE: Duration = Duration::from_secs(30);
+const POLL_DOWN: Duration = Duration::from_secs(16);
+const POLL_DOWN_IDLE: Duration = Duration::from_secs(120);
 /// Largest tree listed (entries); deeper or bigger trees are cut off.
 const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
@@ -100,11 +105,7 @@ impl RemoteSpec {
 
     /// Folder name for data kept about this address: readable, and unique through the hash.
     fn local_key(&self) -> String {
-        let url = self.url();
-        let mut h: u64 = 0xcbf29ce484222325; // FNV-1a: must stay the same in every version
-        for b in url.bytes() {
-            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-        }
+        let h = fsutil::fnv1a(self.url().as_bytes());
         let host: String = self.dest.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c } else { '_' }).take(60).collect();
         format!("{host}-{h:016x}")
     }
@@ -205,11 +206,11 @@ pub struct RemoteLib {
     old_local: PathBuf,
     tree: Mutex<Option<Vec<Node>>>,
     stopped: AtomicBool,
+    /// The poller rests here; true ends the rest early.
+    nudged: (Mutex<bool>, Condvar),
     /// Held from the version check to the write, so two saves in this app (an editor's and a
     /// captured line's) can't both pass the check.
     saving: Mutex<()>,
-    /// Last connection error, shown in the UI while the server can't be reached.
-    pub last_error: Mutex<Option<String>>,
 }
 
 impl RemoteLib {
@@ -227,8 +228,8 @@ impl RemoteLib {
             old_local: cache_dir.join("remote").join(id.to_string()),
             tree: Mutex::new(None),
             stopped: AtomicBool::new(false),
+            nudged: Default::default(),
             saving: Mutex::new(()),
-            last_error: Mutex::new(None),
         }
     }
 
@@ -241,6 +242,18 @@ impl RemoteLib {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.look_now();
+    }
+
+    /// Have the poller look at once: the user came back, or the library is closed.
+    pub fn look_now(&self) {
+        *lock(&self.nudged.0) = true;
+        self.nudged.1.notify_all();
+    }
+
+    fn rest(&self, time: Duration) {
+        let nudged = self.nudged.1.wait_timeout_while(lock(&self.nudged.0), time, |n| !*n);
+        *nudged.unwrap_or_else(|e| e.into_inner()).0 = false;
     }
 
     /// A connection is open now (no network use).
@@ -288,9 +301,7 @@ impl RemoteLib {
         let c = match Sftp::connect(&self.target) {
             Ok(c) => Arc::new(c),
             Err(e) => {
-                let msg = format!("Cannot connect to {}: {e}", self.spec.dest);
-                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
-                return Err(msg);
+                return Err(format!("Cannot connect to {}: {e}", self.spec.dest));
             }
         };
         let mut base = self.base.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,7 +316,6 @@ impl RemoteLib {
             }
             *base = Some(real);
         }
-        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *g = Some(c.clone());
         Ok(c)
     }
@@ -494,7 +504,7 @@ impl RemoteLib {
         Ok(t)
     }
 
-    fn scan(&self) -> Result<Vec<Node>, String> {
+    pub fn scan(&self) -> Result<Vec<Node>, String> {
         let c = self.sftp()?;
         let base = self.base()?;
         let mut count = 0usize;
@@ -633,8 +643,38 @@ fn indexable(n: &Node) -> bool {
 
 /// Fetch and index one file of an SSH library.
 pub fn index_one(lib: &RemoteLib, db: &Db, rel: &str) {
-    if let Ok(local) = lib.stage(rel) {
-        crate::indexer::index_file(&lib.files_dir(), db, &local);
+    if fetch_and_index(lib, db, rel) {
+        crate::indexer::resolve_all_links(&mut lock(db));
+    }
+}
+
+/// True: resolve the links at the end.
+fn fetch_and_index(lib: &RemoteLib, db: &Db, rel: &str) -> bool {
+    lib.stage(rel).is_ok_and(|local| crate::indexer::index_changed(&lib.files_dir(), db, &local))
+}
+
+/// Index everything in the listing `tree`, and forget what is not in it.
+pub fn index_all(lib: &RemoteLib, db: &Db, tree: &[Node]) {
+    let mut flat = Vec::new();
+    flatten(tree, &mut flat);
+    for n in flat.iter().filter(|n| indexable(n)) {
+        if lib.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        fetch_and_index(lib, db, &n.path);
+    }
+    prune_index(db, &snapshot(tree));
+    crate::indexer::resolve_all_links(&mut lock(db));
+}
+
+/// How long to rest after a listing that took `took`. `used`: a window of the app has the focus.
+fn rest_after(took: Duration, down: bool, used: bool) -> Duration {
+    match (down, used) {
+        (true, true) => POLL_DOWN,
+        (true, false) => POLL_DOWN_IDLE,
+        // A large library is not listed without a break.
+        (false, true) => POLL_EVERY.max(took * 2),
+        (false, false) => POLL_IDLE.max(took * 4),
     }
 }
 
@@ -647,8 +687,11 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
         let mut was_down = false;
         while !lib.stopped.load(Ordering::SeqCst) {
             let scanned = crate::db::now();
+            let began = std::time::Instant::now();
             let history = || crate::commands::keeper(&app.state::<AppState>(), lib.id).ok();
-            match lib.scan() {
+            let listing = lib.scan();
+            let took = began.elapsed();
+            match listing {
                 Ok(tree) => {
                     let snap = snapshot(&tree);
                     *lib.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree.clone());
@@ -656,18 +699,11 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                     flatten(&tree, &mut flat);
                     match &last {
                         None => {
-                            for n in flat.iter().filter(|n| indexable(n)) {
-                                if lib.stopped.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                crate::remote::index_one(&lib, &db, &n.path);
+                            index_all(&lib, &db, &tree);
+                            if lib.stopped.load(Ordering::SeqCst) {
+                                return;
                             }
                             carry_data(&lib, &db, &HashMap::new(), &snap, history().as_ref(), scanned);
-                            prune_index(&db, &snap);
-                            {
-                                let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
-                                crate::indexer::resolve_all_links(&mut conn);
-                            }
                             let _ = app.emit("library-changed", lib.id);
                             let _ = app.emit("index-done", lib.id);
                         }
@@ -675,11 +711,12 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                             if *prev != snap || was_down {
                                 for n in flat.iter().filter(|n| indexable(n)) {
                                     if prev.get(&n.path).map(|p| (p.0, p.1)) != Some((n.modified, n.size)) {
-                                        index_one(&lib, &db, &n.path);
+                                        fetch_and_index(&lib, &db, &n.path);
                                     }
                                 }
                                 carry_data(&lib, &db, prev, &snap, history().as_ref(), scanned);
                                 prune_index(&db, &snap);
+                                crate::indexer::resolve_all_links(&mut lock(&db));
                                 let _ = app.emit("library-changed", lib.id);
                             }
                         }
@@ -687,20 +724,15 @@ pub fn start_poller(app: AppHandle, lib: Arc<RemoteLib>, db: Db) {
                     last = Some(snap);
                     was_down = false;
                 }
-                Err(e) => {
+                Err(_) => {
                     if !was_down {
-                        *lib.last_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
                         let _ = app.emit("library-changed", lib.id);
                     }
                     was_down = true;
                 }
             }
-            // Sleep in small steps so removing the library stops the thread quickly.
-            let wait = if was_down { POLL_EVERY * 4 } else { POLL_EVERY };
-            let until = std::time::Instant::now() + wait;
-            while std::time::Instant::now() < until && !lib.stopped.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-            }
+            let used = app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
+            lib.rest(rest_after(took, was_down, used));
         }
     });
 }
@@ -883,5 +915,14 @@ mod tests {
         assert_eq!(r[0].path, "Physics/Quantum.md");
         let r = name_matches(&tree, &["phys".into(), "wav".into()], 8);
         assert_eq!((r[0].path.as_str(), r[0].rank.0), ("Physics/waves.md", 1));
+    }
+
+    #[test]
+    fn a_server_is_listed_less_often_while_nobody_uses_the_app() {
+        let secs = Duration::from_secs;
+        assert_eq!(rest_after(secs(1), false, true), secs(4));
+        assert_eq!(rest_after(secs(15), false, true), secs(30), "a large library gets a break");
+        assert_eq!(rest_after(secs(1), false, false), secs(30));
+        assert!(rest_after(secs(1), true, false) > rest_after(secs(1), true, true));
     }
 }

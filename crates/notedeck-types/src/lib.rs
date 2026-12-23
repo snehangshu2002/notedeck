@@ -33,6 +33,13 @@ pub struct Root {
     pub name: String,
 }
 
+impl Root {
+    /// A folder on a server, opened over SSH.
+    pub fn is_ssh(&self) -> bool {
+        self.path.starts_with("ssh://")
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TabRef {
     pub root: u32,
@@ -1103,6 +1110,39 @@ pub struct ShareCheck {
     /// Companion note files saved next to the files (a setting): they are sent too.
     pub notes: u64,
 }
+
+// ------------------------------------------------------------------ file kinds
+
+/// File category by its lowercase extension: chooses the viewer and what is indexed.
+pub fn kind_of_ext(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" | "xhtml" => "html",
+        "md" | "markdown" | "mdown" | "mkd" => "markdown",
+        "pdf" => "pdf",
+        "tex" | "ltx" | "latex" => "latex",
+        "ipynb" => "notebook",
+        "docx" => "docx",
+        "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "tsv" => "sheet",
+        "pptx" => "pptx",
+        "doc" | "odt" | "rtf" | "ppt" | "odp" | "pps" | "ppsx" => "office",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "ico" => "image",
+        "txt" | "text" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf"
+        | "xml" | "css" | "js" | "ts" | "py" | "rs" | "c" | "h" | "cpp" | "hpp" | "java"
+        | "go" | "sh" | "bash" | "sql" | "org" | "rst" | "bib" | "sty" | "cls" | "lua" | "rb" | "php"
+        | "kt" | "swift" | "cs" => "text",
+        _ => "other",
+    }
+}
+
+/// `kind_of_ext` for a path with '/'.
+pub fn kind_of(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map_or("", |(_, ext)| ext);
+    kind_of_ext(&ext.to_lowercase())
+}
+
+/// Kinds that have an editor.
+pub const EDITABLE: &[&str] = &["markdown", "html", "text", "sheet", "latex", "notebook"];
 
 #[cfg(test)]
 mod tests {

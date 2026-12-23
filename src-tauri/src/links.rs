@@ -41,10 +41,6 @@ fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
 }
 
-fn is_markdown_path(path: &str) -> bool {
-    matches!(ext_lower(path).as_str(), "md" | "markdown" | "mdown" | "mkd")
-}
-
 fn load_titles(conn: &Connection) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
@@ -635,7 +631,7 @@ pub fn rewrite_links_on_rename(
             })
             .map_err(|e| e.to_string())?;
         for r in rows.flatten() {
-            if is_markdown_path(&r) {
+            if db::is_markdown(&r) {
                 candidate_srcs.insert(r);
             }
         }
@@ -644,7 +640,7 @@ pub fn rewrite_links_on_rename(
     // Also include moved Markdown files themselves in case their relative links changed base dir.
     let mut moved_md: HashSet<String> = HashSet::new();
     for np in new_to_old.keys() {
-        if is_markdown_path(np) {
+        if db::is_markdown(np) {
             moved_md.insert(np.clone());
             candidate_srcs.insert(np.clone());
         }
@@ -652,7 +648,7 @@ pub fn rewrite_links_on_rename(
 
     // Ordinary links and pictures are not in the link table: look through the other notes too.
     let wiki_srcs = candidate_srcs.clone();
-    candidate_srcs.extend(new_paths.iter().filter(|p| is_markdown_path(p)).cloned());
+    candidate_srcs.extend(new_paths.iter().filter(|p| db::is_markdown(p)).cloned());
 
     let mut updated_count = 0usize;
     let mut rewritten_any = false;

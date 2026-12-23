@@ -84,6 +84,7 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
     let mut debouncer = new_debouncer(Duration::from_millis(600), move |res: DebounceEventResult| {
         let Ok(events) = res else { return };
         let mut changed = false;
+        let mut relink = false;
         let now = Instant::now();
         gone.retain(|(t, _)| now - *t < RENAME_WINDOW);
         fresh.retain(|(t, _)| now - *t < RENAME_WINDOW);
@@ -98,18 +99,22 @@ pub fn watch(app: AppHandle, root_id: u32, root: PathBuf, db: Db) -> Option<Watc
             }
             if ev.path.is_file() {
                 fresh.extend(new_file(&root_cb, &db, &ev.path).map(|f| (now, f)));
-                indexer::index_file(&root_cb, &db, &ev.path);
+                relink |= indexer::index_changed(&root_cb, &db, &ev.path);
             } else if !ev.path.exists() {
                 let conn = db.lock().unwrap_or_else(|e| e.into_inner());
                 gone.extend(db::indexed_stamps(&conn, &rel).unwrap_or_default().into_iter().map(|f| (now, f)));
                 let _ = db::remove_index(&conn, &rel);
+                relink = true;
             } else if ev.path.is_dir() {
                 // A folder appeared (e.g. moved in): index its contents.
                 for path in collect_indexable_files(&ev.path) {
                     fresh.extend(new_file(&root_cb, &db, &path).map(|f| (now, f)));
-                    indexer::index_file(&root_cb, &db, &path);
+                    relink |= indexer::index_changed(&root_cb, &db, &path);
                 }
             }
+        }
+        if relink {
+            indexer::resolve_all_links(&mut db.lock().unwrap_or_else(|e| e.into_inner()));
         }
         if changed {
             let adjacent = app.state::<AppState>().adjacent_sidecars();

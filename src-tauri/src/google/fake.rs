@@ -3,11 +3,12 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 
+use crate::state::lock;
 use super::oauth;
 
 #[derive(Clone)]
@@ -97,10 +98,6 @@ pub struct Fake {
     pub base: String,
     state: Arc<Mutex<State>>,
     seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Fake {

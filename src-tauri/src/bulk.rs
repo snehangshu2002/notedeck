@@ -23,6 +23,8 @@ use notedeck_types::{BulkDone, BulkFile, BulkMatch, BulkOp, BulkPick, BulkPrevie
 use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
+use crate::state::lock;
+use crate::commands::blocking;
 use crate::history::{Keeper, Unkept};
 use crate::library::{is_skipped, kind_of};
 use crate::state::{safe_join, to_rel, AppState, Db};
@@ -99,10 +101,6 @@ impl BulkState {
     pub(crate) fn hold(&self) -> MutexGuard<'_, Record> {
         lock(&self.undo)
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn skip(root: u32, path: &str, reason: impl Into<String>) -> BulkSkip {
@@ -814,10 +812,6 @@ fn libs(state: &AppState, root: Option<u32>) -> Result<(Vec<Lib>, Vec<BulkSkip>)
         out.push(Lib { root: r.id, dir, keeper: commands::keeper(state, r.id)?, db: state.db(r.id).ok() });
     }
     Ok((out, skipped))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]

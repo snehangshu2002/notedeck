@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::docx::resolve_target;
 use super::*;
 
 const MAX_FILE: usize = 50 * 1024 * 1024;
@@ -355,21 +356,6 @@ fn read_entry(zip: &mut ZipArchive<Cursor<&[u8]>>, names: &[String], name: &str)
     String::from_utf8(data).map(Some).map_err(|_| format!("“{name}” in the file is not UTF-8 text."))
 }
 
-/// The part that `target` of a relationship in `dir` means.
-fn resolve(dir: &str, target: &str) -> String {
-    let mut out: Vec<&str> = if target.starts_with('/') { vec![] } else { dir.split('/').filter(|s| !s.is_empty()).collect() };
-    for p in target.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            p => out.push(p),
-        }
-    }
-    out.join("/")
-}
-
 /// (last part of the type, target) of each relationship inside the package.
 fn relationships(xml: &str) -> Result<Vec<(String, String)>, String> {
     let t = Tree::new(xml, &[NS_RELS], "")?;
@@ -393,7 +379,7 @@ impl<'a> Docfile<'a> {
             names.push(zip.by_index_raw(i).map_err(bad_zip)?.name().map(|n| n.into_owned()).unwrap_or_default());
         }
         let main = match read_entry(&mut zip, &names, "_rels/.rels")? {
-            Some(x) => relationships(&x)?.into_iter().find(|r| r.0 == "officeDocument").map(|r| resolve("", &r.1)),
+            Some(x) => relationships(&x)?.into_iter().find(|r| r.0 == "officeDocument").map(|r| resolve_target("", &r.1)),
             None => None,
         };
         let main = main.unwrap_or_else(|| "word/document.xml".into());
@@ -403,7 +389,7 @@ impl<'a> Docfile<'a> {
         let doc = read_entry(&mut zip, &names, &main)?.ok_or("This is not a .docx file: it has no document part.")?;
         let rels = read_entry(&mut zip, &names, &rels_name)?;
         let list = rels.as_deref().map(relationships).transpose()?.unwrap_or_default();
-        let linked = |kind: &str, fallback: &str| list.iter().find(|r| r.0 == kind).map_or_else(|| at(fallback), |r| resolve(dir, &r.1));
+        let linked = |kind: &str, fallback: &str| list.iter().find(|r| r.0 == kind).map_or_else(|| at(fallback), |r| resolve_target(dir, &r.1));
         let (styles, numbering) = (linked("styles", "styles.xml"), linked("numbering", "numbering.xml"));
         let types = read_entry(&mut zip, &names, "[Content_Types].xml")?.ok_or("This is not a .docx file: it has no list of content types.")?;
         let mut part = |name: String| -> Result<PackagePart, String> { Ok(PackagePart { xml: read_entry(&mut zip, &names, &name)?, name, changed: false }) };
@@ -1631,7 +1617,7 @@ mod tests {
         }
         if names.iter().any(|n| n == "word/_rels/document.xml.rels") {
             for (_, target) in relationships(&part(bytes, "word/_rels/document.xml.rels")).unwrap() {
-                assert!(names.contains(&resolve("word", &target)), "{target}");
+                assert!(names.contains(&resolve_target("word", &target)), "{target}");
             }
         }
     }

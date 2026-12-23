@@ -52,10 +52,9 @@ fn sync(app: &AppHandle, env: &Env) {
 
 /// One turn of the calendar's own thread.
 pub(super) fn calendar_step(engine: &Engine, google: &Google, holds: &dyn Fn() -> bool) {
-    if engine.wait_calendar(|| google.has_data(), holds) {
-        if let Err(e) = engine.sync_calendar(google, false) {
-            eprintln!("google calendar: {e}");
-        }
+    engine.wait_calendar(holds);
+    if let Err(e) = engine.sync_calendar(google, false) {
+        eprintln!("google calendar: {e}");
     }
 }
 

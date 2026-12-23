@@ -231,6 +231,12 @@ impl AppState {
         entry_path(&self.root_path(id)?, rel)
     }
 
+    /// Whether tags and notes of library `id` are also kept in files next to the user's own: never
+    /// on a server.
+    pub fn adjacent_for(&self, id: u32) -> bool {
+        self.adjacent_sidecars() && !self.is_remote(id)
+    }
+
     pub fn adjacent_sidecars(&self) -> bool {
         self.config.lock().unwrap_or_else(|e| e.into_inner()).adjacent_sidecars
     }
@@ -246,7 +252,7 @@ impl AppState {
         if !root.is_dir() {
             return Err(format!("The library folder is missing: {}", root.display()));
         }
-        let adjacent = self.adjacent_sidecars() && !self.is_remote(id);
+        let adjacent = self.adjacent_for(id);
         let conn = db::open_with_sidecars(&root, adjacent).map_err(|e| format!("Cannot open index: {e}"))?;
         let db = Arc::new(Mutex::new(conn));
         dbs.insert(id, db.clone());
@@ -262,6 +268,13 @@ impl AppState {
     /// A `RemoteLib` that isn't one of the libraries, to try out a connection.
     pub fn probe(&self, spec: RemoteSpec) -> RemoteLib {
         RemoteLib::new(0, spec, &self.cache_dir, &self.data_dir)
+    }
+
+    /// The user is back: look at the SSH libraries now.
+    pub fn look_at_remotes(&self) {
+        for lib in lock(&self.remotes).values() {
+            lib.look_now();
+        }
     }
 
     /// Close a library. What the user wrote about an SSH library's files (tags, companion notes,
@@ -453,6 +466,11 @@ pub fn to_rel(root: &Path, abs: &Path) -> Option<String> {
         })
         .collect();
     Some(parts.join("/"))
+}
+
+/// Lock `m`, also after a thread panicked while it held the lock.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

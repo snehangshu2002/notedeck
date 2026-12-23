@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::state::lock;
 use crate::state::{AppDirs, AppState};
 
 type R<T> = Result<T, String>;
@@ -69,10 +70,6 @@ pub fn wake(app: &AppHandle) {
         *lock(&updates.woken.0) = true;
         updates.woken.1.notify_one();
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// How a copy installed as `bundle` gets a new version.
@@ -282,7 +279,7 @@ impl Program {
 }
 
 fn installed_version() -> Option<String> {
-    let out = std::process::Command::new("dpkg-query")
+    let out = crate::proc::command("dpkg-query")
         .args(["-W", "-f=${db:Status-Status} ${Version}", "notedeck"])
         .output()
         .ok()?;

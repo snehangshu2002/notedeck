@@ -17,7 +17,7 @@ use web_sys::Element;
 use super::common::{show_load_error, show_message, DomFinder};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
 use super::disk::{Disk, DiskApi};
-use super::text_util::{read_text, typing_delay, word_stats, Debounce, Local, NOT_UTF8};
+use super::text_util::{read_text, typing_delay, word_stats, Local, NOT_UTF8};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::invoke;
 use crate::util::{base_name, ext_of};
@@ -298,7 +298,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
     let original = Rc::new(RefCell::new(String::new()));
     let disk = Disk::new(ctx.root, String::new(), ctx.remote);
     let editor_slot: Rc<RefCell<Option<EditorHandle>>> = Rc::new(RefCell::new(None));
-    let stats_debounce = Rc::new(Debounce::default());
+    let stats_debounce = Rc::new(crate::util::Timer::default());
     let refresher = StatsRefresher { ctx: ctx.clone(), seq: Rc::new(Cell::new(0)), destroyed: destroyed.clone() };
 
     {
@@ -396,7 +396,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                         (ctx_c.on_dirty)(dirty);
                         let r = ref_c.clone();
                         let wait = typing_delay(value.len(), 180);
-                        sdb_c.call(wait, move || r.refresh(value));
+                        sdb_c.set(wait, move || r.refresh(value));
                     })),
                     ..Default::default()
                 };
@@ -413,7 +413,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
 
                 let ed_focus = ed.clone();
                 let d_focus = destroyed.clone();
-                super::text_util::set_timeout(0, move || {
+                crate::util::timeout(0, move || {
                     if !d_focus.get() {
                         ed_focus.focus();
                     }
@@ -448,7 +448,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
         on_cleanup(move || {
             let (d, sdb, slot) = cleanup.take();
             d.set(true);
-            sdb.cancel();
+            sdb.clear();
             let ed = slot.borrow_mut().take();
             if let Some(ed) = ed {
                 ed.destroy();

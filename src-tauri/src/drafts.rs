@@ -516,7 +516,7 @@ fn with_library<T>(state: &AppState, id: u32, f: impl FnOnce(&Loc, &Notes) -> Re
         }
     }
     let (db, meta_root) = (state.db(id)?, state.meta_root(id)?);
-    let notes = Notes { db: &db, meta_root: &meta_root, adjacent: state.adjacent_sidecars() && !state.is_remote(id) };
+    let notes = Notes { db: &db, meta_root: &meta_root, adjacent: state.adjacent_for(id) };
     f(&loc, &notes)
 }
 

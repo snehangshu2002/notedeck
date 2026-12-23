@@ -39,6 +39,7 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "externalBin": ["binaries/notedeck-tectonic"],
+    "linux": { "deb": { "compression": { "type": "xz", "level": 9 } } },
     "shortDescription": "Notes library for HTML, Markdown, PDF and Office files",
     "icon": [
       "icons/32x32.png",

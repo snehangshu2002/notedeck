@@ -17,7 +17,7 @@ use super::disk::Disk;
 use super::editor_bridge::{ensure_editor_loaded, EditorCallbacks, EditorConfig, EditorHandle};
 use super::markdown::{drag_gutter, SYNC_ICON};
 use super::text_util::{
-    drop_preview, inject_into_html, listen_frame, on_load_once, post, set_preview, set_timeout, typing_delay, word_stats, Debounce,
+    drop_preview, inject_into_html, listen_frame, on_load_once, post, set_preview, typing_delay, word_stats,
     Local, MsgGuard, NOT_UTF8,
 };
 use super::text::editor_disk_api;
@@ -37,7 +37,7 @@ struct Split {
     render_seq: Cell<u64>,
     destroyed: Cell<bool>,
     scroll_sync: Cell<bool>,
-    refresh: Debounce,
+    refresh: crate::util::Timer,
     /// The number of lines of the text and when it was counted, for scrolling along.
     lines: Cell<Option<(usize, f64)>>,
 }
@@ -90,7 +90,7 @@ impl Split {
         (self.ctx.on_dirty)(value != *self.original.borrow()); // the shell autosaves
         self.lines.set(None);
         let me = self.clone();
-        self.refresh.call(typing_delay(value.len(), 250), move || spawn_local(me.update_preview()));
+        self.refresh.set(typing_delay(value.len(), 250), move || spawn_local(me.update_preview()));
     }
 
     async fn update_preview(self: Rc<Self>) {
@@ -140,7 +140,7 @@ impl Split {
 
     fn destroy(&self) {
         self.destroyed.set(true);
-        self.refresh.cancel();
+        self.refresh.clear();
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
         }
@@ -172,7 +172,7 @@ pub fn SplitEditor(ctx: ViewerCtx) -> impl IntoView {
         render_seq: Cell::new(0),
         destroyed: Cell::new(false),
         scroll_sync: Cell::new(sync_sig.get_untracked()),
-        refresh: Debounce::default(),
+        refresh: crate::util::Timer::default(),
     });
 
     {
@@ -297,7 +297,7 @@ async fn mount(st: Rc<Split>, el: Element) {
     spawn_local(st.clone().update_preview());
     {
         let ed = ed.clone();
-        set_timeout(0, move || ed.focus());
+        crate::util::timeout(0, move || ed.focus());
     }
 
     let (e1, e2, s3, s4) = (ed.clone(), ed, st.clone(), st.clone());

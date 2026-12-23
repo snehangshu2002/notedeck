@@ -97,7 +97,7 @@ pub fn update_file_info(ctx: &Ctx, v: Value) -> R<Reply> {
     }
     if let Some(note) = &a.note {
         let db = ctx.state.db(at.root)?;
-        let adjacent = ctx.state.adjacent_sidecars() && !ctx.state.is_remote(at.root);
+        let adjacent = ctx.state.adjacent_for(at.root);
         commands::save_note_sync(&db, &keeper, &ctx.state.meta_root(at.root)?, &at.rel, note, adjacent)?;
         done.push("note");
     }

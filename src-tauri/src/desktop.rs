@@ -16,6 +16,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::commands::blocking;
 use crate::daily::{self, Appender};
 use crate::db;
 use crate::library::check_name;
@@ -153,10 +154,6 @@ fn attend(dir: &Path, signal: Sender<Signal>, wake: Receiver<Signal>, mut owned:
 
 fn config_of(state: &AppState) -> Config {
     state.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
 /// Run `f` with the config and the way to reach the libraries.

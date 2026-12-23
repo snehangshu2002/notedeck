@@ -1,0 +1,102 @@
+//! Starting other programs.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A command for a program that is not part of NoteDeck: without a console window on Windows, and
+/// with the user's environment when NoteDeck runs from an AppImage.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    hide_window(&mut cmd);
+    if let Some(app) = std::env::var_os("APPDIR").filter(|d| !d.is_empty()) {
+        for (name, value) in host_env(std::env::vars_os(), &app) {
+            match value {
+                Some(v) => cmd.env(name, v),
+                None => cmd.env_remove(name),
+            };
+        }
+    }
+    cmd
+}
+
+#[cfg(windows)]
+pub fn hide_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(_cmd: &mut Command) {}
+
+/// What to change so that a program of the system doesn't load what is in the AppImage at `app`:
+/// its start script points Python and the library search there. Lists lose the entries inside it.
+fn host_env(vars: impl Iterator<Item = (OsString, OsString)>, app: &OsStr) -> Vec<(OsString, Option<OsString>)> {
+    let inside = |p: &Path| p.starts_with(app);
+    vars.filter_map(|(name, value)| {
+        if name == "PYTHONDONTWRITEBYTECODE" {
+            return Some((name, None));
+        }
+        let all: Vec<PathBuf> = std::env::split_paths(&value).collect();
+        if !all.iter().any(|p| inside(p)) {
+            return None;
+        }
+        let kept: Vec<&PathBuf> = all.iter().filter(|p| !inside(p) && !p.as_os_str().is_empty()).collect();
+        let value = if kept.is_empty() { None } else { std::env::join_paths(kept).ok() };
+        Some((name, value))
+    })
+    .collect()
+}
+
+/// `path` as other programs understand it: Windows gives resolved paths a `\\?\` in front, which
+/// LibreOffice and TeX can't read.
+pub fn plain_path(path: &Path) -> PathBuf {
+    match path.to_str().and_then(without_verbatim) {
+        Some(p) => PathBuf::from(p),
+        None => path.to_path_buf(),
+    }
+}
+
+fn without_verbatim(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\?\")?;
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => Some(format!(r"\{share}")),
+        None => (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_of_the_system_get_nothing_of_the_app_image() {
+        let app = OsStr::new("/tmp/.mount_x");
+        let vars = [
+            ("PYTHONHOME", "/tmp/.mount_x/usr/"),
+            ("PYTHONDONTWRITEBYTECODE", "1"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_x/usr/lib/:/opt/lib:"),
+            ("PATH", "/tmp/.mount_x/usr/bin:/usr/bin:/bin"),
+            ("HOME", "/home/ana"),
+            ("OTHER", "/tmp/.mount_xy/a"),
+        ];
+        let got = host_env(vars.iter().map(|(k, v)| (k.into(), v.into())), app);
+        let want: Vec<(OsString, Option<OsString>)> = vec![
+            ("PYTHONHOME".into(), None),
+            ("PYTHONDONTWRITEBYTECODE".into(), None),
+            ("LD_LIBRARY_PATH".into(), Some("/opt/lib".into())),
+            ("PATH".into(), Some("/usr/bin:/bin".into())),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn resolved_windows_paths_become_ordinary_ones() {
+        assert_eq!(without_verbatim(r"\?\C:\Notes\a.doc").unwrap(), r"C:\Notes\a.doc");
+        assert_eq!(without_verbatim(r"\?\UNC\server\share\a").unwrap(), r"\server\share\a");
+        for same in [r"C:\a", "/home/a", r"\?\Volume{1}\a"] {
+            assert!(without_verbatim(same).is_none(), "{same}");
+        }
+    }
+}

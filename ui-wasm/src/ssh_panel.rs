@@ -59,7 +59,7 @@ pub fn SshPanel() -> impl IntoView {
     };
 
     let open = Memo::new(move |_| {
-        store.config.with(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).cloned().collect::<Vec<_>>())
+        store.config.with(|c| c.roots.iter().filter(|r| r.is_ssh()).cloned().collect::<Vec<_>>())
     });
 
     view! {

@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::state::{use_store, Store};
-use crate::util::{by_id, esc, icon_view, spawn, Timer};
+use crate::util::{by_id, icon_view, spawn, Timer};
 use crate::viewers::FindCount;
 
 thread_local! {
@@ -159,8 +159,4 @@ pub fn OutlinePopover() -> impl IntoView {
             </div>
         </div>
     }
-}
-
-pub fn _esc(s: &str) -> String {
-    esc(s)
 }

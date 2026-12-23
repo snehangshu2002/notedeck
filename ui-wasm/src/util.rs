@@ -189,10 +189,6 @@ pub fn storage_set(k: &str, v: &str) {
     }
 }
 
-pub fn log(msg: &str) {
-    web_sys::console::log_1(&JsValue::from_str(msg));
-}
-
 // ---------------------------------------------------------------- DOM + JS helpers
 
 pub fn document() -> web_sys::Document {
@@ -323,6 +319,30 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let _ = js_sys::Reflect::set(&opts, &"sensitivity".into(), &"base".into());
     let r = js_sys::JsString::from(a).locale_compare(b, &js_sys::Array::new(), &opts);
     r.cmp(&0)
+}
+
+/// Copy to the clipboard. False when that isn't possible.
+pub async fn write_clipboard(text: &str) -> bool {
+    let write = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
+        .and_then(|cb| js_call(&cb, "writeText", &[text.into()]))
+        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
+    match write {
+        Some(p) => wasm_bindgen_futures::JsFuture::from(p).await.is_ok(),
+        None => false,
+    }
+}
+
+/// Copy to the clipboard and tell the user how it went.
+pub fn copy_text(text: impl Into<String>, done: impl Into<String>) {
+    let (text, done) = (text.into(), done.into());
+    spawn(async move {
+        if write_clipboard(&text).await {
+            toast(done, "info");
+        } else {
+            toast("The clipboard is not available", "error");
+        }
+    });
 }
 
 /// `setTimeout` with a cancel handle.

@@ -17,12 +17,12 @@ static PUBLISH: Mutex<()> = Mutex::new(());
 /// Fingerprint of a file's bytes (FNV-1a 64 and the length). It is fixed, not per build,
 /// because co-editing peers on other computers compare the versions they saved.
 pub fn version(bytes: &[u8]) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{h:016x}-{:x}", bytes.len())
+    format!("{:016x}-{:x}", fnv1a(bytes), bytes.len())
+}
+
+/// FNV-1a. What it gives is stored and compared between computers: it must never change.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// `Err` when `current` (what is stored now) is neither the version the caller started from

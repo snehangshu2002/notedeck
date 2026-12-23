@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 use super::latex_doc::{in_project, Doc};
 use super::latex_keys::LATEX_TOOLS;
-use super::latex_ui::{confirm_box, Diag};
+use super::latex_ui::{Diag};
 use crate::dialogs::{context_menu, CtxItem};
 use crate::tauri::invoke;
 use crate::util::{base_name, icon, toast};
@@ -93,7 +93,7 @@ pub fn export_pdf(doc: &Rc<Doc>) {
         let run = async {
             let mut r: ExportResult = invoke("latex_export", &json!({ "root": root, "main": main, "job": job, "overwrite": false })).await?;
             if !r.written {
-                if !confirm_box("Replace PDF?", &format!("“{}” already exists. Replace it with the compiled PDF?", r.path), "Replace").await {
+                if !crate::dialogs::confirm_box("Replace PDF?", &format!("“{}” already exists. Replace it with the compiled PDF?", r.path), "Replace", false).await {
                     return Ok(None);
                 }
                 r = invoke("latex_export", &json!({ "root": root, "main": main, "job": job, "overwrite": true })).await?;

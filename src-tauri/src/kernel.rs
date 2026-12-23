@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -516,7 +516,7 @@ fn spawn_command(spec: &ResolvedSpec, conn_file: &Path) -> Result<Child, String>
     if spec.kernelspec.argv.is_empty() {
         return Err("Kernel spec has empty argv".into());
     }
-    let mut cmd = Command::new(&spec.kernelspec.argv[0]);
+    let mut cmd = crate::proc::command(&spec.kernelspec.argv[0]);
     cmd.current_dir(&spec.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -537,11 +537,6 @@ fn spawn_command(spec: &ResolvedSpec, conn_file: &Path) -> Result<Child, String>
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
     cmd.spawn()
@@ -932,7 +927,7 @@ mod tests {
         let runtime_dir = tmp.join("runtime");
         std::fs::create_dir_all(&tmp).unwrap();
 
-        assert!(Command::new(&uv)
+        assert!(std::process::Command::new(&uv)
             .args(["venv", "--seed"])
             .arg(&env_dir)
             .status()
@@ -943,7 +938,7 @@ mod tests {
         } else {
             env_dir.join("bin").join("python")
         };
-        assert!(Command::new(&uv)
+        assert!(std::process::Command::new(&uv)
             .args(["pip", "install", "--python"])
             .arg(&python)
             .arg("ipykernel")

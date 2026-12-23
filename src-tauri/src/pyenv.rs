@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -130,7 +130,7 @@ fn emit_setup(app: &AppHandle, line: impl Into<String>, done: bool, ok: bool, er
 
 /// True when `python` starts. The base interpreter a venv links to can be gone.
 fn python_runs(python: &Path) -> bool {
-    Command::new(python)
+    crate::proc::command(python)
         .args(["-c", ""])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -229,7 +229,7 @@ fn run_uv_streaming(
         return Err("Setup cancelled.".into());
     }
 
-    let mut child = Command::new(uv)
+    let mut child = crate::proc::command(uv)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -354,7 +354,7 @@ pub fn install(packages: Vec<String>, target_python: PathBuf) -> Result<(), Stri
         ));
     }
 
-    let mut cmd = Command::new(uv);
+    let mut cmd = crate::proc::command(uv);
     cmd.args(["pip", "install", "--python"]);
     cmd.arg(&target_python);
     cmd.arg("--");

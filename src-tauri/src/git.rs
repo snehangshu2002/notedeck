@@ -219,12 +219,11 @@ pub(crate) fn decoded(out: Output) -> Out {
 
 pub(crate) fn local_git(dir: &PathBuf, mode: Mode, args: &[&str]) -> Command {
     let (argv, env) = invocation(mode, args);
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::proc::command("git");
     cmd.current_dir(dir).args(argv).envs(env);
     // Tests must not depend on the developer's own git config.
     #[cfg(test)]
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-    crate::sftp::hide_window(&mut cmd);
     cmd
 }
 

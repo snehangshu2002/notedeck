@@ -562,7 +562,7 @@ fn LibrariesPage() -> impl IntoView {
         <div class="set-list">
             {move || roots().into_iter().map(|r| {
                 let id = r.id;
-                let icon = if r.path.starts_with("ssh://") { "server" } else { "library" };
+                let icon = if r.is_ssh() { "server" } else { "library" };
                 view! {
                     <div class="set-item">
                         {icon_view(icon, "")}

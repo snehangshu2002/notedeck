@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use notedeck_types::{MergeQuestion, Root, ShareCheck};
 use serde_json::json;
 
-use crate::actions::copy_text;
+use crate::util::copy_text;
 use crate::dialogs::{modal, modal_try, toast_action, Btn, Field, ModalSpec};
 use crate::state::Store;
 use crate::tauri::{invoke, NoArgs};

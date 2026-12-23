@@ -69,11 +69,10 @@ enum Kind {
 }
 
 fn kind_of(path: &str) -> Kind {
-    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "md" | "markdown" | "mdown" | "mkd" => Kind::Markdown,
-        "ipynb" => Kind::Notebook,
-        "html" | "htm" | "xhtml" => Kind::Html,
+    match notedeck_types::kind_of(path) {
+        "markdown" => Kind::Markdown,
+        "notebook" => Kind::Notebook,
+        "html" => Kind::Html,
         "docx" => Kind::Docx,
         "pdf" => Kind::Pdf,
         _ => Kind::Other,
@@ -479,18 +478,6 @@ fn svg_url(svg: &str) -> String {
     format!("data:image/svg+xml;charset=utf-8,{}", String::from(js_sys::encode_uri_component(svg)))
 }
 
-fn copy_svg(svg: &str) {
-    let ok = web_sys::window()
-        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
-        .and_then(|cb| crate::util::js_call(&cb, "writeText", &[svg.into()]))
-        .is_some();
-    if ok {
-        toast("Diagram copied as SVG", "info");
-    } else {
-        toast("The clipboard is not available", "error");
-    }
-}
-
 fn save_png(root: u32, path: String, svg: String) {
     spawn(async move {
         // HTML inside a drawing leaves the canvas unreadable.
@@ -528,7 +515,7 @@ pub fn diagram_menu(root: u32, path: &str, svg: String, x: f64, y: f64) {
     }
     let (copy, save, path) = (svg.clone(), svg, path.to_string());
     let items = vec![
-        CtxItem::new("Copy diagram as SVG", "copy", move || copy_svg(&copy)),
+        CtxItem::new("Copy diagram as SVG", "copy", move || crate::util::copy_text(&copy, "Diagram copied as SVG")),
         CtxItem::new("Save diagram as PNG\u{2026}", "import", move || save_png(root, path.clone(), save.clone())),
     ];
     context_menu(x, y, items);

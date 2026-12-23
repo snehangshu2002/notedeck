@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 use serde_json::json;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 
 use notedeck_types::Node;
 
@@ -13,23 +13,6 @@ use crate::util::{
     toast, toast_err,
 };
 use leptos::leptos_dom::helpers::window_event_listener;
-
-fn copy_to_clipboard(text: String) {
-    let copied = web_sys::window()
-        .map(|w| w.navigator())
-        .and_then(|nav| js_sys::Reflect::get(&nav, &JsValue::from_str("clipboard")).ok())
-        .and_then(|cb| {
-            let func = js_sys::Reflect::get(&cb, &JsValue::from_str("writeText")).ok()?;
-            let f = func.dyn_into::<js_sys::Function>().ok()?;
-            f.call1(&cb, &JsValue::from_str(&text)).ok()
-        })
-        .is_some();
-    if copied {
-        toast("Copied relative path", "info");
-    } else {
-        toast("Clipboard unavailable", "error");
-    }
-}
 
 /// Close every tab `keep` says no to. The tab being shown is saved first; when it closes, the
 /// tab at `next` takes over.
@@ -234,7 +217,7 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
     }
 
     // SSH libraries stay in one window (see `open_tab_window`).
-    let remote = store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == t.root && r.path.starts_with("ssh://")));
+    let remote = store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == t.root && r.is_ssh()));
     let has_new_window = !remote && (last > 0 || crate::tauri::window_target().is_none());
     // A library tab has nothing to rename or find: don't stack two separators.
     if (last > 0 || !t.path.is_empty() || has_new_window) && items.last().is_some_and(|i| !i.sep) {
@@ -275,7 +258,7 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
         items.push(CtxItem::sep());
     }
     items.push(CtxItem::new("Copy relative path", "file", move || {
-        copy_to_clipboard(rel_path.clone());
+        crate::util::copy_text(rel_path.clone(), "Copied relative path");
     }));
     items.push(CtxItem::new("Show in file manager", "folderOpen", move || {
         if store.sidebar_collapsed.get_untracked() {

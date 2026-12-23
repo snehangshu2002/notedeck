@@ -307,19 +307,10 @@ impl SshTarget {
         if let Some(p) = self.port {
             cmd.arg("-p").arg(p.to_string());
         }
-        hide_window(&mut cmd);
+        crate::proc::hide_window(&mut cmd);
         cmd
     }
 }
-
-#[cfg(windows)]
-pub fn hide_window(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-}
-
-#[cfg(not(windows))]
-pub fn hide_window(_cmd: &mut Command) {}
 
 pub struct Sftp {
     stdin: Mutex<ChildStdin>,

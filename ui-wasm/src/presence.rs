@@ -86,7 +86,7 @@ fn now() -> f64 {
 }
 
 fn is_remote(store: Store, root: u32) -> bool {
-    store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://")))
+    store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh()))
 }
 
 #[component]
@@ -224,7 +224,7 @@ pub fn Presence() -> impl IntoView {
         spawn_local(async move {
             loop {
                 sleep(BEAT_MS).await;
-                let roots: Vec<u32> = store.config.with_untracked(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).map(|r| r.id).collect());
+                let roots: Vec<u32> = store.config.with_untracked(|c| c.roots.iter().filter(|r| r.is_ssh()).map(|r| r.id).collect());
                 if roots.is_empty() {
                     beating.set_value(false);
                     peers.update(|m| m.clear());
@@ -244,7 +244,7 @@ pub fn Presence() -> impl IntoView {
 
     // Join SSH libraries as they appear; tell the others when the open file changes.
     Effect::new(move |_| {
-        let roots: Vec<u32> = store.config.with(|c| c.roots.iter().filter(|r| r.path.starts_with("ssh://")).map(|r| r.id).collect());
+        let roots: Vec<u32> = store.config.with(|c| c.roots.iter().filter(|r| r.is_ssh()).map(|r| r.id).collect());
         if !roots.is_empty() {
             start_beating();
         }

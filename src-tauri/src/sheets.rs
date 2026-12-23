@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::fsutil;
 
@@ -111,11 +112,18 @@ impl Book {
     }
 }
 
+struct Cached {
+    path: PathBuf,
+    stamp: (i64, i64),
+    book: Arc<Book>,
+    used: Instant,
+}
+
 /// Parsed workbooks, so scrolling and find don't re-read the file. A cached book is used only
 /// while the file's mtime and size are unchanged; `invalidate` drops it after a save.
 #[derive(Default)]
 pub struct SheetCache {
-    books: Mutex<Vec<(PathBuf, (i64, i64), Arc<Book>)>>,
+    books: Mutex<Vec<Cached>>,
 }
 
 const CACHED_BOOKS: usize = 2;
@@ -127,9 +135,10 @@ impl SheetCache {
         let stamp = crate::library::stamp(path).ok_or("Cannot read file")?;
         {
             let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(i) = books.iter().position(|(p, s, _)| p == path && *s == stamp) {
-                let entry = books.remove(i);
-                let book = entry.2.clone();
+            if let Some(i) = books.iter().position(|c| c.path == path && c.stamp == stamp) {
+                let mut entry = books.remove(i);
+                entry.used = Instant::now();
+                let book = entry.book.clone();
                 books.insert(0, entry);
                 return Ok(book);
             }
@@ -137,8 +146,8 @@ impl SheetCache {
         // Parse outside the lock: big workbooks take a while.
         let book = Arc::new(load_book(path)?);
         let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
-        books.retain(|(p, _, _)| p != path);
-        books.insert(0, (path.to_path_buf(), stamp, book.clone()));
+        books.retain(|c| c.path != path);
+        books.insert(0, Cached { path: path.to_path_buf(), stamp, book: book.clone(), used: Instant::now() });
         let keep = if book.cell_count() > BIG_BOOK_CELLS { 1 } else { CACHED_BOOKS };
         books.truncate(keep);
         Ok(book)
@@ -150,8 +159,27 @@ impl SheetCache {
     }
 
     pub fn invalidate(&self, path: &Path) {
-        self.books.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _, _)| p != path);
+        self.books.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.path != path);
     }
+
+    /// Forget the books that nobody read for `idle`.
+    pub fn drop_idle(&self, idle: Duration) {
+        self.books.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.used.elapsed() < idle);
+    }
+}
+
+/// How long a book stays after its viewer closed, for someone who goes back and forth.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// A spreadsheet viewer closed: a parsed book can take more memory than the rest of the app.
+#[tauri::command]
+pub fn sheet_closed(cache: tauri::State<Arc<SheetCache>>) {
+    let cache = cache.inner().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(IDLE);
+        cache.drop_idle(IDLE);
+        crate::mem::trim_heap();
+    });
 }
 
 fn ext_of(path: &Path) -> String {
@@ -619,6 +647,21 @@ mod tests {
 
     fn write_sheet(path: &Path, edits: &[SheetEdit]) -> Result<(), String> {
         fsutil::atomic_write(path, &apply_edits(path, &fs::read(path).unwrap(), edits)?)
+    }
+
+    #[test]
+    fn a_book_nobody_reads_is_forgotten() {
+        let dir = crate::fsutil::tests::temp_dir("idle-book");
+        let path = dir.join("a.csv");
+        std::fs::write(&path, "1,2\n").unwrap();
+        let cache = SheetCache::default();
+        cache.get(&path).unwrap();
+        cache.drop_idle(Duration::from_secs(60));
+        assert_eq!(cache.books.lock().unwrap().len(), 1, "read a moment ago");
+        std::thread::sleep(Duration::from_millis(20));
+        cache.drop_idle(Duration::from_millis(10));
+        assert!(cache.books.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

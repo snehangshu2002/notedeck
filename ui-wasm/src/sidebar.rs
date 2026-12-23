@@ -590,7 +590,7 @@ fn SideFoot() -> impl IntoView {
     view! {
         <div class="side-foot" hidden=move || root.with(|r| r.is_none())>
             <span>{move || files.get().map(|n| format!("{} file{}", crate::util::locale_num(n as _), if n == 1 { "" } else { "s" }))}</span>
-            <span>{move || root.with(|r| r.as_ref().map(|r| if r.path.starts_with("ssh://") { "SSH" } else { "Local" }))}</span>
+            <span>{move || root.with(|r| r.as_ref().map(|r| if r.is_ssh() { "SSH" } else { "Local" }))}</span>
         </div>
     }
 }
@@ -789,7 +789,7 @@ fn Trees() -> impl IntoView {
                 view! {
                     <div class="tree-root">
                         <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=r.path.clone()>
-                            {icon_view(if r.path.starts_with("ssh://") { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
+                            {icon_view(if r.is_ssh() { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
                             <span class="count" title="Files">{move || files.get()}</span>
                             <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
                         </div>

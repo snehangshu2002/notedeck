@@ -284,11 +284,6 @@ struct RunOut {
 /// Run a command, polling so it can be cancelled or timed out.
 fn run(mut cmd: Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<RunOut, RunError> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child: Child = cmd.spawn().map_err(|e| RunError::Spawn(e.to_string()))?;
     let drain = |r: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
@@ -869,7 +864,7 @@ fn search_list(dirs: &[&Path]) -> std::ffi::OsString {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut s = std::ffi::OsString::new();
     for d in dirs {
-        s.push(d.as_os_str());
+        s.push(crate::proc::plain_path(d));
         s.push(sep);
     }
     s
@@ -878,7 +873,7 @@ fn search_list(dirs: &[&Path]) -> std::ffi::OsString {
 fn path_list(dir: &Path) -> std::ffi::OsString {
     // A trailing separator keeps the default search path.
     let sep = if cfg!(windows) { ";" } else { ":" };
-    let mut s = dir.as_os_str().to_owned();
+    let mut s = crate::proc::plain_path(dir).into_os_string();
     s.push(sep);
     s
 }
@@ -900,7 +895,7 @@ fn tex_caches() -> &'static [PathBuf] {
     static DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     DIRS.get_or_init(|| {
         let mut dirs = Vec::new();
-        if let Some(out) = find_program("kpsewhich").and_then(|k| Command::new(k).args(["-var-value", "TEXMFVAR"]).output().ok()) {
+        if let Some(out) = find_program("kpsewhich").and_then(|k| crate::proc::command(k).args(["-var-value", "TEXMFVAR"]).output().ok()) {
             let var = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
             // LuaTeX makes this folder on first use; it could not any more.
             if var.is_absolute() && std::fs::create_dir_all(&var).is_ok() {
@@ -914,7 +909,7 @@ fn tex_caches() -> &'static [PathBuf] {
 
 /// A TeX-family command whose inputs are searched in `src_dir`, run in `cwd`.
 fn tex_cmd(bin: &Path, cwd: &Path, src_dir: &Path, build: &Path) -> Result<Command, RunError> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::proc::command(bin);
     // Writes: "p" keeps output inside the build dir (TEXMFOUTPUT). Reads keep TeX
     // Live's default ("a"): "p" breaks \input{../shared} and "r" refuses any path
     // with a dot-folder, which includes the build dir itself (~/.cache/…).
@@ -1091,7 +1086,8 @@ fn run_tectonic(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Outcome, RunError> {
     let _ = std::fs::remove_file(build_tex.with_extension("pdf"));
-    let mut cmd = Command::new(bin);
+    let src_dir = &crate::proc::plain_path(src_dir);
+    let mut cmd = crate::proc::command(bin);
     // V1 interface. Not `--untrusted`: it also disables `-Z search-path`, which
     // `\input` of files next to the source needs. Shell escape stays off: it is
     // only enabled by `-Z shell-escape`, which is never passed.

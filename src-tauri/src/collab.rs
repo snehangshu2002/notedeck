@@ -72,16 +72,6 @@ impl Collab {
     }
 }
 
-/// FNV-1a, for short stable names.
-fn fnv_bytes(data: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in data {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 /// Socket path on the server: inside the library, whose permissions decide who can join. The
 /// relay copes with paths too long for a socket.
 fn socket_path(base: &str) -> String {
@@ -116,7 +106,7 @@ fn install_relay(lib: &RemoteLib) -> R<String> {
     let home = sftp.realpath(".").map_err(String::from)?;
     let dir = format!("{}/.cache/notedeck", home.trim_end_matches('/'));
     // Named by content, so a new version never replaces one that is running.
-    let path = format!("{dir}/notedeck-relay-{:016x}", fnv_bytes(bin));
+    let path = format!("{dir}/notedeck-relay-{:016x}", crate::fsutil::fnv1a(bin));
     let present = sftp.stat(&path).ok().and_then(|a| a.size) == Some(bin.len() as u64);
     if !present {
         sftp.mkdir_all(&dir).map_err(String::from)?;
@@ -218,14 +208,13 @@ fn conn_for(app: &AppHandle, root: u32) -> R<Arc<Conn>> {
 }
 
 fn git_config(key: &str) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::proc::command("git");
     // Read-only lookup through git itself (~/.gitconfig, ~/.config/git/config, system config,
     // includes), run from the home folder so no repository's local config leaks in.
     cmd.args(["config", "--get", key]);
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         cmd.current_dir(home);
     }
-    crate::sftp::hide_window(&mut cmd);
     let out = cmd.output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !v.is_empty()).then_some(v)
@@ -244,11 +233,6 @@ pub fn identity(collab: &Collab) -> CollabIdentity {
     };
     *g = Some(id.clone());
     id
-}
-
-#[tauri::command]
-pub fn collab_identity(collab: State<Collab>) -> CollabIdentity {
-    identity(&collab)
 }
 
 /// Join the room of `path`. `peers` tells the editor whether to take the text from the

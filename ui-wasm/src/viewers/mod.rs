@@ -46,8 +46,7 @@ pub mod text_util;
 
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
-/// Kinds that have an editor (`EDITABLE` in viewers.js).
-pub const EDITABLE: &[&str] = &["markdown", "html", "text", "sheet", "latex", "notebook"];
+pub use notedeck_types::EDITABLE;
 
 /// Find result shown in the find bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -91,8 +90,6 @@ pub struct ViewerCtx {
     /// CSS variables a custom theme passes into preview frames (util.js `previewVars`), or None.
     pub preview_vars: Signal<Option<serde_json::Value>>,
     pub has_libreoffice: bool,
-    /// Autosave enabled in settings (viewers may debounce their own work with it).
-    pub autosave: bool,
     /// The file is in an SSH library: text editors join live co-editing.
     pub remote: bool,
     pub register: Cb<ViewerApi>,
@@ -146,18 +143,4 @@ pub fn Viewer(ctx: ViewerCtx) -> impl IntoView {
         ("office", _) => office::OfficeView(office::OfficeViewProps { ctx }).into_any(),
         _ => basic::OtherView(basic::OtherViewProps { ctx, message: String::new() }).into_any(),
     }
-}
-
-/// Placeholder used by stubs until a viewer is ported.
-pub fn not_ported(ctx: &ViewerCtx, what: &str) -> AnyView {
-    (ctx.register)(ViewerApi::default());
-    let name = crate::util::base_name(&ctx.path).to_string();
-    let what = what.to_string();
-    view! {
-        <div class="empty-state">
-            <h2>{name}</h2>
-            <p class="muted">{format!("The {what} viewer is not ported to the Rust UI yet.")}</p>
-        </div>
-    }
-    .into_any()
 }

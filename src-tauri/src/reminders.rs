@@ -418,7 +418,8 @@ pub fn start(app: AppHandle) {
                     let config = state.config.lock().unwrap_or_else(|e| e.into_inner());
                     (config.task_summary, config.event_reminders_off)
                 };
-                can_be_due(summary, off, || crate::google::commands::has_account(&app))
+                // Another NoteDeck reminds as long as it has the lock; getting it wakes this thread.
+                desktop::holds_app_lock(&app) && can_be_due(summary, off, || crate::google::commands::has_account(&app))
             });
             std::thread::sleep(Duration::from_secs(3));
             if desktop::holds_app_lock(&app) {

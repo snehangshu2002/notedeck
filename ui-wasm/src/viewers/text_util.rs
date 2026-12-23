@@ -35,40 +35,9 @@ impl<T> Local<T> {
 
 // ------------------------------------------------------------------ timers
 
-pub fn set_timeout(ms: i32, f: impl FnOnce() + 'static) -> i32 {
-    let cb = Closure::once_into_js(f);
-    web_sys::window()
-        .and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms).ok())
-        .unwrap_or(0)
-}
-
-pub fn clear_timeout(h: i32) {
-    if let Some(w) = web_sys::window() {
-        w.clear_timeout_with_handle(h);
-    }
-}
-
-/// Restartable single timer (util.js `debounce`).
-#[derive(Default)]
-pub struct Debounce {
-    handle: Cell<Option<i32>>,
-}
-
-impl Debounce {
-    pub fn call(&self, ms: i32, f: impl FnOnce() + 'static) {
-        self.cancel();
-        self.handle.set(Some(set_timeout(ms, f)));
-    }
-    pub fn cancel(&self) {
-        if let Some(h) = self.handle.take() {
-            clear_timeout(h);
-        }
-    }
-}
-
 /// How long to wait after a key press before work that reads the whole text: longer the larger
 /// the text is, so that such work does not get between key presses.
-pub fn typing_delay(len: usize, base: i32) -> i32 {
+pub fn typing_delay(len: usize, base: u64) -> u64 {
     match len {
         0..=100_000 => base,
         100_001..=500_000 => base * 3,
@@ -212,7 +181,7 @@ impl FindWaiter {
             *me.resolve.borrow_mut() = Some(res);
         });
         let me2 = self.clone();
-        set_timeout(700, move || {
+        crate::util::timeout(700, move || {
             if me2.gen.get() == gen {
                 me2.deliver(FindCount::default());
             }
@@ -294,7 +263,7 @@ fn script_start(html: &str) -> usize {
     }
 }
 
-fn bridge_script_tag(src: &str, token: &str) -> String {
+pub(super) fn bridge_script_tag(src: &str, token: &str) -> String {
     format!(r#"<script src="{}" data-nd-token="{}"></script>"#, esc(src), esc(token))
 }
 

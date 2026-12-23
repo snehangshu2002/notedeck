@@ -32,7 +32,7 @@ use web_sys::{Document, Element, Event, EventTarget, HtmlElement, HtmlTextAreaEl
 use super::disk::{Disk, DiskApi};
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::tauri::{invoke, sheet_range_to_latex};
-use crate::util::{esc, ext_of, js_call, sleep, storage_get, storage_set, toast};
+use crate::util::{esc, ext_of, sleep, storage_get, storage_set, toast};
 
 const ROW_H: f64 = 26.0;
 const COL_W: f64 = 112.0;
@@ -1994,14 +1994,7 @@ fn key_of(k: &KeyboardEvent) -> Option<Key> {
 
 /// Copy to the clipboard; says so when it doesn't work.
 async fn copy_text(text: &str) -> bool {
-    let write = web_sys::window()
-        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
-        .and_then(|cb| js_call(&cb, "writeText", &[text.into()]))
-        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
-    let ok = match write {
-        Some(p) => wasm_bindgen_futures::JsFuture::from(p).await.is_ok(),
-        None => false,
-    };
+    let ok = crate::util::write_clipboard(text).await;
     if !ok {
         toast("Can't use the clipboard", "error");
     }
@@ -2360,6 +2353,7 @@ pub fn SheetView(ctx: ViewerCtx) -> impl IntoView {
         if let Some(sh) = holder.borrow_mut().take() {
             sh.destroy();
         }
+        spawn_local(async { let _ = crate::tauri::invoke_unit("sheet_closed", &crate::tauri::NoArgs {}).await; });
     });
 
     spawn_local(async move {

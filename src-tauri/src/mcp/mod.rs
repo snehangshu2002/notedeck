@@ -39,6 +39,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::state::lock;
 use crate::history::Keeper;
 use crate::kernel::KernelManager;
 use crate::latex::LatexJobs;
@@ -50,10 +51,6 @@ use crate::{commands, indexer, unsaved};
 type R<T> = Result<T, String>;
 
 pub(crate) const OFF: &str = "AI access is switched off in NoteDeck. The user can switch it on in Settings > AI access.";
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     err.to_string()

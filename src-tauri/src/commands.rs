@@ -2,13 +2,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::state::lock;
 use crate::history::Keeper;
 use rusqlite::Connection;
 use crate::library::{self, check_name, move_path, unique_path};
@@ -25,10 +26,6 @@ type R<T> = Result<T, String>;
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     err.to_string()
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 fn parent_rel(rel: &str) -> String {
@@ -410,12 +407,6 @@ pub async fn remote_set_password(app: AppHandle, root: u32, password: String) ->
     .await
 }
 
-/// Connection status of an SSH library: `None` when fine (or local), else the last error.
-#[tauri::command]
-pub fn remote_status(state: State<AppState>, root: u32) -> Option<String> {
-    state.remote(root).and_then(|r| r.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone())
-}
-
 #[tauri::command]
 pub async fn open_file_path(app: AppHandle, path: String) -> R<(Root, String)> {
     blocking(move || open_file_sync(&app, path)).await
@@ -674,7 +665,7 @@ pub async fn history_restore(
     let keeper = keeper(&state, root)?;
     if is_note(part.as_deref()) {
         let meta_root = state.meta_root(root)?;
-        let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+        let adjacent = state.adjacent_for(root);
         let db = state.db(root)?;
         return blocking(move || restore_note_sync(&db, &keeper, &meta_root, &path, version, &expected, adjacent)).await;
     }
@@ -999,7 +990,7 @@ pub(crate) fn trash_entry_sync(state: &AppState, keeper: &Keeper, root: u32, pat
         return Err("Cannot delete library root".into());
     }
     let root_path = state.meta_root(root)?;
-    let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+    let adjacent = state.adjacent_for(root);
     let db = state.db(root)?;
     // The file can come back from the trash, so what the user wrote about it is only set aside.
     let items = match state.loc(root)? {
@@ -1179,7 +1170,7 @@ pub(crate) fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option
 /// Attach it to the file's new place, then drop it from the old library.
 pub(crate) fn enter_library(state: &AppState, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
     let Some(from) = data.filter(|d| !d.items.is_empty()) else { return Ok(()) };
-    let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_sidecars() && !state.is_remote(id))) };
+    let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_for(id))) };
     // One database at a time: two moves in opposite directions must not wait for each other.
     {
         let (db, meta_root, adjacent) = settings(dest)?;
@@ -1757,11 +1748,6 @@ pub async fn latex_pdf(state: State<'_, AppState>, job: String) -> R<Response> {
 }
 
 #[tauri::command]
-pub fn latex_cancel(jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, job: String) {
-    jobs.cancel(&job);
-}
-
-#[tauri::command]
 pub fn latex_engines() -> Vec<EngineInfo> {
     latex::available_engines()
 }
@@ -2040,7 +2026,7 @@ pub async fn save_file_note(
     body: String,
 ) -> R<bool> {
     let root_path = state.meta_root(root)?;
-    let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+    let adjacent = state.adjacent_for(root);
     let db = state.db(root)?;
     let keeper = keeper(&state, root)?;
     blocking(move || {
@@ -2345,8 +2331,8 @@ pub async fn list_pdf_annotations(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn add_pdf_annotation(
-    state: State<AppState>,
+pub async fn add_pdf_annotation(
+    app: AppHandle,
     root: u32,
     path: String,
     page: i64,
@@ -2355,7 +2341,7 @@ pub fn add_pdf_annotation(
     comment: String,
     color: String,
 ) -> R<PdfAnnotation> {
-    add_pdf_annotation_sync(&state, root, path, page, rect_json, quote, comment, color)
+    blocking(move || add_pdf_annotation_sync(&app.state::<AppState>(), root, path, page, rect_json, quote, comment, color)).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2371,16 +2357,12 @@ pub(crate) fn add_pdf_annotation_sync(
 ) -> R<PdfAnnotation> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    if state.is_remote(root) {
-        crate::remote::rel_parts(&path)?;
-    } else {
-        let _ = state.resolve(root, &path)?;
-    }
+    check_rel(state, root, &path)?;
     if page < 1 {
         return Err("Page must be >= 1".into());
     }
     let root_path = state.meta_root(root)?;
-    let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+    let adjacent = state.adjacent_for(root);
     let now = db::now();
     let db = state.db(root)?;
     let conn = lock(&db);
@@ -2405,14 +2387,14 @@ pub(crate) fn add_pdf_annotation_sync(
 }
 
 #[tauri::command]
-pub fn update_pdf_annotation(
-    state: State<AppState>,
+pub async fn update_pdf_annotation(
+    app: AppHandle,
     root: u32,
     id: String,
     comment: String,
     color: String,
 ) -> R<PdfAnnotation> {
-    update_pdf_annotation_sync(&state, root, id, comment, color)
+    blocking(move || update_pdf_annotation_sync(&app.state::<AppState>(), root, id, comment, color)).await
 }
 
 pub(crate) fn update_pdf_annotation_sync(
@@ -2423,7 +2405,7 @@ pub(crate) fn update_pdf_annotation_sync(
     color: String,
 ) -> R<PdfAnnotation> {
     let root_path = state.meta_root(root)?;
-    let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+    let adjacent = state.adjacent_for(root);
     let db = state.db(root)?;
     let conn = lock(&db);
     let mut ann = db::get_pdf_annotation_by_id(&conn, &id)
@@ -2438,13 +2420,13 @@ pub(crate) fn update_pdf_annotation_sync(
 }
 
 #[tauri::command]
-pub fn delete_pdf_annotation(state: State<AppState>, root: u32, id: String) -> R<()> {
-    delete_pdf_annotation_sync(&state, root, id)
+pub async fn delete_pdf_annotation(app: AppHandle, root: u32, id: String) -> R<()> {
+    blocking(move || delete_pdf_annotation_sync(&app.state::<AppState>(), root, id)).await
 }
 
 pub(crate) fn delete_pdf_annotation_sync(state: &AppState, root: u32, id: String) -> R<()> {
     let root_path = state.meta_root(root)?;
-    let adjacent = state.adjacent_sidecars() && !state.is_remote(root);
+    let adjacent = state.adjacent_for(root);
     let db = state.db(root)?;
     let conn = lock(&db);
     let path = db::get_pdf_annotation_by_id(&conn, &id)
@@ -2732,16 +2714,8 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
     if let Some(lib) = state.remote(root) {
         let db = state.db(root)?;
         std::thread::spawn(move || {
-            if let Ok(tree) = lib.tree() {
-                let mut flat = Vec::new();
-                crate::remote::flatten(&tree, &mut flat);
-                for n in flat.iter().filter(|n| !n.is_dir && n.size <= 4 * 1024 * 1024) {
-                    if matches!(n.kind.as_str(), "markdown" | "text" | "latex" | "html" | "notebook") {
-                        crate::remote::index_one(&lib, &db, &n.path);
-                    }
-                }
-                let mut conn = lock(&db);
-                indexer::resolve_all_links(&mut conn);
+            if let Ok(tree) = lib.scan() {
+                crate::remote::index_all(&lib, &db, &tree);
             }
             let _ = app.emit("index-done", root);
         });

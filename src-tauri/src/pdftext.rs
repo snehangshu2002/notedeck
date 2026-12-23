@@ -64,7 +64,7 @@ fn helper(path: &Path) -> std::io::Result<Command> {
     #[cfg(test)]
     cmd.args(["--exact", "pdftext::tests::helper", "--nocapture"]);
     cmd.env(HELPER_FLAG, path).env_remove(PAGE_FLAG).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    crate::sftp::hide_window(&mut cmd);
+    crate::proc::hide_window(&mut cmd);
     #[cfg(unix)]
     confine(&mut cmd, MAX_MEMORY, None);
     Ok(cmd)

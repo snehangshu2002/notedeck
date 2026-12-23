@@ -13,6 +13,7 @@ use notedeck_types::{
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Manager};
 
+use crate::commands::blocking;
 use crate::commands::{keeper, tell_history};
 use crate::state::{AppState, Db, Loc};
 use crate::{daily, db, fsutil, indexer, markdown, unsaved};
@@ -515,7 +516,8 @@ pub fn renamed(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> 
 }
 
 pub fn scanned(conn: &Connection, path: &str) -> bool {
-    conn.query_row("SELECT 1 FROM task_files WHERE path = ?1", params![path], |_| Ok(()))
+    conn.prepare_cached("SELECT 1 FROM task_files WHERE path = ?1")
+        .and_then(|mut q| q.query_row(params![path], |_| Ok(())))
         .optional()
         .ok()
         .flatten()
@@ -717,10 +719,6 @@ pub(crate) fn sources(state: &AppState) -> Vec<Source> {
             Some(Source { root, db, editable })
         })
         .collect()
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Background task failed: {e}"))?
 }
 
 #[tauri::command]

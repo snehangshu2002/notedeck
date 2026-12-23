@@ -154,13 +154,13 @@ impl Default for GraphState {
 
 /// Legend name and colour (dark, light) of a file type.
 fn type_look(ext: &str) -> (&'static str, &'static str, &'static str) {
-    match ext {
-        "md" | "markdown" => ("Notes", "#60a5fa", "#2563eb"),
+    match notedeck_types::kind_of_ext(ext) {
+        "markdown" => ("Notes", "#60a5fa", "#2563eb"),
         "pdf" => ("PDF", "#f87171", "#dc2626"),
-        "tex" | "latex" => ("LaTeX", "#4ade80", "#16a34a"),
-        "xlsx" | "xlsm" | "ods" | "csv" => ("Tables", "#fbbf24", "#d97706"),
-        "html" | "htm" => ("HTML", "#fb923c", "#ea580c"),
-        "docx" | "pptx" | "odt" | "odp" => ("Office", "#a78bfa", "#7c3aed"),
+        "latex" => ("LaTeX", "#4ade80", "#16a34a"),
+        "sheet" => ("Tables", "#fbbf24", "#d97706"),
+        "html" => ("HTML", "#fb923c", "#ea580c"),
+        "docx" | "pptx" | "office" => ("Office", "#a78bfa", "#7c3aed"),
         _ => ("Other", "#94a3b8", "#64748b"),
     }
 }

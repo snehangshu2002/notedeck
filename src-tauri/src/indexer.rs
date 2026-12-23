@@ -202,7 +202,14 @@ pub fn index_file(root: &Path, db: &Db, abs: &Path) {
     if meta_sync::is_adjacent_sidecar(abs) {
         return;
     }
-    index_file_inner(root, db, abs, true);
+    if index_file_inner(root, db, abs, true) {
+        resolve_all_links(&mut db.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
+/// `index_file` for one of the files an event told of. True: resolve the links at the end.
+pub fn index_changed(root: &Path, db: &Db, abs: &Path) -> bool {
+    !meta_sync::is_adjacent_sidecar(abs) && index_file_inner(root, db, abs, true)
 }
 
 /// `index_file` for one of many files: the caller resolves the links once, at the end.
@@ -219,20 +226,21 @@ fn index_tasks(db: &Db, abs: &Path, rel: &str) {
     }
 }
 
-fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
-    let Some(rel) = to_rel(root, abs) else { return };
-    let Some((mtime, size)) = stamp(abs) else { return };
+/// `event`: this very file was reported as changed. True when the index of its content is new.
+fn index_file_inner(root: &Path, db: &Db, abs: &Path, event: bool) -> bool {
+    let Some(rel) = to_rel(root, abs) else { return false };
+    let Some((mtime, size)) = stamp(abs) else { return false };
     {
         let conn = db.lock().unwrap_or_else(|e| e.into_inner());
         if db::file_stamp(&conn, &rel) == Some((mtime, size)) && db::has_file_meta(&conn, &rel) {
             // An event for this very file, or a library indexed before tasks were: look at the
             // tasks all the same (a quick rewrite can keep the size and the time).
-            let tasks_due = resolve_after || !tasks::scanned(&conn, &rel);
+            let tasks_due = event || !tasks::scanned(&conn, &rel);
             drop(conn);
             if tasks_due {
                 index_tasks(db, abs, &rel);
             }
-            return;
+            return false;
         }
     }
     // Extract outside the lock: it can be slow for big PDFs.
@@ -245,7 +253,7 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
 
     // Before the stamp is stored: a note with a current stamp has its tasks looked for.
     index_tasks(db, abs, &rel);
-    let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     let _ = db::upsert_file(&conn, &rel, mtime, size, &name, &body);
     let _ = db::upsert_file_meta(&conn, &file_meta);
     if kind == "markdown" {
@@ -255,9 +263,7 @@ fn index_file_inner(root: &Path, db: &Db, abs: &Path, resolve_after: bool) {
     } else if kind == "latex" {
         let _ = db::replace_links(&conn, &rel, &links);
     }
-    if resolve_after {
-        resolve_all_links(&mut conn);
-    }
+    true
 }
 
 /// What the index stores about a file besides its name and stamp.
@@ -884,38 +890,9 @@ fn yaml_is_tame(src: &str) -> bool {
 /// Split leading YAML frontmatter (`--- ... ---`) from a Markdown document.
 /// Returns `(props, frontmatter_tags, body_after_frontmatter)`.
 pub fn parse_frontmatter(text: &str) -> (Vec<PropRow>, Vec<String>, &str) {
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let after_open = if let Some(rest) = trimmed.strip_prefix("---\r\n") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("---\n") {
-        rest
-    } else {
-        return (Vec::new(), Vec::new(), text);
-    };
-
-    let mut pos = 0usize;
-    let mut close_range: Option<(usize, usize)> = None;
-    for chunk in after_open.split_inclusive('\n') {
-        let line = chunk.trim_end_matches(['\r', '\n']);
-        if line == "---" || line == "..." {
-            close_range = Some((pos, pos + chunk.len()));
-            break;
-        }
-        pos += chunk.len();
-    }
-    if close_range.is_none() {
-        let tail = &after_open[pos..];
-        let line = tail.trim_end_matches(['\r', '\n']);
-        if line == "---" || line == "..." {
-            close_range = Some((pos, after_open.len()));
-        }
-    }
-    let Some((yaml_end, body_start)) = close_range else {
-        return (Vec::new(), Vec::new(), text);
-    };
-
-    let yaml_src = &after_open[..yaml_end];
-    let body = &after_open[body_start..];
+    let Some(found) = notedeck_types::daily::front_matter(text) else { return (Vec::new(), Vec::new(), text) };
+    let yaml_src = &text[found.open..found.close];
+    let body = text[found.close..].split_once('\n').map_or("", |(_, body)| body);
     if !yaml_is_tame(yaml_src) {
         return (Vec::new(), Vec::new(), body);
     }

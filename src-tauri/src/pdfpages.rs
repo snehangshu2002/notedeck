@@ -58,7 +58,7 @@ impl Drop for Scratch {
 
 fn run(mut cmd: Command, timeout: Duration) -> Result<(), Failure> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    crate::sftp::hide_window(&mut cmd);
+    crate::proc::hide_window(&mut cmd);
     #[cfg(unix)]
     crate::pdftext::confine(&mut cmd, 2 << 30, Some(64 << 20));
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
@@ -107,12 +107,12 @@ fn page(programs: &Programs, pdf: &Path, number: u32, dir: &Path) -> Result<Pict
         let out = dir.join(format!("page.{kind}"));
         let _ = std::fs::remove_file(&out);
         let cmd = if use_mutool {
-            let mut c = Command::new(programs.mutool);
+            let mut c = crate::proc::command(programs.mutool);
             c.args(["draw", "-q", "-F", "png", "-w"]).arg(size.to_string()).arg("-h").arg(size.to_string());
             c.arg("-o").arg(&out).arg(pdf).arg(number.to_string());
             c
         } else {
-            let mut c = Command::new(programs.pdftoppm);
+            let mut c = crate::proc::command(programs.pdftoppm);
             c.args(["-cropbox", "-singlefile", "-f"]).arg(number.to_string()).arg("-l").arg(number.to_string());
             c.arg("-scale-to").arg(size.to_string());
             match kind {

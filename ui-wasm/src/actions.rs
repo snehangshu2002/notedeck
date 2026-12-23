@@ -104,18 +104,6 @@ fn free_name(base: &str, taken: &[String]) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| free(n)).unwrap_or_default()
 }
 
-pub(crate) fn copy_text(text: &str, done: &str) {
-    let ok = web_sys::window()
-        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
-        .and_then(|cb| crate::util::js_call(&cb, "writeText", &[text.into()]))
-        .is_some();
-    if ok {
-        toast(done, "info");
-    } else {
-        toast("The clipboard is not available", "error");
-    }
-}
-
 fn same_target(cur: &Option<Current>, t: &Target) -> bool {
     matches!(cur, Some(Current::Entry { root, path, .. }) if *root == t.root && *path == t.path)
 }
@@ -244,7 +232,7 @@ impl Store {
             let p = p.clone();
             items.push(CtxItem::new("Copy path", "copy", move || {
                 if let Some(abs) = self.abs_path(r, &p) {
-                    copy_text(&abs, "Path copied");
+                    crate::util::copy_text(&abs, "Path copied");
                 }
             }));
         }
@@ -318,7 +306,7 @@ impl Store {
     }
 
     fn is_remote_root(self, id: u32) -> bool {
-        self.config.with_untracked(|c| c.roots.iter().any(|x| x.id == id && x.path.starts_with("ssh://")))
+        self.config.with_untracked(|c| c.roots.iter().any(|x| x.id == id && x.is_ssh()))
     }
 
     // ============================================================== libraries
@@ -434,7 +422,7 @@ impl Store {
 
     pub async fn remove_root(self, id: u32) {
         let name = self.root_name(id);
-        let ssh = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == id && r.path.starts_with("ssh://")));
+        let ssh = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == id && r.is_ssh()));
         let mut spec = ModalSpec::new("Remove library?");
         spec.message = format!("\u{201c}{}\u{201d} will be removed from NoteDeck. ", crate::util::esc(&name));
         spec.buttons = vec![Btn::cancel(), Btn::primary("Remove", "keep")];
@@ -889,7 +877,7 @@ impl Store {
     }
 
     pub async fn trash_entry(self, root: u32, path: &str, is_dir: bool) {
-        let ssh = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://")));
+        let ssh = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh()));
         let msg = format!(
             "\u{201c}{}\u{201d}{} will be moved to {}. You can restore it from there, and its tags, companion notes and highlights come back with it.",
             base_name(path),

@@ -1854,7 +1854,7 @@ fn without_an_account_the_sync_sleeps_until_something_is_asked() {
     let state = &rig.state;
     std::thread::scope(|scope| {
         let rounds = waiting_thread(scope, || engine.wait(state, || 1000, is_connected, || true), 2);
-        let calendar = waiting_thread(scope, || engine.wait_calendar(is_connected, || true), 1);
+        let calendar = waiting_thread(scope, || { engine.wait_calendar(|| true); true }, 1);
         // With a timer they would be back after one and two seconds.
         assert!(rounds.recv_timeout(Duration::from_millis(2600)).is_err(), "no wake-up");
         assert!(calendar.try_recv().is_err(), "no wake-up");

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -273,7 +273,7 @@ pub fn has_ipykernel(python: &Path) -> bool {
 
     // Not in the app's own current folder: Python would import an `ipykernel.py` lying there.
     let folder = python.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("/"));
-    let ok = Command::new(python)
+    let ok = crate::proc::command(python)
         .current_dir(folder)
         .args(["-c", "import ipykernel"])
         .stdin(Stdio::null())

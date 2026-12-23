@@ -4,14 +4,13 @@
 use leptos::prelude::*;
 use notedeck_types::{Config, McpAccess, McpActivity, McpSetup, Root};
 use serde_json::json;
-use wasm_bindgen::JsCast;
 
 use crate::dialogs::{confirm_box, confirm_safe};
 use crate::folder::{fmt_full, fmt_when};
 use crate::settings::{choice_seg, toggle, SetRow};
 use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
-use crate::util::{icon_view, js_call, spawn, toast};
+use crate::util::{icon_view, spawn, toast};
 
 const LEVELS: &[(&str, &str)] = &[("none", "No access"), ("read", "Read only"), ("write", "Read and write")];
 
@@ -45,14 +44,7 @@ fn change(store: Store, patch: serde_json::Value, apply: impl FnOnce(&mut Config
 }
 
 async fn copy(text: String, done: &str) {
-    let write = web_sys::window()
-        .and_then(|w| js_sys::Reflect::get(&w.navigator(), &"clipboard".into()).ok())
-        .and_then(|cb| js_call(&cb, "writeText", &[text.into()]))
-        .and_then(|p| p.dyn_into::<js_sys::Promise>().ok());
-    let ok = match write {
-        Some(p) => wasm_bindgen_futures::JsFuture::from(p).await.is_ok(),
-        None => false,
-    };
+    let ok = crate::util::write_clipboard(&text).await;
     if ok {
         toast(done, "info");
     } else {
@@ -83,7 +75,7 @@ fn Libraries() -> impl IntoView {
     let roots = Memo::new(move |_| store.config.with(|c| c.roots.clone()));
     let row = move |r: Root| {
         let id = r.id;
-        let icon = if r.path.starts_with("ssh://") { "server" } else { "library" };
+        let icon = if r.is_ssh() { "server" } else { "library" };
         view! {
             <div class="set-item ai-library">
                 {icon_view(icon, "")}

@@ -34,10 +34,6 @@ fn file_name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn is_markdown_path(path: &str) -> bool {
-    matches!(ext_lower(path).as_str(), "md" | "markdown" | "mdown" | "mkd")
-}
-
 fn cmp_opt_str_or_num(a: Option<&str>, b: Option<&str>, desc: bool) -> Ordering {
     match (a, b) {
         (None, None) => Ordering::Equal,
@@ -550,7 +546,7 @@ pub fn update_note_property(
         return Err("File not found".into());
     }
 
-    if is_markdown_path(path) {
+    if db::is_markdown(path) {
         let bytes = fs::read(&abs).map_err(|e| e.to_string())?;
         let version = fsutil::version(&bytes);
         let text = fsutil::utf8(bytes)?;

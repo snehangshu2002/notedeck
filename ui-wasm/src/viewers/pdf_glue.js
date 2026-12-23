@@ -238,7 +238,7 @@ export class PdfCore {
     const eventBus = new V.EventBus();
     const linkService = new V.PDFLinkService({ eventBus, externalLinkTarget: V.LinkTarget.BLANK });
     const findController = new V.PDFFindController({ eventBus, linkService });
-    const pdfViewer = new V.PDFViewer({ container, eventBus, linkService, findController, removePageBorders: false, maxCanvasPixels: MAX_CANVAS_PIXELS });
+    const pdfViewer = new V.PDFViewer({ container, eventBus, linkService, findController, removePageBorders: false, imageResourcesPath: assetBase() + "images/", maxCanvasPixels: MAX_CANVAS_PIXELS });
     linkService.setViewer(pdfViewer);
     const b = { container, eventBus, linkService, findController, pdfViewer, task: null, doc: null, view: null, ready: null };
     container.addEventListener("scroll", () => { if (this.cur === b) this.viewChanged(); }, { passive: true });

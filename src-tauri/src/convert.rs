@@ -5,9 +5,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::library::stamp;
+use crate::proc::plain_path;
 
 pub fn find_soffice() -> Option<PathBuf> {
     let candidates: &[&str] = if cfg!(windows) {
@@ -20,7 +20,14 @@ pub fn find_soffice() -> Option<PathBuf> {
     } else {
         &["/usr/bin/soffice", "/usr/bin/libreoffice", "/usr/local/bin/soffice", "/snap/bin/libreoffice", "/opt/libreoffice/program/soffice"]
     };
-    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+    candidates.iter().map(PathBuf::from).find(|p| p.exists()).or_else(|| crate::latex::find_program("soffice"))
+}
+
+fn file_url(path: &str) -> String {
+    const KEEP: percent_encoding::AsciiSet =
+        percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b':').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    let path = path.replace('\\', "/");
+    format!("file:///{}", percent_encoding::utf8_percent_encode(path.trim_start_matches('/'), &KEEP))
 }
 
 pub fn to_pdf(src: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
@@ -36,13 +43,12 @@ pub fn to_pdf(src: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     // A private profile dir lets the conversion run even while LibreOffice is open.
-    let profile = cache_dir.join("lo-profile");
-    let profile_url = format!("file:///{}", profile.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
-    let status = Command::new(soffice)
+    let profile_url = file_url(&plain_path(&cache_dir.join("lo-profile")).to_string_lossy());
+    let status = crate::proc::command(soffice)
         .arg(format!("-env:UserInstallation={profile_url}"))
         .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
-        .arg(&out_dir)
-        .arg(src)
+        .arg(plain_path(&out_dir))
+        .arg(plain_path(src))
         .output()
         .map_err(|e| format!("Could not run LibreOffice: {e}"))?;
     if pdf.exists() {
@@ -52,5 +58,14 @@ pub fn to_pdf(src: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
             "LibreOffice conversion failed: {}",
             String::from_utf8_lossy(&status.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_profile_folder_is_a_valid_address() {
+        assert_eq!(super::file_url("/home/ana/50% #1/lo"), "file:///home/ana/50%25%20%231/lo");
+        assert_eq!(super::file_url(r"C:\Users\ana\lo"), "file:///C:/Users/ana/lo");
     }
 }

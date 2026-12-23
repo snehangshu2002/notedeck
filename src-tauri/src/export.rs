@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::commands::blocking;
 use crate::state::{to_rel, AppState};
 use crate::{fsutil, library, markdown, notebook};
 
@@ -580,13 +581,8 @@ pub fn pandoc_args(sandbox: bool) -> Vec<&'static str> {
 
 /// Run `program` with `input` on stdin in the folder `cwd`, for at most `timeout`.
 fn run_piped(program: &Path, args: &[&str], cwd: &Path, input: Vec<u8>, timeout: Duration) -> R<Vec<u8>> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::proc::command(program);
     cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
     let mut child = cmd.spawn().map_err(|e| format!("Cannot start Pandoc: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no input pipe")?;
     std::thread::spawn(move || {
@@ -657,10 +653,6 @@ pub struct Cleaned {
 fn title_of(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_string()
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
 /// The note as HTML, not yet cleaned.

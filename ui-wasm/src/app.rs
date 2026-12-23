@@ -136,8 +136,7 @@ fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -
         theme: store.theme.into(),
         preview_vars: store.preview_vars.into(),
         has_libreoffice: store.has_libreoffice.get_untracked(),
-        autosave: store.config.with_untracked(|c| c.autosave),
-        remote: store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://"))),
+        remote: store.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh())),
         saved_view,
         keep_view: Rc::new(move |f| {
             if live() {

@@ -5,11 +5,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use notedeck_types::google::SyncStatus;
 
+use crate::state::lock;
 use super::calendar_sync::Gate;
 use super::calendar_view::{local_offset, wall};
 use super::tasks_ops::waiting;
@@ -48,6 +49,12 @@ impl Plan {
         }
     }
 
+    /// How long nothing can be due. Not for hours: a sleeping computer stops timers.
+    fn rest(&self, now: u64) -> Duration {
+        let next = self.last_run.map_or(0, |last| (last + EVERY).min(self.changed.map_or(u64::MAX, |c| c + DEBOUNCE)));
+        Duration::from_secs(next.saturating_sub(now).clamp(1, 60))
+    }
+
     pub fn ran(&mut self, now: u64) {
         self.last_run = Some(now);
         self.changed = None;
@@ -73,10 +80,6 @@ pub struct Engine {
     calendar_wake: (Mutex<()>, Condvar),
     /// The files that have linked tasks.
     watched: Mutex<HashSet<PathBuf>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Engine {
@@ -153,26 +156,19 @@ impl Engine {
         self.calendar_wanted.swap(false, Ordering::SeqCst)
     }
 
-    /// Wait a little, then say whether something of the calendar is asked for. A request that
-    /// another process has to leave for the one that syncs stays. While nobody is connected
-    /// there is no timer: only a wake-up or a request ends the wait.
-    pub fn wait_calendar(&self, connected: impl Fn() -> bool, holds: impl Fn() -> bool) -> bool {
-        {
-            let mut guard = lock(&self.calendar_wake.0);
-            let asked = || self.calendar_wanted.load(Ordering::SeqCst) && holds();
-            while !connected() && !asked() {
-                guard = self.calendar_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-            }
-            if !asked() {
-                drop(self.calendar_wake.1.wait_timeout(guard, Duration::from_secs(1)));
-            }
+    /// Sleep until something of the calendar is asked for that this process may do. A request that
+    /// another process has to leave for the one that syncs stays; getting the app lock wakes this.
+    pub fn wait_calendar(&self, holds: impl Fn() -> bool) {
+        let mut guard = lock(&self.calendar_wake.0);
+        while !(holds() && self.take_calendar_request()) {
+            guard = self.calendar_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
-        holds() && self.take_calendar_request()
     }
 
     pub fn note_changed(&self, file: &std::path::Path, now: u64) {
         if lock(&self.watched).contains(file) {
             lock(&self.plan).changed = Some(now);
+            self.wake.notify_all();
         }
     }
 
@@ -183,6 +179,7 @@ impl Engine {
     /// Wait a little, then say whether a round is due (and count it as run). While nobody is
     /// connected there is no timer, unless a library is absent: its folder is looked for.
     pub fn wait(&self, state: &AppState, now: impl Fn() -> u64, connected: impl Fn() -> bool, holds: impl Fn() -> bool) -> bool {
+        let ready = self.ready(state);
         {
             let mut plan = lock(&self.plan);
             loop {
@@ -191,7 +188,14 @@ impl Engine {
                     break;
                 }
                 if connected() || !lock(&self.absent).is_empty() {
-                    drop(self.wake.wait_timeout(plan, Duration::from_secs(2)));
+                    let rest = if plan.requested || !ready || !lock(&self.absent).is_empty() {
+                        Duration::from_secs(2)
+                    } else if holds() {
+                        plan.rest(now())
+                    } else {
+                        Duration::from_secs(60)
+                    };
+                    drop(self.wake.wait_timeout(plan, rest));
                     break;
                 }
                 plan = self.wake.wait(plan).unwrap_or_else(|e| e.into_inner());

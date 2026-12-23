@@ -653,7 +653,7 @@ fn markdown_files(nodes: &[Node], out: &mut Vec<String>) {
 /// Let the user pick a Markdown note of a local library.
 async fn pick_note(store: Store) -> Option<(u32, String)> {
     let mut choices = Vec::new();
-    for root in store.config.get_untracked().roots.iter().filter(|r| !r.path.starts_with("ssh://")) {
+    for root in store.config.get_untracked().roots.iter().filter(|r| !r.is_ssh()) {
         let mut paths = Vec::new();
         store.trees.with_untracked(|t| markdown_files(t.get(&root.id).map(Vec::as_slice).unwrap_or_default(), &mut paths));
         choices.extend(paths.into_iter().map(|p| Choice { value: format!("{}:{p}", root.id), label: p, hint: root.name.clone() }));

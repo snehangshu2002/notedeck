@@ -18,7 +18,7 @@ use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, 
 use super::note_links::{add_dropped_images, embed_html, flip_task, missing_links, open_link, save_pasted_image};
 use super::text_util::{
     build_md_doc, drop_preview, listen_frame, markdown_css, md_wide, on_load_once, post, read_text, recall_line,
-    remember_line, render_md, set_md_wide, set_preview, set_timeout, typing_delay, Debounce, FindWaiter,
+    remember_line, render_md, set_md_wide, set_preview, typing_delay, FindWaiter,
     FrameMsg, Local, MsgGuard, MD_TOOLS, NOT_UTF8,
 };
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
@@ -424,7 +424,7 @@ struct MdEd {
     destroyed: Cell<bool>,
     scroll_sync: Cell<bool>,
     mode: RwSignal<MdMode>,
-    preview_debounce: Debounce,
+    preview_debounce: crate::util::Timer,
     guard: RefCell<Option<MsgGuard>>,
     live_tokens: RefCell<HashSet<String>>,
     /// Registration for dropped pictures (`image_drop`).
@@ -572,7 +572,7 @@ impl MdEd {
         if let Some(id) = self.drop_target.take() {
             image_drop::unregister(id);
         }
-        self.preview_debounce.cancel();
+        self.preview_debounce.clear();
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
         }
@@ -637,7 +637,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         destroyed: Cell::new(false),
         scroll_sync: Cell::new(sync_sig.get_untracked()),
         mode: mode_sig,
-        preview_debounce: Debounce::default(),
+        preview_debounce: crate::util::Timer::default(),
         guard: RefCell::new(None),
         live_tokens: RefCell::new(HashSet::new()),
         drop_target: Cell::new(None),
@@ -746,7 +746,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         // Rendering gives the word count and outline too, so it is all
                         // that is needed.
                         let me_p = st_chg.clone();
-                        st_chg.preview_debounce.call(typing_delay(value.len(), 180), move || {
+                        st_chg.preview_debounce.set(typing_delay(value.len(), 180), move || {
                             spawn_local(me_p.update_preview(false));
                         });
                     })),
@@ -887,7 +887,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 // Not awaited: text can be typed already, so the shell must know how to save it.
                 spawn_local(st.clone().update_preview(true));
                 let st_f = st.clone();
-                set_timeout(0, move || {
+                crate::util::timeout(0, move || {
                     if !st_f.destroyed.get() {
                         if let Some(e) = st_f.editor.borrow().as_ref() {
                             e.focus();

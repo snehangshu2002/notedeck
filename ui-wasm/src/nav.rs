@@ -61,6 +61,11 @@ fn folder_summary(dirs: usize, files: usize, total: usize) -> String {
     }
 }
 
+thread_local! {
+    /// Libraries that changed while this window was not shown.
+    static UNSEEN: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+}
+
 impl Store {
     // ============================================================== loading
 
@@ -74,7 +79,7 @@ impl Store {
             Ok(n) => n,
             Err(e) => {
                 // An SSH library that refused the login: ask for the password, once per session.
-                let remote = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://")));
+                let remote = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh()));
                 if remote && e.contains("Permission denied") && ASKED_PASSWORD.with(|s| s.borrow_mut().insert(root)) {
                     leptos::task::spawn_local(self.ask_ssh_password(root, Some(e)));
                 } else if remote {
@@ -221,7 +226,7 @@ impl Store {
             None => last.as_ref().map(|(r, _)| *r).or_else(|| self.config.with_untracked(|c| c.open_tabs.first().map(|t| t.root))),
         };
         // An SSH library can take long: it must not hold the others back.
-        let remote = self.config.with_untracked(|c| c.roots.iter().any(|r| Some(r.id) == first && r.path.starts_with("ssh://")));
+        let remote = self.config.with_untracked(|c| c.roots.iter().any(|r| Some(r.id) == first && r.is_ssh()));
         let early = remote.then(|| self.load_other_trees(first));
         // Reading can take long, and the user can open something meanwhile: that stays.
         let ask = SHOWN_ASKS.get();
@@ -349,6 +354,13 @@ impl Store {
     }
 
     async fn bind_events(self) {
+        leptos::leptos_dom::helpers::window_event_listener_untyped("visibilitychange", move |_| {
+            if !crate::util::document().hidden() {
+                for root in UNSEEN.take() {
+                    self.on_library_changed(root);
+                }
+            }
+        });
         let _ = crate::tauri::listen("library-changed", move |p: JsValue| {
             if let Some(root) = p.as_f64() {
                 self.index_rev.update(|r| *r += 1);
@@ -381,6 +393,11 @@ impl Store {
     }
 
     pub fn on_library_changed(self, root: u32) {
+        // A window that is not shown loads the library once, when it is shown again.
+        if crate::util::document().hidden() {
+            UNSEEN.with_borrow_mut(|u| u.insert(root));
+            return;
+        }
         if let Some(h) = self.reload_timers.with_value(|m| m.get(&root).copied()) {
             h.clear();
         }
@@ -432,7 +449,7 @@ impl Store {
                 let ours = (node.modified as f64 - saved / 1000.0).abs() <= 3.0 || js_sys::Date::now() - saved < 5000.0;
                 let editing = self.edit.get_untracked();
                 // Text in an SSH library is edited live together, so the editor is up to date.
-                let live = editing && self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.path.starts_with("ssh://")));
+                let live = editing && self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh()));
                 if !self.dirty.get_untracked() {
                     self.modified.set_value(node.modified);
                     if !ours && !live {

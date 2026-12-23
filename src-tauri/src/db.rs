@@ -134,12 +134,9 @@ pub(crate) fn file_name_of(path: &str) -> &str {
 // ---------------------------------------------------------------- index
 
 pub fn file_stamp(conn: &Connection, path: &str) -> Option<(i64, i64)> {
-    conn.query_row(
-        "SELECT mtime, size FROM files WHERE path = ?1",
-        params![path],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
+    conn.prepare_cached("SELECT mtime, size FROM files WHERE path = ?1")
+        .and_then(|mut q| q.query_row(params![path], |r| Ok((r.get(0)?, r.get(1)?))))
+        .optional()
     .ok()
     .flatten()
 }
@@ -1129,7 +1126,8 @@ pub struct FileMeta {
 }
 
 pub fn has_file_meta(conn: &Connection, path: &str) -> bool {
-    conn.query_row("SELECT 1 FROM file_meta WHERE path = ?1", params![path], |_| Ok(()))
+    conn.prepare_cached("SELECT 1 FROM file_meta WHERE path = ?1")
+        .and_then(|mut q| q.query_row(params![path], |_| Ok(())))
         .optional()
         .ok()
         .flatten()

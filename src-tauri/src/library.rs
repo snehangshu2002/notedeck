@@ -14,28 +14,12 @@ pub fn kind_of(path: &Path) -> &'static str {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
-        "html" | "htm" | "xhtml" => "html",
-        "md" | "markdown" | "mdown" | "mkd" => "markdown",
-        "pdf" => "pdf",
-        "tex" | "ltx" | "latex" => "latex",
-        "ipynb" => "notebook",
-        "docx" => "docx",
-        "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "tsv" => "sheet",
-        "pptx" => "pptx",
-        "doc" | "odt" | "rtf" | "ppt" | "odp" | "pps" | "ppsx" => "office",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "ico" => "image",
-        "txt" | "text" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf"
-        | "xml" | "css" | "js" | "ts" | "py" | "rs" | "c" | "h" | "cpp" | "hpp" | "java"
-        | "go" | "sh" | "bash" | "sql" | "org" | "rst" | "bib" | "sty" | "cls" | "lua" | "rb" | "php"
-        | "kt" | "swift" | "cs" => "text",
-        _ => "other",
-    }
+    notedeck_types::kind_of_ext(&ext)
 }
 
-/// Whether NoteDeck has an editor for this file (`EDITABLE` in the UI's viewers).
+/// Whether NoteDeck has an editor for this file (`EDITABLE`).
 pub fn is_editable(path: &Path) -> bool {
-    matches!(kind_of(path), "markdown" | "html" | "text" | "sheet" | "latex" | "notebook")
+    notedeck_types::EDITABLE.contains(&kind_of(path))
 }
 
 pub fn is_hidden(name: &str) -> bool {
@@ -239,7 +223,17 @@ pub fn check_name(name: &str) -> Result<String, String> {
     if name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()) {
         return Err("Name contains characters not allowed in file names: / \\ : * ? \" < > |".into());
     }
+    if cfg!(windows) && refused_by_windows(name) {
+        return Err("Windows does not allow this name.".into());
+    }
     Ok(name.to_string())
+}
+
+/// Device names, with any extension, and a dot at the end, which Windows drops.
+fn refused_by_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    name.ends_with('.') || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }
 
 /// Whether two paths that both exist are one entry, written with different upper and lower case.
@@ -558,5 +552,15 @@ mod tests {
         let huge_a = format!("item {}.md", "9".repeat(80));
         let huge_b = format!("item 1{}.md", "0".repeat(80));
         assert!(natural_key(&huge_a) < natural_key(&huge_b));
+    }
+
+    #[test]
+    fn names_that_windows_refuses() {
+        for bad in ["con", "NUL.md", "Com1.txt", "lpt9", "notes."] {
+            assert!(refused_by_windows(bad), "{bad}");
+        }
+        for ok in ["console.md", "COM10.md", "com.md", "auxiliary", ".hidden", "a.b"] {
+            assert!(!refused_by_windows(ok), "{ok}");
+        }
     }
 }

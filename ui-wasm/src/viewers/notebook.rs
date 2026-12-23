@@ -225,11 +225,7 @@ fn auto_grow(ta: &HtmlTextAreaElement) {
 }
 
 fn build_cell_doc(body_html: &str, css: &str, theme: &str, base: &str, token: &str) -> String {
-    let bridge = format!(
-        r#"<script src="{}" data-nd-token="{}"></script>"#,
-        esc(&note_bridge_url()),
-        esc(token)
-    );
+    let bridge = super::text_util::bridge_script_tag(&note_bridge_url(), token);
     let extra = "html, body { margin: 0; padding: 6px 10px; overflow: hidden; } body > :first-child { margin-top: 0; } body > :last-child { margin-bottom: 0; }";
     format!(
         r#"<!DOCTYPE html><html data-theme="{}"><head><meta charset="utf-8"><base href="{}"><style id="nd-md-css">{}</style><style>{}{}</style></head><body>{}</body>{}</html>"#,
@@ -244,11 +240,7 @@ fn build_cell_doc(body_html: &str, css: &str, theme: &str, base: &str, token: &s
 }
 
 fn build_output_html_doc(raw_html: &str, theme: &str, base: &str, token: &str) -> String {
-    let bridge = format!(
-        r#"<script src="{}" data-nd-token="{}"></script>"#,
-        esc(&note_bridge_url()),
-        esc(token)
-    );
+    let bridge = super::text_util::bridge_script_tag(&note_bridge_url(), token);
     let bg = if theme == "dark" { "#000000" } else { "#ffffff" };
     let fg = if theme == "dark" { "#ECEEF2" } else { "#171717" };
     let border = if theme == "dark" { "rgba(255,255,255,0.12)" } else { "#e2e5ec" };
@@ -270,13 +262,8 @@ fn build_output_html_doc(raw_html: &str, theme: &str, base: &str, token: &str) -
 }
 
 fn build_output_js_doc(js_code: &str, theme: &str, base: &str, token: &str) -> String {
-    let bridge = format!(
-        r#"<script src="{}" data-nd-token="{}"></script>"#,
-        esc(&note_bridge_url()),
-        esc(token)
-    );
     let safe_script = format!("<div id=\"out\"></div><script>{js_code}</script>");
-    build_output_html_doc(&safe_script, theme, base, token).replace(&bridge, &bridge)
+    build_output_html_doc(&safe_script, theme, base, token)
 }
 
 fn truncate_lines(text: &str, max_lines: usize) -> (String, usize, bool) {

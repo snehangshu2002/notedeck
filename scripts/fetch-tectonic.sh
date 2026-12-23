@@ -25,6 +25,10 @@ echo "Downloading $ASSET"
 curl -fsSL --retry 3 -o "$TMP/$ASSET" "$URL"
 echo "$SHA  $TMP/$ASSET" | sha256sum -c - >/dev/null || { echo "Checksum mismatch for $ASSET" >&2; exit 1; }
 tar -xzf "$TMP/$ASSET" -C "$TMP" tectonic
+# The symbols are only for debugging Tectonic, and a fifth of its size.
+case "$TRIPLE" in
+  "$(uname -m)"-unknown-linux-*) if command -v strip >/dev/null; then strip "$TMP/tectonic"; fi ;;
+esac
 mkdir -p src-tauri/binaries
 install -m 755 "$TMP/tectonic" "$OUT"
 echo "Installed $OUT ($("$OUT" --version))"

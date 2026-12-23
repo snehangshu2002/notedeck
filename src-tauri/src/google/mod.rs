@@ -53,13 +53,14 @@ mod tests;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notedeck_types::google::{GoogleAccount, GoogleDisconnected, GoogleParts, GoogleStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::state::lock;
 use crate::state::AppState;
 use http::{ApiError, Clock, Endpoints, Http, Request, Response, SystemClock};
 use oauth::ClientCreds;
@@ -175,10 +176,6 @@ pub struct Google {
     last_error: Mutex<Option<String>>,
     sign_in_limit: Duration,
     changed: Box<dyn Fn() + Send + Sync>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn token_key(sub: &str) -> String {

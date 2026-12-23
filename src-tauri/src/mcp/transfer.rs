@@ -271,10 +271,6 @@ fn source(ctx: &Ctx, library: &Option<Value>, path: &str, need: Level) -> R<At> 
     Ok(from)
 }
 
-fn adjacent(ctx: &Ctx, root: u32) -> bool {
-    ctx.state.adjacent_sidecars() && !ctx.state.is_remote(root)
-}
-
 /// Bring the index up to date with a new entry.
 fn index(ctx: &Ctx, at: &At, folder: bool) {
     if folder {
@@ -329,12 +325,12 @@ fn copy_details(ctx: &Ctx, from: &At, to: &At, copied: &HashSet<PathBuf>) -> R<(
     let put = (|| {
         for (path, data) in &items {
             keep::put(&mut conn, path, data)?;
-            meta_sync::sync_file_sidecar(&meta_root, &conn, path, adjacent(ctx, to.root))?;
+            meta_sync::sync_file_sidecar(&meta_root, &conn, path, ctx.state.adjacent_for(to.root))?;
         }
         meta_sync::sync_meta_json(&meta_root, &conn)
     })();
     if put.is_err() && fresh {
-        let _ = keep::remove(&conn, &meta_root, &to.rel, adjacent(ctx, to.root));
+        let _ = keep::remove(&conn, &meta_root, &to.rel, ctx.state.adjacent_for(to.root));
     }
     put
 }
