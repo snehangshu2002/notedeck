@@ -245,6 +245,12 @@ impl Store {
             return;
         }
         let _ = crate::tauri::listen("daily-open-today", move |_| spawn_local(self.open_today())).await;
+        let _ = crate::tauri::listen("open-paths", move |_| {
+            spawn_local(async move {
+                self.open_asked().await;
+            })
+        })
+        .await;
         for n in invoke::<_, Vec<CaptureNotice>>("capture_status", &NoArgs {}).await.unwrap_or_default() {
             self.on_captured(n);
         }

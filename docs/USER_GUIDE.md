@@ -11,7 +11,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > **bold** words are buttons or menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
 > **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
-> [Updates](#updates), [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
+> [opening from outside](#open-a-folder-or-file-from-outside), [Updates](#updates), [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
 > foldable file outline and the plain click in the PDF. The pictures don't show them yet.
 
 ## Contents
@@ -109,6 +109,28 @@ categories. Your files stay where they are and nothing is imported or converted,
 using other programs with the same files. You can add several libraries.
 
 To look at a single file, press **Open a file…**. Its folder is added as a library if needed.
+
+### Open a folder or file from outside
+
+**From your file manager:** right-click a folder or a file, then
+
+- on Windows, choose **Open with NoteDeck** (on Windows 11 it is under **Show more options**). NoteDeck is also in the
+  **Open with** list of the file types it can show. Right-click the empty space of a folder to open that folder.
+- on Linux, choose **Open with…** and then **NoteDeck**.
+
+**From a terminal:** go to a folder and open it, or name what you want to open:
+
+```bash
+notedeck .
+notedeck notes/plan.md
+```
+
+If NoteDeck is running, its window opens them. A folder becomes a library, unless one of your libraries already contains
+it. For a file, that is the folder it is in. NoteDeck asks first when that would be your whole home folder.
+
+This works with the Windows `-setup.exe` and with apt or the `.deb`. The AppImage and the `.msi` do not add NoteDeck to
+these menus. On Windows, open a new terminal after the installation, so that it knows the command. If NoteDeck becomes the
+standard program for a file type on Linux and you prefer another one, choose that one in the properties of the file.
 
 ### Your first note
 

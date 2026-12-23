@@ -26,7 +26,7 @@ pub use tasks::*;
 
 /// A library root (`Config::roots`). `path` is a native path, kept as a string (a `PathBuf`
 /// serializes as a string, so the JSON is the same).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Root {
     pub id: u32,
     pub path: String,
@@ -165,6 +165,20 @@ pub struct Config {
     /// Keyboard shortcuts the user changed (`shortcuts::Overrides`); the others are the defaults.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shortcuts: shortcuts::Overrides,
+}
+
+/// `open_path`: where a folder or file from outside is shown.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Opened {
+    pub root: Root,
+    /// `""`: the library itself.
+    pub path: String,
+    pub is_dir: bool,
+    /// The library is new.
+    pub added: bool,
+    /// Nothing was opened: this very large folder would become a library, so ask first.
+    pub ask: String,
 }
 
 /// What AI clients may do in a library (`Config::mcp_access`). A library without an entry is closed to them.

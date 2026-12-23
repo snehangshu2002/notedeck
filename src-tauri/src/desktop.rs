@@ -86,7 +86,7 @@ fn retry_in(waiting: &[String], failed: &HashMap<String, (Instant, String)>) -> 
 fn matters(event: &notify::Event) -> bool {
     let ours = |p: &Path| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        (name == "show" || name == "google" || (name.ends_with(".json") && !name.starts_with('.'))) && p.exists()
+        (name == "show" || name == "google" || (name.ends_with(".open") && !name.starts_with('.')) || (name.ends_with(".json") && !name.starts_with('.'))) && p.exists()
     };
     event.need_rescan() || (!matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|p| ours(p)))
 }
@@ -252,6 +252,11 @@ fn look(app: &AppHandle, config_dir: &Path, won: Option<File>, owned: bool) -> W
     if spool::take_window_request(&captures.dir) {
         open_window(app);
     }
+    for ask in spool::take_open(&captures.dir) {
+        app.state::<crate::open::Opening>().add(ask.paths);
+        show_main(app, ask.token);
+        let _ = app.emit("open-paths", ());
+    }
     if spool::take_google_news(&captures.dir) {
         wake_google();
     }
@@ -317,18 +322,48 @@ fn show_app(app: &AppHandle) {
     let windows = app.webview_windows();
     let window = windows.get("main").or_else(|| windows.iter().find(|(l, _)| *l != CAPTURE_WINDOW).map(|(_, w)| w));
     match window {
-        Some(w) => {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
-        None => {
-            let Some(config) = app.config().app.windows.first() else { return };
-            if let Err(e) = tauri::WebviewWindowBuilder::from_config(app, config).and_then(|b| b.build()) {
-                eprintln!("main window: {e}");
-            }
-        }
+        Some(w) => to_front(w),
+        None => new_main(app),
     }
+}
+
+fn to_front(w: &tauri::WebviewWindow) {
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+fn new_main(app: &AppHandle) {
+    let Some(config) = app.config().app.windows.first() else { return };
+    match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|b| b.build()) {
+        #[cfg(target_os = "linux")]
+        Ok(window) => {
+            // Without this the system may end the app while the window opens.
+            let _ = window.with_webview(|webview| crate::tune_webkit(&webview.inner()));
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(_) => {}
+        Err(e) => eprintln!("main window: {e}"),
+    }
+}
+
+/// Bring the main window to the front, or make it again: it opens what another process was asked
+/// to open. `token`: that process's permission to take the focus.
+fn show_main(app: &AppHandle, token: String) {
+    let Some(w) = app.get_webview_window("main") else { return new_main(app) };
+    #[cfg(target_os = "linux")]
+    if !token.is_empty() {
+        let window = w.clone();
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::GtkWindowExt;
+            if let Ok(window) = window.gtk_window() {
+                window.set_startup_id(&token);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+    to_front(&w);
 }
 
 /// The tray's "Today's note": the main window opens it, or a window of its own if that is gone.

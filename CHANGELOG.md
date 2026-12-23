@@ -25,6 +25,11 @@ What changed in each version of NoteDeck, newest first.
 - As on Overleaf, you now get a PDF with the errors listed when the engine can go on after them. When no PDF can be made, the last one stays.
 - More room for the document: the tags of a LaTeX file are now beside the tabs.
 
+### Open from outside
+
+- Right-click a folder or file and open it in NoteDeck: **Open with NoteDeck** on Windows, **Open with** on Linux.
+- `notedeck .` in a terminal opens the folder you are in, and `notedeck file.md` opens a file. A running NoteDeck opens them in its window.
+
 ### Shortcuts, Git and themes
 
 - Change the keyboard shortcuts and add your own in Settings.

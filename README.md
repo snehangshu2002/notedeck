@@ -171,6 +171,7 @@ Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
 | **Daily notes** | *Today's note* (`Alt+D`, the clock button or the command) opens or creates `Daily/YYYY-MM-DD.md`, in local time. Library, folder, file name format and template are in Settings. |
 | **Templates** | Files in a `Templates` folder can be picked in *New note* and with *Insert template…* (`Ctrl+K`) in the Markdown, text, HTML and LaTeX editors (not notebooks). `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
 | **Quick capture** | A small window that adds `- HH:MM text` to today's note or an inbox file, from the command palette, the tray icon or `notedeck --capture "text"`, whether the app is running or not. Text typed in an open note is kept too. |
+| **Open from outside** | Right-click a folder or file, *Open with NoteDeck*, or type `notedeck .` or `notedeck file.md` in a terminal. A running NoteDeck opens it. |
 | **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |
 | **LaTeX (.tex)** | Editor with live PDF preview, compiled by the bundled Tectonic or an installed pdflatex/xelatex/lualatex. SyncTeX, and tables filled from a spreadsheet range. |
@@ -439,6 +440,7 @@ src-tauri/src/
   commands.rs   everything the UI can ask for (files, tags, search, …)
   daily.rs      daily notes, templates, appending captured lines
   capture.rs    `notedeck --capture`
+  open.rs       `notedeck <folder or file>` and "Open with"
   spool.rs      how captured text is handed to the running app
   desktop.rs    quick capture window, tray icon, daily note commands
   library.rs    folder tree, file types, file operations
