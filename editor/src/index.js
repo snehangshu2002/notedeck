@@ -69,6 +69,7 @@ import {
 } from './live-preview.js';
 import { formatKeymap, runFormat } from './format.js';
 import { slashCommandSource } from './slash-menu.js';
+import { latexCompletion } from './latex-complete.js';
 import { startCollab } from './collab.js';
 import {
   createWikilinkClickExtension,
@@ -287,6 +288,7 @@ export function create(container, options = {}) {
         closeOnBlur: true,
       });
     }
+    if (mode === 'latex') return latexCompletion();
     return autocompletion({ activateOnTyping: false });
   }
 
