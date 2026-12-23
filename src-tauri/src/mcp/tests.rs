@@ -6,14 +6,14 @@ use super::*;
 use crate::fsutil::tests::temp_dir;
 
 /// Libraries 1 (read and write), 2 (read only) and 3 (closed), and 4: closed, inside library 1.
-struct Libs {
-    dir: PathBuf,
-    state: AppState,
-    unsaved: HashSet<PathBuf>,
+pub(super) struct Libs {
+    pub(super) dir: PathBuf,
+    pub(super) state: AppState,
+    pub(super) unsaved: HashSet<PathBuf>,
 }
 
 impl Libs {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let dir = temp_dir(tag);
         let paths = ["one", "two", "three", "one/private"].map(|p| dir.join(p));
         paths.iter().for_each(|p| fs::create_dir_all(p).unwrap());
@@ -27,12 +27,12 @@ impl Libs {
         Libs { dir, state, unsaved: HashSet::new() }
     }
 
-    fn call(&self, tool: &str, args: Value) -> Reply {
+    pub(super) fn call(&self, tool: &str, args: Value) -> Reply {
         call(&Ctx::new(&self.state, self.unsaved.clone(), None), tool, args)
     }
 
     /// The first part of an answer that must not be an error.
-    fn ok(&self, tool: &str, args: Value) -> Value {
+    pub(super) fn ok(&self, tool: &str, args: Value) -> Value {
         let r = self.call(tool, args);
         assert!(!r.error, "{tool}: {r:?}");
         match &r.parts[0] {
@@ -50,7 +50,7 @@ impl Libs {
         }
     }
 
-    fn err(&self, tool: &str, args: Value) -> String {
+    pub(super) fn err(&self, tool: &str, args: Value) -> String {
         let r = self.call(tool, args.clone());
         assert!(r.error, "{tool} {args}: {r:?}");
         assert!(!format!("{r:?}").contains(CONFLICT_PREFIX));
@@ -60,7 +60,7 @@ impl Libs {
         }
     }
 
-    fn write(&self, rel: &str, text: &str) -> String {
+    pub(super) fn write(&self, rel: &str, text: &str) -> String {
         let p = self.dir.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();

@@ -13,7 +13,7 @@ use crate::state::Loc;
 use crate::{commands, daily, finder, fsutil, indexer, notebook};
 
 /// Longest text in one answer, in characters: clients cut longer ones, or give up on them.
-const MAX_ANSWER: usize = 60_000;
+pub(super) const MAX_ANSWER: usize = 60_000;
 const MAX_LINE: usize = 20_000;
 const MAX_TEXT_FILE: u64 = 10 * 1024 * 1024;
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
