@@ -484,6 +484,11 @@ fn move_with(ctx: &Ctx, v: Value, rename: impl Fn(&Path, &Path) -> io::Result<()
 
     let mut made = Vec::new();
     let mut notes = Vec::new();
+    // Looking for links can take a while, and a rename replaces what is there.
+    if dst.symlink_metadata().is_ok() {
+        return Err(format!("\u{201c}{}\u{201d} already exists. Choose another name.", to.rel));
+    }
+    ctx.check_unsaved(&from)?;
     let done = make_parents(&dst, &mut made).map_err(e).and_then(|_| match rename(&src, &dst) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
