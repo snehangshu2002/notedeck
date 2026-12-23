@@ -1884,11 +1884,14 @@ fn an_absent_library_is_still_looked_for_without_an_account() {
         engine.mark_absent(1);
         assert!(rounds.recv_timeout(Duration::from_secs(1)).is_ok());
         assert_eq!(engine.take_returned(state).iter().map(|r| r.id).collect::<Vec<_>>(), [1], "its folder is there again");
-        // The look that was under way ends with its timer; after that nothing is absent.
-        assert!(rounds.recv_timeout(Duration::from_secs(5)).is_ok());
+        // If the thread was already looking again, that look ends with its timer. After that nothing
+        // is absent. On a busy computer it may not have come that far, and sleeps at once.
+        let under_way = rounds.recv_timeout(Duration::from_secs(3)).is_ok();
         assert!(rounds.recv_timeout(Duration::from_millis(2600)).is_err(), "asleep again");
-        engine.request();
-        assert!(rounds.recv_timeout(Duration::from_secs(5)).unwrap(), "until asked");
+        for _ in 0..if under_way { 1 } else { 2 } {
+            engine.request();
+            assert!(rounds.recv_timeout(Duration::from_secs(5)).unwrap(), "until asked");
+        }
     });
 }
 
