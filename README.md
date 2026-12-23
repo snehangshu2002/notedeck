@@ -244,8 +244,11 @@ NoteDeck is an [MCP](https://modelcontextprotocol.io) server, so Claude Desktop,
 VS Code and other clients on your computer can search, read, create, edit, move and delete files in the
 libraries you open to them. Each library is closed, read only, or open for writing. The client starts
 `notedeck --mcp`; it works whether or not the app is open. Changed files stay in the version history and
-deleted ones go to the system trash. Running notebook cells and LaTeX has a separate switch. See the
-[user guide](docs/USER_GUIDE.md#ai-access).
+deleted ones go to the system trash. Clients can also edit the
+parts of Word documents and the slides of PowerPoint files, highlight text in PDFs, see PDF pages as images
+(needs `pdftoppm` or `mutool`), rename tags, and copy or move files between libraries. Running notebook cells
+and LaTeX has a separate switch, and so has your Google Calendar. **Settings > AI access** lists what each
+client changed. See the [user guide](docs/USER_GUIDE.md#ai-access).
 
 ## Google Tasks and Calendar
 

@@ -20,6 +20,11 @@ What changed in each version of NoteDeck, newest first.
 ### AI clients
 
 - Claude Desktop, Claude Code, Cursor, VS Code and other AI clients can work on your libraries. This is off until you switch it on in **Settings > AI access**, where you choose what each library allows.
+- They can change the parts of an existing Word document (headings, paragraphs, lists, tables, images) and the slides of a PowerPoint file, with the rest of the file left as it was.
+- They can read, add and change highlights in a PDF, and see its pages as images, so scanned pages can be read too. Page images need `pdftoppm` or `mutool` on your computer.
+- They can list and rename tags everywhere, copy files, and move them to another library with their tags, notes, highlights and history.
+- They can use your Google Calendar once you switch that on. Events with guests are never changed or deleted by a client.
+- **What clients changed** in **Settings > AI access** lists what each client did, without any file contents.
 
 ### LaTeX
 
