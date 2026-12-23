@@ -15,6 +15,7 @@ use notedeck_types::{Config, CustomTheme, EngineInfo};
 const SECTIONS: &[(&str, &str, &str)] = &[
     ("appearance", "Appearance", "eye"),
     ("editor", "Editor", "edit"),
+    ("shortcuts", "Keyboard shortcuts", "list"),
     ("latex", "LaTeX", "tex"),
     ("daily", "Daily notes", "clock"),
     ("libraries", "Libraries", "library"),
@@ -159,12 +160,12 @@ pub fn SettingsPanel() -> impl IntoView {
 
 /// A setting: its name and hint on the left, the control on the right.
 #[component]
-pub fn SetRow(label: &'static str, #[prop(optional)] hint: &'static str, children: Children) -> impl IntoView {
+pub fn SetRow(label: &'static str, #[prop(optional, into)] hint: String, children: Children) -> impl IntoView {
     view! {
         <div class="set-row">
             <div class="set-text">
                 <span class="set-label">{label}</span>
-                {(!hint.is_empty()).then(|| view! { <small>{hint}</small> })}
+                {(!hint.is_empty()).then(|| view! { <small>{hint.clone()}</small> })}
             </div>
             <div class="set-control">{children()}</div>
         </div>
@@ -196,7 +197,6 @@ pub fn toggle(label: &'static str, on: impl Fn() -> bool + Send + Sync + 'static
 
 #[component]
 fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
-    let store = use_store();
     let engines = RwSignal::new(Vec::<EngineInfo>::new());
     spawn(async move {
         engines.set(invoke::<_, Vec<EngineInfo>>("latex_engines", &NoArgs {}).await.unwrap_or_default());
@@ -212,8 +212,6 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                             aria-current=move || (section.get() == Some(id)).then_some("true")
                             on:click=move |_| section.set(Some(id))>{icon_view(icon, "")}<span>{label}</span></button>
                     }).collect_view()}
-                    <button class="settings-tab settings-shortcuts" title="Keyboard shortcuts (F1)"
-                        on:click=move |_| { close(); store.open_shortcuts() }>{icon_view("list", "")}<span>"Keyboard shortcuts"</span></button>
                 </nav>
                 <div class="settings-page">
                     <header>
@@ -223,6 +221,7 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                     <div class="settings-body">
                         {move || match section.get() {
                             Some("editor") => view! { <EditorPage/> }.into_any(),
+                            Some("shortcuts") => view! { <crate::shortcuts_page::ShortcutsPage/> }.into_any(),
                             Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
                             Some("daily") => view! { <crate::daily::DailyPage/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
@@ -333,7 +332,10 @@ fn EditorPage() -> impl IntoView {
             </div>
         </SetRow>
         <p class="set-sample" aria-hidden="true">"The quick brown fox jumps over the lazy dog, 0123456789"</p>
-        <SetRow label="Open files for" hint="LaTeX always opens as source next to the PDF. Ctrl+E switches.">
+        <SetRow label="Open files for" hint=match store.key_of_untracked("view-edit") {
+            Some(k) => format!("LaTeX always opens as source next to the PDF. {k} switches."),
+            None => "LaTeX always opens as source next to the PDF.".to_string(),
+        }>
             {choice_seg(
                 "Open files for",
                 &[("view", "Reading"), ("edit", "Editing")],
@@ -355,7 +357,10 @@ fn EditorPage() -> impl IntoView {
                 },
             )}
         </SetRow>
-        <SetRow label="Save automatically" hint="Changes are saved 1.5 seconds after you stop typing. Otherwise press Ctrl+S.">
+        <SetRow label="Save automatically" hint=match store.key_of_untracked("save") {
+            Some(k) => format!("Changes are saved 1.5 seconds after you stop typing. Otherwise press {k}."),
+            None => "Changes are saved 1.5 seconds after you stop typing. Otherwise use the Save button.".to_string(),
+        }>
             {toggle("Save automatically", move || store.config.with(|c| c.autosave), move |on| {
                 store.config.update(|c| c.autosave = on);
                 save(json!({"autosave": on}));

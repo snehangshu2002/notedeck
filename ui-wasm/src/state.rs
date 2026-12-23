@@ -198,6 +198,8 @@ pub struct Store {
     /// The entry behind `MainView::Missing`, and where it seems to have been renamed to.
     pub missing: RwSignal<Option<(Target, Option<String>)>>,
     pub shortcuts_open: RwSignal<bool>,
+    /// The command a new key is being recorded for (Settings > Keyboard shortcuts).
+    pub recording: RwSignal<Option<crate::shortcuts_page::Recording>>,
     /// Focus mode: only the toolbar and the document are shown.
     pub zen: RwSignal<bool>,
     pub tags_open: RwSignal<bool>,
@@ -310,6 +312,7 @@ impl Store {
             closed_tabs: RwSignal::new(Vec::new()),
             missing: RwSignal::new(None),
             shortcuts_open: RwSignal::new(false),
+            recording: RwSignal::new(None),
             zen: RwSignal::new(false),
             tags_open: RwSignal::new(false),
             save_failed: RwSignal::new(false),

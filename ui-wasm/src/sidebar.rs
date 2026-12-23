@@ -58,7 +58,7 @@ pub fn ActivityRail() -> impl IntoView {
                     class="rail-btn"
                     class:active=files_active
                     id="rail-files"
-                    title="Files (Ctrl+\\)"
+                    title=move || store.tip("Files", "toggle-sidebar")
                     aria-label="Files"
                     hidden=hidden("files")
                     on:click=move |_| store.show_pane("files")
@@ -85,7 +85,7 @@ pub fn ActivityRail() -> impl IntoView {
                     class="rail-btn"
                     id="rail-today"
                     hidden=hidden("today")
-                    title="Today's note (Alt+D)"
+                    title=move || store.tip("Today's note", "today")
                     aria-label="Today's note"
                     on:click=move |_| spawn(async move { store.open_today().await })
                 >{icon_view("note", "")}</button>
@@ -304,7 +304,7 @@ pub fn Sidebar() -> impl IntoView {
                                 context_menu(x, y, tree_options(store));
                             }>{icon_view("more", "")}</button>
                     </span>
-                    <button id="btn-collapse-sidebar" class="icon-btn small" title="Hide sidebar (Ctrl+\\)" aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
+                    <button id="btn-collapse-sidebar" class="icon-btn small" title=move || store.tip("Hide sidebar", "toggle-sidebar") aria-label="Hide sidebar" on:click=move |_| store.toggle_sidebar()>
                         {icon_view("panelLeft", "")}
                     </button>
                 </div>
@@ -375,9 +375,9 @@ fn add_items(store: Store) -> Vec<CtxItem> {
 /// Ways to open a library or a single file.
 pub fn open_items(store: Store) -> Vec<CtxItem> {
     vec![
-        CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint("Ctrl+Shift+O"),
+        CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint(store.key_of_untracked("open-folder").unwrap_or_default()),
         CtxItem::new("Open folder over SSH\u{2026}", "server", move || store.show_ssh_panel()),
-        CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint("Ctrl+O"),
+        CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint(store.key_of_untracked("open-file").unwrap_or_default()),
     ]
 }
 

@@ -34,37 +34,36 @@ struct CmdDef {
     id: &'static str,
     label: &'static str,
     icon: &'static str,
-    shortcut: &'static str,
 }
 
 const COMMANDS: &[CmdDef] = &[
-    CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search", shortcut: "" },
-    CmdDef { id: "bulk-tag", label: "Rename or merge a tag\u{2026}", icon: "list", shortcut: "" },
-    CmdDef { id: "new-note", label: "New note", icon: "plus", shortcut: "Ctrl+N" },
-    CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock", shortcut: "Alt+D" },
-    CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note", shortcut: "" },
-    CmdDef { id: "insert-template", label: "Insert template\u{2026}", icon: "file", shortcut: "" },
-    CmdDef { id: "new-folder", label: "New folder", icon: "folder", shortcut: "" },
-    CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file", shortcut: "Ctrl+O" },
-    CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen", shortcut: "Ctrl+Shift+O" },
-    CmdDef { id: "open-ssh", label: "Open folder over SSH\u{2026}", icon: "server", shortcut: "" },
-    CmdDef { id: "home", label: "Go to the home screen", icon: "library", shortcut: "" },
-    CmdDef { id: "shortcuts", label: "Keyboard shortcuts", icon: "list", shortcut: "F1" },
-    CmdDef { id: "settings", label: "Open settings", icon: "settings", shortcut: "" },
-    CmdDef { id: "toggle-theme", label: "Switch between light and dark theme", icon: "eye", shortcut: "" },
-    CmdDef { id: "toggle-paper-dim", label: "Dim document pages in the dark theme", icon: "file", shortcut: "" },
-    CmdDef { id: "version-history", label: "Version history of the open file", icon: "clock", shortcut: "" },
-    CmdDef { id: "export-html", label: "Export the open note as HTML", icon: "external", shortcut: "" },
-    CmdDef { id: "print", label: "Print the open file", icon: "file", shortcut: "" },
-    CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft", shortcut: "Ctrl+\\" },
-    CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch", shortcut: "" },
-    CmdDef { id: "open-graph", label: "Open link graph", icon: "link", shortcut: "" },
-    CmdDef { id: "open-tasks", label: "Open tasks", icon: "check", shortcut: "" },
-    CmdDef { id: "open-calendar", label: "Open calendar", icon: "calendar", shortcut: "" },
-    CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet", shortcut: "" },
-    CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll", shortcut: "" },
-    CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex", shortcut: "" },
-    CmdDef { id: "reindex", label: "Rebuild the search index", icon: "refresh", shortcut: "" },
+    CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search" },
+    CmdDef { id: "bulk-tag", label: "Rename or merge a tag\u{2026}", icon: "list" },
+    CmdDef { id: "new-note", label: "New note", icon: "plus" },
+    CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock" },
+    CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note" },
+    CmdDef { id: "insert-template", label: "Insert template\u{2026}", icon: "file" },
+    CmdDef { id: "new-folder", label: "New folder", icon: "folder" },
+    CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file" },
+    CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen" },
+    CmdDef { id: "open-ssh", label: "Open folder over SSH\u{2026}", icon: "server" },
+    CmdDef { id: "home", label: "Go to the home screen", icon: "library" },
+    CmdDef { id: "shortcuts", label: "Keyboard shortcuts", icon: "list" },
+    CmdDef { id: "settings", label: "Open settings", icon: "settings" },
+    CmdDef { id: "toggle-theme", label: "Switch between light and dark theme", icon: "eye" },
+    CmdDef { id: "toggle-paper-dim", label: "Dim document pages in the dark theme", icon: "file" },
+    CmdDef { id: "version-history", label: "Version history of the open file", icon: "clock" },
+    CmdDef { id: "export-html", label: "Export the open note as HTML", icon: "external" },
+    CmdDef { id: "print", label: "Print the open file", icon: "file" },
+    CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft" },
+    CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch" },
+    CmdDef { id: "open-graph", label: "Open link graph", icon: "link" },
+    CmdDef { id: "open-tasks", label: "Open tasks", icon: "check" },
+    CmdDef { id: "open-calendar", label: "Open calendar", icon: "calendar" },
+    CmdDef { id: "open-folder-table", label: "Show this folder as a table", icon: "sheet" },
+    CmdDef { id: "collapse-all", label: "Collapse all folders", icon: "collapseAll" },
+    CmdDef { id: "build-files", label: "Show or hide LaTeX build files", icon: "tex" },
+    CmdDef { id: "reindex", label: "Rebuild the search index", icon: "refresh" },
 ];
 
 /// `tag:` stands for any `tag:…` word; other filters must match a word exactly.
@@ -164,7 +163,7 @@ fn current_folder(store: Store) -> Option<(u32, String)> {
     }
 }
 
-fn run_command(store: Store, id: &str) {
+pub(crate) fn run_command(store: Store, id: &str) {
     match id {
         "new-note" => {
             if let Some((root, dir)) = current_folder(store) {
@@ -244,7 +243,8 @@ fn run_command(store: Store, id: &str) {
     }
 }
 
-fn cmd_rows(filter: &str) -> Vec<SearchRow> {
+/// `key`: the shortcut of a command, which the palette names by the same id.
+fn cmd_rows(filter: &str, key: impl Fn(&str) -> Option<String>) -> Vec<SearchRow> {
     let words: Vec<String> = filter.to_lowercase().split_whitespace().map(String::from).collect();
     COMMANDS
         .iter()
@@ -257,7 +257,7 @@ fn cmd_rows(filter: &str) -> Vec<SearchRow> {
             path: c.id.into(),
             name: c.label.into(),
             kind: c.icon.into(),
-            snippet: (!c.shortcut.is_empty()).then(|| c.shortcut.to_string()),
+            snippet: key(c.id),
             ..row("Commands", "cmd")
         })
         .collect()
@@ -351,7 +351,7 @@ impl Store {
     async fn search_now(self) {
         let q = self.search_query.get_untracked().trim().to_string();
         let rows: Vec<SearchRow> = if let Some(cmd_q) = q.strip_prefix('>') {
-            cmd_rows(cmd_q)
+            cmd_rows(cmd_q, |id| self.key_of_untracked(id))
         } else if q.is_empty() {
             self.recent_rows()
         } else {
@@ -400,7 +400,7 @@ impl Store {
             })
             .collect();
         out.extend(recent_rows);
-        out.extend(cmd_rows(""));
+        out.extend(cmd_rows("", |id| self.key_of_untracked(id)));
         out
     }
 
@@ -454,7 +454,7 @@ impl Store {
         // Sections stay together: contents, companion notes, highlights.
         let mut inside: Vec<SearchRow> = inside.into_iter().map(to_row).filter(|r| !out.iter().any(|o| o.source == "name" && o.root == r.root && o.path == r.path && r.source == "file")).collect();
         inside.sort_by_key(|r| match r.section { "In files" => 0, "Companion notes" => 1, _ => 2 });
-        let commands = if has_syntax(q) { Vec::new() } else { cmd_rows(q) };
+        let commands = if has_syntax(q) { Vec::new() } else { cmd_rows(q, |id| self.key_of_untracked(id)) };
         out.extend(inside);
         out.extend(more.into_iter().map(|h| SearchRow { name: h.name, ..row("More", "more") }));
         out.extend(commands);

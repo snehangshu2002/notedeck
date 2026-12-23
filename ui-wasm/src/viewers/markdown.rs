@@ -36,10 +36,11 @@ fn wide_title(on: bool) -> &'static str {
     if on { "Use a comfortable line length" } else { "Use the full width" }
 }
 
-/// The rendered note, or a hint when there is nothing in it.
-fn body_or_empty(text: &str, html: String) -> String {
+/// The rendered note, or a hint when there is nothing in it. `key` switches to editing.
+fn body_or_empty(text: &str, html: String, key: Option<String>) -> String {
     if text.trim().is_empty() {
-        r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. Press Ctrl+E to write in it.</p>"#.into()
+        let how = key.map_or("Use the Edit button".to_string(), |k| format!("Press {}", crate::util::esc(&k)));
+        format!(r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. {how} to write in it.</p>"#)
     } else {
         html
     }
@@ -140,7 +141,7 @@ impl Tasks {
         *self.text.borrow_mut() = text.clone();
         if let Ok(r) = render_md(&text).await {
             if let Some(f) = self.pf.borrow().as_ref() {
-                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html)}));
+                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html, self.store.key_of_untracked("view-edit"))}));
             }
             (self.ctx.on_stats)(r.stats);
             (self.ctx.on_outline)(r.outline.clone());
@@ -213,7 +214,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
 
                 let theme = ctx.theme.get_untracked();
                 let base = dir_url(ctx.root, &path.borrow());
-                let doc = build_md_doc(&body_or_empty(&text, r.html), &css, &theme, &base, &token, !ctx.remote);
+                let doc = build_md_doc(&body_or_empty(&text, r.html, store.key_of_untracked("view-edit")), &css, &theme, &base, &token, !ctx.remote);
                 let f = frame(None, Some(&doc));
                 {
                     let (f2, token, ctx2, path2) = (f.clone(), token.clone(), ctx.clone(), path.clone());

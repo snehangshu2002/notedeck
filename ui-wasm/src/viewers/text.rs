@@ -90,6 +90,7 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
     let last_theme = Rc::new(RefCell::new(ctx.theme.get_untracked()));
     let finder_slot: Rc<RefCell<Option<DomFinder>>> = Rc::new(RefCell::new(None));
     let render_seq = Rc::new(Cell::new(0u64));
+    let store = crate::state::use_store();
 
     // viewers.js `renderView`: highlighted code, else plain text. Failures fall back to plain.
     let render = {
@@ -103,7 +104,8 @@ fn TextReader(ctx: ViewerCtx) -> impl IntoView {
                 let p = path.borrow().clone();
                 let t = text.borrow().clone();
                 if t.is_empty() {
-                    show_message(&el, "text", "This file is empty", "Press Ctrl+E to write in it.");
+                    let how = store.key_of_untracked("view-edit").map_or("Use the Edit button".to_string(), |k| format!("Press {k}"));
+                    show_message(&el, "text", "This file is empty", &format!("{how} to write in it."));
                     return;
                 }
                 if is_code_file(&p) {

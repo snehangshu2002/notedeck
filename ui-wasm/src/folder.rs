@@ -474,7 +474,7 @@ pub fn Home() -> impl IntoView {
                             spawn(async move { store.new_note(root, &dir).await });
                         }
                     }>{icon_view("plus", "")}"New note"</button>
-                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"<kbd>"Ctrl K"</kbd></button>
+                    <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"{move || store.key_of("search").map(|k| view! { <kbd>{k.replace('+', " ")}</kbd> })}</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}"Open file\u{2026}"</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}"Add library\u{2026}"</button>
                 </div>

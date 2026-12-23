@@ -1382,9 +1382,34 @@ tasks, daily notes and the version history. Creating PDFs needs LaTeX, like LaTe
 
 ## 19. Keyboard shortcuts
 
-Press `F1` in the app to see this list.
+Press `F1` in the app to see your shortcuts. The tables below show the keys you start with.
 
 ![The shortcuts window](screenshots/guide/shortcuts.png)
+
+### Change or create a shortcut
+
+1. Open **Settings > Keyboard shortcuts**. You can also press `F1` and then **Change shortcuts…**.
+2. Find the command. Type a name or a key in the filter box to make the list shorter.
+3. Press **Change**, or **Set key** if the command says **Not set**.
+4. Press the new keys. Press `Escape` if you want to cancel.
+
+The new key works at once, in every open window.
+
+- **Add** gives the command one more key. A command can have up to four.
+- **Remove** leaves the command without a key.
+- **Reset** gives the command its first key again. **Reset all…** does this for every command.
+
+Commands under **More commands**, such as **Open tasks** or **Open calendar**, have no key until you set one.
+
+### Which keys you can use
+
+- Use `Ctrl` or `Alt` with another key, or one of `F1` to `F12`.
+- `Escape`, and `Tab` or `Enter` on their own, can't be used.
+- `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+A`, `Ctrl+Z` and `Ctrl+1` to `Ctrl+9` keep their normal use.
+- If another command already has the key, NoteDeck asks whether to move it. Two commands never share a key.
+- Some keys belong to the editor and the viewers, such as `Ctrl+B` for bold. You can't change those. NoteDeck warns
+  you if you pick one of them for a command.
+- In the text editor, `Ctrl+S`, `Ctrl+F` and `Ctrl+E` keep working even if you give these commands other keys.
 
 **General**
 

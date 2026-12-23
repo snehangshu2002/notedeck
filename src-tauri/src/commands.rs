@@ -134,6 +134,7 @@ fn set_history_limits(c: &mut Config, days: Option<u32>, max_mb: Option<u32>) ->
 
 #[tauri::command]
 pub fn set_settings(
+    app: AppHandle,
     state: State<AppState>,
     theme: Option<String>,
     font_size: Option<u32>,
@@ -146,7 +147,9 @@ pub fn set_settings(
     history_days: Option<u32>,
     history_max_mb: Option<u32>,
     images_beside_note: Option<bool>,
+    shortcuts: Option<notedeck_types::shortcuts::Overrides>,
 ) -> R<()> {
+    let shortcuts = shortcuts.map(|s| notedeck_types::shortcuts::check(&s)).transpose()?;
     let pruning;
     {
         let mut c = lock(&state.config);
@@ -186,8 +189,15 @@ pub fn set_settings(
         if let Some(beside) = images_beside_note {
             c.images_beside_note = beside;
         }
+        if let Some(changes) = &shortcuts {
+            c.shortcuts = changes.clone();
+        }
     }
     state.save_config()?;
+    // Every open window uses them at once.
+    if let Some(changes) = shortcuts {
+        let _ = app.emit("shortcuts-changed", changes);
+    }
     // The UI has asked before it lowered a limit, so it applies at once.
     if pruning {
         state.history.prune_in_background(db::now(), state.history_limits(), None);

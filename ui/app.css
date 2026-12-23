@@ -1239,8 +1239,8 @@ body.zen #tab-strip, body.zen #statusbar, body.zen #tb-sidebar-toggle { display:
 
 /* ---------------------------------------------------------- keyboard shortcuts window */
 .modal.shortcuts { width: min(820px, 94vw); max-height: 88vh; display: flex; flex-direction: column; padding-bottom: 8px; }
-.shortcuts-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.shortcuts-head h2 { margin: 0; }
+.shortcuts-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.shortcuts-head h2 { margin: 0 auto 0 0; }
 .shortcuts-groups { columns: 2; column-gap: 32px; overflow: auto; margin-right: -8px; padding-right: 8px; }
 .shortcuts-groups section { break-inside: avoid; margin-bottom: 16px; }
 .shortcuts-groups h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--fg-muted); }
@@ -1252,6 +1252,19 @@ body.zen #tab-strip, body.zen #statusbar, body.zen #tb-sidebar-toggle { display:
 .shortcuts-groups .combo kbd + kbd { margin-left: 2px; }
 .shortcuts-groups .or { margin: 0 4px; font-size: 11px; color: var(--fg-faint); }
 @media (max-width: 760px) { .shortcuts-groups { columns: 1; } }
+/* Settings > Keyboard shortcuts */
+.key-tools { display: flex; align-items: center; gap: 8px; }
+.key-filter { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg); color: var(--fg); outline: none; }
+.key-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.key-row { flex-wrap: wrap; }
+.key-row .set-text { flex-basis: 160px; }
+.key-row .set-label { white-space: normal; }
+.key-note:empty { display: none; }
+.settings-page .key-note { color: var(--accent); }
+.key-list .combo { display: inline-block; white-space: nowrap; }
+.key-list .combo kbd + kbd { margin-left: 2px; }
+.key-list .or { margin: 0 4px; font-size: 11px; color: var(--fg-faint); }
+.key-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 
 /* ---------------------------------------------------------- sub-toolbars */
 .sub-toolbar {

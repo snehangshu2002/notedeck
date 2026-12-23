@@ -19,7 +19,10 @@
     shift = getter(K, "shiftKey"), alt = getter(K, "altKey"), repeat = getter(K, "repeat"),
     prevented = getter(Event, "defaultPrevented");
   function plain(k) { // no modifier needed
-    return k === "Escape" || k === "F1" || k === "F2" || k === "F11";
+    // Every function key: the user can give a shortcut to any of them. Compared one by one, so
+    // that nothing the note can replace is used.
+    return k === "Escape" || k === "F1" || k === "F2" || k === "F3" || k === "F4" || k === "F5" || k === "F6" ||
+      k === "F7" || k === "F8" || k === "F9" || k === "F10" || k === "F11" || k === "F12";
   }
   window.addEventListener("keydown", function(e) {
     if (!e.isTrusted) return; // made by a script; this property can't be replaced

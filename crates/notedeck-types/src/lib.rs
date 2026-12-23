@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod daily;
 pub mod google;
+pub mod shortcuts;
 
 mod bulk;
 pub use bulk::*;
@@ -154,6 +155,9 @@ pub struct Config {
     /// AI clients may run notebook cells and compile LaTeX.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mcp_run_code: bool,
+    /// Keyboard shortcuts the user changed (`shortcuts::Overrides`); the others are the defaults.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: shortcuts::Overrides,
 }
 
 /// What AI clients may do in a library (`Config::mcp_access`). A library without an entry is closed to them.
@@ -313,6 +317,7 @@ impl Default for Config {
             mcp_enabled: false,
             mcp_access: Vec::new(),
             mcp_run_code: false,
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -1056,6 +1061,16 @@ mod tests {
         assert!(!old.images_beside_note, "pictures keep going to assets/");
         assert_eq!((old.next_id, old.theme.as_str(), old.latex_engine.as_str()), (2, "dark", "auto"));
         assert!(!old.adjacent_sidecars);
+    }
+
+    #[test]
+    fn config_without_shortcuts_loads_and_changes_round_trip() {
+        let old: Config = serde_json::from_str(r#"{"roots":[],"theme":"dark"}"#).unwrap();
+        assert!(old.shortcuts.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("shortcuts"));
+        let c: Config = serde_json::from_str(r#"{"shortcuts":{"save":[],"open-tasks":["Alt+T"]}}"#).unwrap();
+        assert_eq!(c.shortcuts["open-tasks"], ["Alt+T"]);
+        assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
     }
 
     #[test]

@@ -126,7 +126,7 @@ impl Store {
                     let tt = tt.clone();
                     spawn(async move { self.open_entry(tt.root, &tt.path, Some(true)).await });
                 })
-                .hint("Ctrl+E"),
+                .hint(self.key_of_untracked("view-edit").unwrap_or_default()),
             );
         }
         if !t.is_dir {
@@ -141,7 +141,7 @@ impl Store {
                         self.toggle_notes(Some(true));
                     });
                 })
-                .hint("Alt+N"),
+                .hint(self.key_of_untracked("companion-note").unwrap_or_default()),
             );
             let tt = t.clone();
             items.push(CtxItem::new("Version history\u{2026}", "clock", move || self.show_versions(tt.root, tt.path.clone(), false)));
@@ -153,7 +153,7 @@ impl Store {
             items.push(CtxItem::new("New note\u{2026}", "plus", move || {
                 let p = p.clone();
                 spawn(async move { self.new_note(r, &p).await });
-            }).hint("Ctrl+N"));
+            }).hint(self.key_of_untracked("new-note").unwrap_or_default()));
             let p = t.path.clone();
             items.push(CtxItem::new("New folder\u{2026}", "folder", move || {
                 let p = p.clone();

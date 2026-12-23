@@ -102,11 +102,17 @@ fn SaveState() -> impl IntoView {
         let autosave = store.config.with(|c| c.autosave);
         let at = store.saved_at.get();
         let (class, text, title) = match (store.dirty.get(), store.save_failed.get()) {
-            (true, true) => ("status-save failed", "Not saved".to_string(), "The last save failed. Press Ctrl+S to try again."),
-            (true, false) if autosave => ("status-save", "Saving\u{2026}".into(), "Changes are saved automatically"),
-            (true, false) => ("status-save unsaved", "Unsaved changes".into(), "Press Ctrl+S to save. Autosave can be turned on in the settings."),
-            _ if at.is_empty() => ("status-save saved", "Saved".into(), "The file on disk is up to date"),
-            _ => ("status-save saved", format!("Saved at {at}"), "The file on disk is up to date"),
+            (true, true) => ("status-save failed", "Not saved".to_string(), match store.key_of("save") {
+                Some(k) => format!("The last save failed. Press {k} to try again."),
+                None => "The last save failed. Use the Save button to try again.".to_string(),
+            }),
+            (true, false) if autosave => ("status-save", "Saving\u{2026}".into(), "Changes are saved automatically".into()),
+            (true, false) => ("status-save unsaved", "Unsaved changes".into(), match store.key_of("save") {
+                Some(k) => format!("Press {k} to save. Autosave can be turned on in the settings."),
+                None => "Use the Save button to save. Autosave can be turned on in the settings.".to_string(),
+            }),
+            _ if at.is_empty() => ("status-save saved", "Saved".into(), "The file on disk is up to date".into()),
+            _ => ("status-save saved", format!("Saved at {at}"), "The file on disk is up to date".to_string()),
         };
         view! { <span id="status-save" class=class title=title role="status">{text}</span> }.into_any()
     }

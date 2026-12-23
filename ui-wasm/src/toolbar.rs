@@ -16,9 +16,9 @@ fn NavGroup() -> impl IntoView {
     let store = use_store();
     view! {
         <div class="nav-group">
-            <button class="icon-btn" id="tb-back" title="Back (Alt+Left)" aria-label="Back"
+            <button class="icon-btn" id="tb-back" title=move || store.tip("Back", "back") aria-label="Back"
                 disabled=move || store.history_step(-1).is_none() on:click=move |_| spawn(async move { store.nav_history(-1).await })>{icon_view("arrowLeft", "")}</button>
-            <button class="icon-btn" id="tb-fwd" title="Forward (Alt+Right)" aria-label="Forward"
+            <button class="icon-btn" id="tb-fwd" title=move || store.tip("Forward", "forward") aria-label="Forward"
                 disabled=move || store.history_step(1).is_none()
                 on:click=move |_| spawn(async move { store.nav_history(1).await })>{icon_view("arrowRight", "")}</button>
         </div>
@@ -105,15 +105,15 @@ pub fn TopBar() -> impl IntoView {
                 }}
             </div>
             <div class="top-right">
-                <button class="pill-btn accent" id="top-new-note" title="New note (Ctrl+N)" aria-label="New note" on:click=move |_| {
+                <button class="pill-btn accent" id="top-new-note" title=move || store.tip("New note", "new-note") aria-label="New note" on:click=move |_| {
                     if let Some((root, dir)) = current_folder_target(store) {
                         spawn(async move { store.new_note(root, &dir).await });
                     } else {
                         spawn(async move { store.add_root().await });
                     }
                 }>{icon_view("plus", "")}<span>"New note"</span></button>
-                <button class="pill-btn" id="search-trigger" title="Search files, notes and commands (Ctrl+K)" aria-label="Search" on:click=move |_| store.open_search()>
-                    {icon_view("search", "")}<span>"Search"</span><kbd>"Ctrl+K"</kbd>
+                <button class="pill-btn" id="search-trigger" title=move || store.tip("Search files, notes and commands", "search") aria-label="Search" on:click=move |_| store.open_search()>
+                    {icon_view("search", "")}<span>"Search"</span>{move || store.key_of("search").map(|k| view! { <kbd>{k}</kbd> })}
                 </button>
                 <crate::presence::Presence/>
             </div>
@@ -144,7 +144,7 @@ pub fn DocHead() -> impl IntoView {
     };
     view! {
         <div id="doc-head" hidden=empty>
-            <button class="icon-btn" id="tb-sidebar-toggle" title="Show sidebar (Ctrl+\\)" aria-label="Show sidebar"
+            <button class="icon-btn" id="tb-sidebar-toggle" title=move || store.tip("Show sidebar", "toggle-sidebar") aria-label="Show sidebar"
                 hidden=move || !store.sidebar_collapsed.get() on:click=move |_| store.toggle_sidebar()>{icon_view("panelLeft", "")}</button>
             <span class="zen-name" hidden=move || !store.zen.get()>{name}</span>
             <crate::tabs::TabBar/>
@@ -289,7 +289,7 @@ pub fn Toolbar() -> impl IntoView {
                 (MainView::Folder, Some(Current::Entry { root, path, .. })) => view! { <FolderActions root=root path=path/> }.into_any(),
                 _ => ().into_any(),
             }}
-            <button class="icon-btn" id="tb-zen" title="Leave focus mode (F11)" aria-label="Leave focus mode"
+            <button class="icon-btn" id="tb-zen" title=move || store.tip("Leave focus mode", "focus-mode") aria-label="Leave focus mode"
                 hidden=move || !store.zen.get() on:click=move |_| store.toggle_zen()>{icon_view("x", "")}</button>
         </div>
     }
@@ -321,13 +321,13 @@ fn FileActions(kind: String) -> impl IntoView {
         <div class="tb-actions">
             {editable.then(|| view! {
                 <div class="seg">
-                    <button class="seg-btn" id="tb-view" title="View (Ctrl+E)" aria-pressed=move || (!store.edit.get()).to_string() class:active=move || !store.edit.get()
+                    <button class="seg-btn" id="tb-view" title=move || store.tip("View", "view-edit") aria-pressed=move || (!store.edit.get()).to_string() class:active=move || !store.edit.get()
                         on:click=move |_| spawn(async move { store.set_edit(false).await })>"View"</button>
-                    <button class="seg-btn" id="tb-edit" title="Edit (Ctrl+E)" aria-pressed=move || store.edit.get().to_string() class:active=move || store.edit.get()
+                    <button class="seg-btn" id="tb-edit" title=move || store.tip("Edit", "view-edit") aria-pressed=move || store.edit.get().to_string() class:active=move || store.edit.get()
                         on:click=move |_| spawn(async move { store.set_edit(true).await })>"Edit"</button>
                 </div>
                 // With autosave the button would only flash by; the status bar says when text is saved.
-                <button class="btn primary small" id="tb-save" title="Save (Ctrl+S)"
+                <button class="btn primary small" id="tb-save" title=move || store.tip("Save", "save")
                     hidden=move || !store.edit.get() || (store.config.with(|c| c.autosave) && !store.save_failed.get())
                     disabled=move || !store.dirty.get()
                     on:click=move |_| spawn(async move { store.save(false).await; })>{icon_view("save", "")}<span>"Save"</span></button>
@@ -336,7 +336,7 @@ fn FileActions(kind: String) -> impl IntoView {
                 <button class="pill-btn" id="tb-outline" title="Table of contents" class:active=move || store.outline_open.get()
                     on:click=move |_| store.toggle_outline()>"TOC"</button>
             })}
-            <button class="pill-btn tb-note-btn" id="tb-notes" title="Companion note and file information (Alt+N)"
+            <button class="pill-btn tb-note-btn" id="tb-notes" title=move || store.tip("Companion note and file information", "companion-note")
                 class:active=move || store.notes_visible() class:has-note=move || store.meta.with(|m| m.has_note)
                 on:click=move |_| store.toggle_notes(None)>
                 <span>"Info"</span><span class="note-dot"></span>
