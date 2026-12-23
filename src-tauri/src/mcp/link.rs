@@ -38,6 +38,9 @@ struct Door {
 struct Call {
     tool: String,
     args: Value,
+    /// The name the client gave itself. An older program does not send it.
+    #[serde(default)]
+    client: String,
 }
 
 // ------------------------------------------------------------------ the app's side
@@ -59,7 +62,7 @@ pub fn tend(app: &AppHandle, config_dir: &Path) -> bool {
     match (wanted, open.is_some()) {
         (true, false) => {
             let app = app.clone();
-            match start(config_dir, move |tool, args| super::call_in_app(&app, tool, args)) {
+            match start(config_dir, move |tool, args, client| super::call_in_app(&app, tool, args, client)) {
                 Ok(o) => *open = Some(o),
                 Err(e) => eprintln!("mcp: {e}"),
             }
@@ -82,7 +85,7 @@ impl Open {
     }
 }
 
-fn start(config_dir: &Path, handle: impl Fn(&str, Value) -> Reply + Send + Sync + 'static) -> R<Open> {
+fn start(config_dir: &Path, handle: impl Fn(&str, Value, &str) -> Reply + Send + Sync + 'static) -> R<Open> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     // Two v4 UUIDs: 244 random bits from the system.
@@ -129,7 +132,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-fn serve(mut stream: TcpStream, key: &str, handle: &dyn Fn(&str, Value) -> Reply) -> std::io::Result<()> {
+fn serve(mut stream: TcpStream, key: &str, handle: &dyn Fn(&str, Value, &str) -> Reply) -> std::io::Result<()> {
     stream.set_read_timeout(Some(HELLO))?;
     let mut input = BufReader::new(stream.try_clone()?);
     let mut hello = Vec::new();
@@ -140,7 +143,7 @@ fn serve(mut stream: TcpStream, key: &str, handle: &dyn Fn(&str, Value) -> Reply
     let mut line = Vec::new();
     input.take(MAX_CALL).read_until(b'\n', &mut line)?;
     let reply = match serde_json::from_slice::<Call>(&line) {
-        Ok(c) => server::guarded(|| handle(&c.tool, c.args)),
+        Ok(c) => server::guarded(|| handle(&c.tool, c.args, &c.client)),
         Err(_) => Reply::error("The call is too large, or damaged."),
     };
     let mut out = serde_json::to_vec(&reply)?;
@@ -151,14 +154,14 @@ fn serve(mut stream: TcpStream, key: &str, handle: &dyn Fn(&str, Value) -> Reply
 // ------------------------------------------------------------------ the other side
 
 /// Have the running app answer a call.
-pub fn ask(config_dir: &Path, tool: &str, args: Value) -> R<Reply> {
+pub fn ask(config_dir: &Path, tool: &str, args: Value, client: &str) -> R<Reply> {
     const NOT_THERE: &str = "NoteDeck is running but doesn't answer yet. Try again in a few seconds. If that doesn't help, the user should restart NoteDeck.";
     let door = fsutil::read_opt(&config_dir.join(FILE))?.and_then(|b| serde_json::from_slice::<Door>(&b).ok()).ok_or(NOT_THERE)?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, door.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| NOT_THERE)?;
     stream.set_read_timeout(Some(ANSWER)).map_err(|e| e.to_string())?;
     let mut out = format!("{}\n", door.key).into_bytes();
-    out.extend(serde_json::to_vec(&Call { tool: tool.into(), args }).map_err(|e| e.to_string())?);
+    out.extend(serde_json::to_vec(&Call { tool: tool.into(), args, client: client.into() }).map_err(|e| e.to_string())?);
     out.push(b'\n');
     if out.len() as u64 > MAX_CALL {
         return Err("The call is too large.".into());
@@ -181,21 +184,21 @@ mod tests {
     #[test]
     fn only_a_program_with_the_key_is_answered() {
         let dir = temp_dir("mcp-link");
-        assert!(ask(&dir, "x", Value::Null).unwrap_err().contains("doesn't answer"), "no door");
+        assert!(ask(&dir, "x", Value::Null, "").unwrap_err().contains("doesn't answer"), "no door");
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
-        let open = start(&dir, move |tool, args| {
+        let open = start(&dir, move |tool, args, client| {
             seen.fetch_add(1, Ordering::SeqCst);
             if tool == "panic" {
                 panic!("on purpose");
             }
-            Reply { parts: vec![Part::Text(format!("{tool} {args}"))], error: false }
+            Reply { parts: vec![Part::Text(format!("{tool} {args} {client}"))], error: false }
         })
         .unwrap();
         let long = "\u{e9}\n".repeat(200_000);
-        let reply = ask(&dir, "echo", long.clone().into()).unwrap();
-        assert_eq!(reply.parts, [Part::Text(format!("echo {}", Value::from(long)))]);
-        assert!(ask(&dir, "panic", Value::Null).unwrap().error);
+        let reply = ask(&dir, "echo", long.clone().into(), "Me").unwrap();
+        assert_eq!(reply.parts, [Part::Text(format!("echo {} Me", Value::from(long)))]);
+        assert!(ask(&dir, "panic", Value::Null, "").unwrap().error);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         for hello in ["POST / HTTP/1.1\r\nHost: x\r\n\r\n", "\n", "wrong\n{\"tool\":\"echo\",\"args\":null}\n"] {
@@ -207,8 +210,11 @@ mod tests {
         }
         let file = dir.join(FILE);
         fs::write(&file, serde_json::to_vec(&Door { port: open.addr.port(), key: "0".repeat(64) }).unwrap()).unwrap();
-        assert!(ask(&dir, "echo", Value::Null).is_err(), "a wrong key");
+        assert!(ask(&dir, "echo", Value::Null, "").is_err(), "a wrong key");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // As an older program sends it.
+        assert_eq!(serde_json::from_str::<Call>(r#"{"tool":"a","args":null}"#).unwrap().client, "");
 
         open.close();
         assert!(!file.exists());

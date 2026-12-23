@@ -2,11 +2,12 @@
 //! Changes show at once; when one can't be saved the page goes back to what the backend has.
 
 use leptos::prelude::*;
-use notedeck_types::{Config, McpAccess, McpSetup, Root};
+use notedeck_types::{Config, McpAccess, McpActivity, McpSetup, Root};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
-use crate::dialogs::confirm_box;
+use crate::dialogs::{confirm_box, confirm_safe};
+use crate::folder::{fmt_full, fmt_when};
 use crate::settings::{choice_seg, toggle, SetRow};
 use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
@@ -31,14 +32,14 @@ fn set_level(c: &mut Config, root: u32, level: &str) {
 
 /// Show a change and save it (`patch`: the arguments of `set_mcp`).
 fn change(store: Store, patch: serde_json::Value, apply: impl FnOnce(&mut Config)) {
-    let part = |c: &Config| (c.mcp_enabled, c.mcp_access.clone(), c.mcp_run_code);
+    let part = |c: &Config| (c.mcp_enabled, c.mcp_access.clone(), c.mcp_run_code, c.mcp_calendar);
     let before = store.config.with_untracked(part);
     store.config.update(apply);
     spawn(async move {
         let Err(e) = invoke_unit("set_mcp", &patch).await else { return };
         // Another change may have been saved meanwhile, so ask what is saved now.
         let saved = invoke::<_, Config>("get_config", &NoArgs {}).await.map_or(before, |c| part(&c));
-        store.config.update(|c| (c.mcp_enabled, c.mcp_access, c.mcp_run_code) = saved);
+        store.config.update(|c| (c.mcp_enabled, c.mcp_access, c.mcp_run_code, c.mcp_calendar) = saved);
         toast(format!("Could not save the setting: {e}"), "error");
     });
 }
@@ -70,7 +71,8 @@ pub fn AiPage() -> impl IntoView {
                 change(store, json!({"enabled": on}), move |c| c.mcp_enabled = on);
             })}
         </SetRow>
-        {move || enabled.get().then(|| view! { <Libraries/> <RunCode/> <Connect/> })}
+        {move || enabled.get().then(|| view! { <Libraries/> <Calendar/> <RunCode/> <Connect/> })}
+        <Activity/>
     }
 }
 
@@ -106,6 +108,101 @@ fn Libraries() -> impl IntoView {
             {move || roots.get().into_iter().map(row).collect_view()}
             {move || roots.with(Vec::is_empty).then(|| view! { <p class="set-empty">"No libraries yet. Add one under Libraries, then choose its access here."</p> })}
         </div>
+    }
+}
+
+#[component]
+fn Calendar() -> impl IntoView {
+    let store = use_store();
+    // As for running code: on while the question is open.
+    let asking = RwSignal::new(false);
+    let set = move |on: bool| {
+        if !on {
+            return change(store, json!({"calendar": false}), |c| c.mcp_calendar = false);
+        }
+        asking.set(true);
+        spawn(async move {
+            let ask = "Clients can read event titles, places, descriptions and guests, which go to the AI service they use. \
+                       They can also add events, and change and delete events that have no guests. Events with guests are \
+                       never changed by a client.";
+            if confirm_box("Let AI clients use your calendar?", ask, "Let them use it", true).await {
+                change(store, json!({"calendar": true}), |c| c.mcp_calendar = true);
+            }
+            let _ = asking.try_set(false);
+        });
+    };
+    view! {
+        <h4>"Calendar"</h4>
+        <SetRow label="Let AI clients use your calendar" hint="The Google Calendar connected under Settings, Google. Works only while NoteDeck is open.">
+            {toggle("Let AI clients use your calendar", move || asking.get() || store.config.with(|c| c.mcp_calendar), set)}
+        </SetRow>
+    }
+}
+
+/// How many entries "Show more" adds.
+const PAGE: usize = 50;
+
+fn activity_row(a: McpActivity) -> impl IntoView {
+    let target = if a.to_library.is_empty() { a.new_path } else { format!("{} {}", a.to_library, a.new_path).trim().to_string() };
+    let mut file = [a.library, a.path].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" / ");
+    if !target.is_empty() {
+        file = format!("{file} \u{2192} {target}");
+    }
+    let client = if a.client.is_empty() { "Unnamed client".to_string() } else { a.client };
+    let done = if a.ok { String::new() } else { format!(" \u{b7} Did not work: {}", a.error) };
+    view! {
+        <div class="set-item">
+            <div class="set-text">
+                <span class="set-label">{format!("{}{done}", a.title)}</span>
+                {(!file.is_empty()).then(|| view! { <small class="set-path" title=file.clone()>{file.clone()}</small> })}
+                <small title=fmt_full(a.time)>{format!("{client} \u{b7} {}", fmt_when(a.time))}</small>
+            </div>
+        </div>
+    }
+}
+
+/// What clients changed, read when the page opens.
+#[component]
+fn Activity() -> impl IntoView {
+    let entries = RwSignal::new(None::<Result<Vec<McpActivity>, String>>);
+    let limit = RwSignal::new(PAGE);
+    let load = move || {
+        spawn(async move {
+            // One more than shown says whether there are more.
+            let asked = limit.try_get_untracked().unwrap_or(PAGE) + 1;
+            let found = invoke::<_, Vec<McpActivity>>("mcp_activity", &json!({"limit": asked})).await;
+            let _ = entries.try_set(Some(found));
+        });
+    };
+    load();
+    let count = Memo::new(move |_| entries.with(|e| e.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::len)));
+    let clear = move |_| {
+        spawn(async move {
+            if !confirm_safe("Clear the list?", "The list of what AI clients changed is removed. Your files stay as they are.", "Clear list").await {
+                return;
+            }
+            match invoke_unit("mcp_activity_clear", &NoArgs {}).await {
+                Ok(()) => load(),
+                Err(e) => toast(format!("Could not clear the list: {e}"), "error"),
+            }
+        });
+    };
+    view! {
+        <h4>"What clients changed"</h4>
+        <p class="set-intro">"The newest 1000 changes, and attempts that did not work. No file contents are kept here."</p>
+        {move || match entries.get() {
+            None => view! { <p class="set-empty" role="status">"Loading\u{2026}"</p> }.into_any(),
+            Some(Err(e)) => view! {
+                <p class="google-notice error" role="alert">{format!("Could not read the list: {e}")}</p>
+                <button class="btn small" on:click=move |_| load()>"Try again"</button>
+            }.into_any(),
+            Some(Ok(all)) if all.is_empty() => view! { <p class="set-empty">"Nothing yet."</p> }.into_any(),
+            Some(Ok(all)) => view! { <div class="set-list">{all.into_iter().take(limit.get()).map(activity_row).collect_view()}</div> }.into_any(),
+        }}
+        {move || count.get().is_some_and(|n| n > limit.get()).then(|| view! {
+            <button class="btn small" on:click=move |_| { limit.update(|l| *l += PAGE); load(); }>"Show more"</button>
+        })}
+        {move || count.get().is_some_and(|n| n > 0).then(|| view! { <button class="btn small" on:click=clear>"Clear list"</button> })}
     }
 }
 

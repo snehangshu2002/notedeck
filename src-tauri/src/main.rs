@@ -346,6 +346,8 @@ fn main() {
         updates::update_page,
         mcp::mcp_setup,
         mcp::set_mcp,
+        mcp::activity::mcp_activity,
+        mcp::activity::mcp_activity_clear,
         commands::reindex,
         commands::ui_ready,
         debug_log,
@@ -557,6 +559,8 @@ fn main() {
         updates::update_page,
         mcp::mcp_setup,
         mcp::set_mcp,
+        mcp::activity::mcp_activity,
+        mcp::activity::mcp_activity_clear,
         commands::reindex,
         commands::ui_ready,
     ]);

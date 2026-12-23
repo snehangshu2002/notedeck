@@ -139,6 +139,11 @@ impl AppState {
         }
     }
 
+    /// The app's data folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn save_config(&self) -> Result<(), String> {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;

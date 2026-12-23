@@ -84,11 +84,12 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(defs::all().iter().filter(|d| (now.mcp_run_code || !d.runs_code) && (now.mcp_calendar || !d.calendar)).map(tool).collect()))
     }
 
-    async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let dirs = self.dirs.clone();
         let name: Cow<'static, str> = request.name;
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
-        let reply = tokio::task::spawn_blocking(move || answer(&dirs, &name, args)).await;
+        let client = context.client_info().map(|i| i.name).unwrap_or_default();
+        let reply = tokio::task::spawn_blocking(move || answer_for(&dirs, &client, &name, args)).await;
         Ok(result(reply.unwrap_or_else(|_| Reply::error("NoteDeck could not finish this call."))).into())
     }
 }
@@ -127,8 +128,13 @@ fn settings(dirs: &AppDirs) -> Config {
     Config::default()
 }
 
-/// One call: the running app answers it, or this process when there is none.
+#[cfg(test)]
 pub fn answer(dirs: &AppDirs, tool: &str, args: Value) -> Reply {
+    answer_for(dirs, "", tool, args)
+}
+
+/// One call: the running app answers it, or this process when there is none.
+fn answer_for(dirs: &AppDirs, client: &str, tool: &str, args: Value) -> Reply {
     // Read every time: the user can close a library at any moment.
     let config = settings(dirs);
     if !config.mcp_enabled {
@@ -136,7 +142,7 @@ pub fn answer(dirs: &AppDirs, tool: &str, args: Value) -> Reply {
     }
     if spool::app_running(&spool::dir(&dirs.config)) {
         // Never go on without the app here: it may hold unsaved text.
-        return link::ask(&dirs.config, tool, args).unwrap_or_else(Reply::error);
+        return link::ask(&dirs.config, tool, args, client).unwrap_or_else(Reply::error);
     }
     let turn = match Turn::take(&dirs.config) {
         Ok(t) => t,
@@ -144,12 +150,12 @@ pub fn answer(dirs: &AppDirs, tool: &str, args: Value) -> Reply {
     };
     // It may have been a long wait.
     if spool::app_running(&spool::dir(&dirs.config)) {
-        return link::ask(&dirs.config, tool, args).unwrap_or_else(Reply::error);
+        return link::ask(&dirs.config, tool, args, client).unwrap_or_else(Reply::error);
     }
     let state = AppState::with(settings(dirs), dirs);
     let _ = state.google_data.set(google::data_dir(dirs));
     // The databases are closed again with `state`: Windows can't move a folder while one is open.
-    guarded(|| call(&Ctx::new(&state, HashSet::new(), None).with_turn(turn), tool, args))
+    guarded(|| call(&Ctx::new(&state, HashSet::new(), None).with_turn(turn).with_client(client), tool, args))
 }
 
 /// A parser that panics on a strange file must not take the server or the app with it.

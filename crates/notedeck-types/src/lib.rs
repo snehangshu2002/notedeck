@@ -205,6 +205,27 @@ pub struct McpSetup {
     pub claude_code: String,
 }
 
+/// `mcp_activity`: one change an AI client made, or tried to. Never holds contents.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct McpActivity {
+    /// Seconds since 1970.
+    pub time: i64,
+    /// The name the client gave itself; "" when it gave none.
+    pub client: String,
+    pub tool: String,
+    /// The tool in plain words; filled when the list is read.
+    pub title: String,
+    pub library: String,
+    pub path: String,
+    pub new_path: String,
+    /// The other library of a copy or move.
+    pub to_library: String,
+    pub ok: bool,
+    /// Why it did not work, in a few words.
+    pub error: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct SavedSearch {
