@@ -808,11 +808,12 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
         });
     }
 
-    // Repaint when highlights change here or in the Notes drawer.
+    // Repaint when highlights change here, in the Notes drawer or from outside (an AI client).
     {
         let refresh = StoredValue::new_local(refresh_hl.clone());
         Effect::new(move |prev: Option<()>| {
             store.annot_rev.track();
+            store.index_rev.track();
             if prev.is_some() {
                 refresh.with_value(|f| f());
             }
