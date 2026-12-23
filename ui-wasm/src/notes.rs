@@ -561,6 +561,15 @@ pub fn NotesDrawer() -> impl IntoView {
                                         {(!a.quote.is_empty()).then(|| view! { <div class="notes-annot-quote">{a.quote}</div> })}
                                         <input class="fdb-cell-input notes-annot-comment" placeholder="Add comment\u{2026}"
                                             value=a.comment
+                                            // Leaving the field saves it.
+                                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                                if ev.key() == "Enter" && !ev.is_composing() {
+                                                    ev.prevent_default();
+                                                    if let Some(i) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
+                                                        let _ = i.blur();
+                                                    }
+                                                }
+                                            }
                                             on:blur=move |ev| {
                                                 let next = event_target_value(&ev);
                                                 if next == orig_c {

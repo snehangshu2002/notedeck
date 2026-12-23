@@ -24,6 +24,7 @@ web-sys = { version = "0.3", features = [
     "Document",
     "DocumentFragment",
     "DomRect",
+    "DomRectList",
     "DomTokenList",
     "DragEvent",
     "Element",

@@ -171,7 +171,7 @@ pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
             viewer("F12", "LaTeX: go to the file, label or citation"),
             viewer("Ctrl+Alt+1 / Ctrl+Alt+2 / Ctrl+Alt+3", "LaTeX: source, both, PDF"),
             viewer("Ctrl+Alt+O", "LaTeX: contents and files"),
-            viewer("Click / Double-click / Ctrl+Click", "LaTeX: in the PDF, go to the word in the source (click: beside the source)"),
+            viewer("Click / Ctrl+Click", "LaTeX: in the PDF, go to the word in the source (click: beside the source)"),
             viewer("Shift+Enter", "Notebook: run the cell and go to the next"),
             viewer("Alt+Enter", "Notebook: run the cell and add one below"),
             viewer("F2 / Enter", "Spreadsheet: edit the cell"),

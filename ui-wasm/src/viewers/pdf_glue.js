@@ -569,17 +569,14 @@ export class PdfCore {
       if (!byPage.has(p)) byPage.set(p, []);
       byPage.get(p).push(a);
     }
-    const colorMap = {
-      yellow: "rgba(250, 204, 21, 0.34)",
-      green: "rgba(74, 222, 128, 0.30)",
-      blue: "rgba(96, 165, 250, 0.30)",
-      pink: "rgba(244, 114, 182, 0.32)",
-    };
+    // Solid colours: the layer is multiplied with the page, which leaves the text as dark as it was.
+    const colorMap = { yellow: "#ffe02e", green: "#7dea9b", blue: "#8cc3ff", pink: "#ff9fd0" };
     for (const [page, list] of byPage.entries()) {
       const pageEl = container.querySelector(`.page[data-page-number="${page}"]`);
       if (!pageEl) continue;
       const layer = document.createElement("div");
       layer.className = "nd-pdf-hl-layer";
+      const marks = [];
       for (const a of list) {
         let rects = [];
         try { rects = JSON.parse(a.rect_json || "[]"); } catch { rects = []; }
@@ -594,11 +591,27 @@ export class PdfCore {
           div.style.width = `${(Math.max(r.w || 0, 0.005) * 100).toFixed(3)}%`;
           div.style.height = `${(Math.max(r.h || 0, 0.01) * 100).toFixed(3)}%`;
           div.style.background = bg;
-          if (a.comment) div.title = a.comment;
           layer.appendChild(div);
         }
+        const end = rects.filter((r) => typeof r?.x === "number" && typeof r?.y === "number").at(-1);
+        if (a.comment && end) marks.push([a, end]);
       }
       pageEl.appendChild(layer);
+      if (!marks.length) continue;
+      // The highlights let the mouse through to the text, so a note has a mark of its own to hover.
+      const notes = document.createElement("div");
+      notes.className = "nd-pdf-hl-layer notes";
+      for (const [a, r] of marks) {
+        const mark = document.createElement("span");
+        mark.className = `nd-pdf-hl-mark${r.x + (r.w || 0) > 0.6 ? " left" : ""}${r.y > 0.8 ? " up" : ""}`;
+        mark.style.left = `${(Math.min(r.x + (r.w || 0), 0.985) * 100).toFixed(3)}%`;
+        mark.style.top = `${(r.y * 100).toFixed(3)}%`;
+        mark.dataset.note = a.comment;
+        mark.setAttribute("role", "note");
+        mark.setAttribute("aria-label", a.comment);
+        notes.appendChild(mark);
+      }
+      pageEl.appendChild(notes);
     }
   }
 

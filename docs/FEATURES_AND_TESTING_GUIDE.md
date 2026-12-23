@@ -59,7 +59,7 @@ Wait for the NoteDeck window to open, then add or select your test library folde
 - **View Modes (`Ctrl+E`):** Cycle smoothly between **Live Preview**, **Split Preview**, and **Raw Source**.
 - **LaTeX & Code:** Shows line numbers, syntax highlighting, word/line stats, search (`Ctrl+F`), wrap toggle, and error/warning markers.
 - **LaTeX suggestions:** `\` suggests commands, environments and the open file's own macros; `\ref{` and `\cite{` suggest its labels and citation keys (not those of `\input` or `.bib` files). `/` at the start of a line or after a space opens a menu of things to insert.
-- **PDF to source:** With source and PDF side by side, a click on a word in the PDF goes to it in the source. With only the PDF shown, a double-click does. `Ctrl+Click` works in both.
+- **PDF to source:** With source and PDF side by side, a click on a word in the PDF goes to it in the source. With only the PDF shown, use `Ctrl+Click`, which works in both. Dragging or double-clicking selects text to copy, and with the source beside the PDF also shows its place there.
 - **File outline:** A folding tree of the document's sections with the abstract, the current section marked. `Ctrl+Alt+O` shows or hides it.
 - **Shortcuts still work:** `Ctrl+S` saves, `Ctrl+F` searches, autosave and unsaved-dot indicator keep working, and files stay 100% plain Markdown on disk (safe for Git and VS Code).
 
@@ -151,9 +151,9 @@ Wait for the NoteDeck window to open, then add or select your test library folde
    - [ ] The insert menu opens and narrows to the table; `Tab` goes from one field to the next.
    - [ ] `/` after a number, or inside `$…$`, opens nothing.
 3. Show source and PDF side by side (`Ctrl+Alt+2`) and click a word in the PDF.
-   - [ ] The cursor goes to that word in the source. Selecting text in the PDF with the mouse does not move it.
-4. Show only the PDF (`Ctrl+Alt+3`) and double-click a word.
-   - [ ] The source opens at that word. `Ctrl+Click` works in both layouts.
+   - [ ] The cursor goes to that word in the source. Selecting text in the PDF with the mouse shows its place too, keeps the selection, and `Ctrl+C` copies it.
+4. Show only the PDF (`Ctrl+Alt+3`) and `Ctrl+Click` a word.
+   - [ ] The source opens at that word. Double-clicking a word only selects it, and `Ctrl+C` copies it.
 5. Look at the outline to the left of the text.
    - [ ] It lists the abstract and all sections, marks the current one, and folds with the arrows.
    - [ ] `Ctrl+Alt+O` hides and shows it.

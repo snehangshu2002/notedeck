@@ -79,59 +79,58 @@ fn request_frame(f: impl FnOnce() + 'static) {
 }
 
 /// SyncTeX: from the text clicked in the PDF to its place in the source (listeners on `host`, in
-/// the capture phase). Ctrl+click always works; otherwise it takes a click when `single()`, else a
-/// double-click, on text. `text_of` gives the text of a file that is being edited.
+/// the capture phase). Ctrl+click always works; a plain click on text does when `beside()`, that is
+/// with the source next to the PDF. Text selected there (by dragging or a double-click) also shows its
+/// place, but `on_place` is told with `false` to leave the focus and the selection alone, so that
+/// Ctrl+C copies it. `text_of` gives the text of a file that is being edited.
 /// Returns the function that removes the listeners.
 fn wire_inverse_search(
     host: &web_sys::Element,
     doc: Rc<Doc>,
-    single: Rc<dyn Fn() -> bool>,
+    beside: Rc<dyn Fn() -> bool>,
     text_of: Rc<dyn Fn(&str) -> Option<String>>,
-    on_place: Rc<dyn Fn(String, Place)>,
+    on_place: Rc<dyn Fn(String, Place, bool)>,
 ) -> Box<dyn FnOnce()> {
-    const EVENTS: [&str; 3] = ["pointerdown", "click", "dblclick"];
+    const EVENTS: [&str; 2] = ["pointerdown", "click"];
     // Raised by every press, which drops a jump that is still waiting.
     let turn = Rc::new(Cell::new(0u32));
     let turn_off = turn.clone();
     let down = Cell::new((0, 0));
+    let host_in = host.clone();
     let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
-        let kind = e.type_();
-        if kind == "pointerdown" {
+        if e.type_() == "pointerdown" {
             down.set((e.client_x(), e.client_y()));
             turn.set(turn.get() + 1);
             return;
         }
         let ctrl = e.ctrl_key() || e.meta_key();
         let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-        if ctrl {
-            if kind != "click" {
-                return;
-            }
-        } else {
+        let (mut cx, mut cy) = (e.client_x() as f64, e.client_y() as f64);
+        let (mut target, mut selecting) = (target, false);
+        if !ctrl {
             let moved = (e.client_x() - down.get().0).abs().max((e.client_y() - down.get().1).abs()) > CLICK_SLOP;
             let control = target.closest("a, button, input, select, textarea, .annotationLayer").ok().flatten().is_some();
-            if (kind == "click") != single() || moved || control || e.button() != 0 || e.shift_key() || e.alt_key() {
+            if !beside() || control || e.button() != 0 || e.shift_key() || e.alt_key() {
                 return;
             }
-            // The double-click itself selects a word; a click must not have selected anything.
-            let selected = web_sys::window().and_then(|w| w.get_selection().ok().flatten()).is_some_and(|s| !s.is_collapsed());
-            if kind == "click" && (selected || e.detail() > 1) {
+            if let Some(start) = selection_start(&host_in) {
+                (target, cx, cy) = start;
+                selecting = true;
+            } else if moved || e.detail() > 1 {
                 return;
             }
         }
         let Some(job) = doc.job() else { return };
-        let (cx, cy) = (e.client_x() as f64, e.client_y() as f64);
         let words = doc.pdf.text_at(cx, cy, &target);
         if words.is_none() && !ctrl {
             return;
         }
         let Some((page, x, y)) = doc.pdf.inverse_at(cx, cy, &target) else { return };
-        let loud = ctrl || kind == "dblclick";
         if ctrl {
             e.prevent_default();
             e.stop_propagation();
         }
-        let until = js_sys::Date::now() + if loud { 0.0 } else { CLICK_WAIT };
+        let until = js_sys::Date::now() + if ctrl || selecting { 0.0 } else { CLICK_WAIT };
         turn.set(turn.get() + 1);
         let (turn, my) = (turn.clone(), turn.get());
         let (on_place, text_of, root) = (on_place.clone(), text_of.clone(), doc.ctx.root);
@@ -139,7 +138,7 @@ fn wire_inverse_search(
             let loc = match invoke::<_, Option<SourceLoc>>("latex_inverse", &json!({ "root": root, "job": job, "page": page, "x": x, "y": y })).await {
                 Ok(Some(loc)) => loc,
                 Ok(None) => {
-                    if loud {
+                    if ctrl {
                         toast("No source line found there", "info");
                     }
                     return;
@@ -161,7 +160,7 @@ fn wire_inverse_search(
                 sleep(rest as u64).await;
             }
             if turn.get() == my {
-                on_place(loc.path, place);
+                on_place(loc.path, place, !selecting);
             }
         });
     });
@@ -175,6 +174,23 @@ fn wire_inverse_search(
             let _ = host.remove_event_listener_with_callback_and_bool(ev, cb.as_ref().unchecked_ref(), true);
         }
     })
+}
+
+/// Where the text selected in `host` begins: its element and a point on its first character.
+fn selection_start(host: &web_sys::Element) -> Option<(web_sys::Element, f64, f64)> {
+    let sel = web_sys::window()?.get_selection().ok()??;
+    if sel.is_collapsed() || sel.range_count() == 0 || String::from(sel.to_string()).trim().is_empty() {
+        return None;
+    }
+    let range = sel.get_range_at(0).ok()?;
+    let node = range.start_container().ok()?;
+    let el = node.dyn_ref::<web_sys::Element>().cloned().or_else(|| node.parent_element())?;
+    if !host.contains(Some(&el)) {
+        return None;
+    }
+    let rects = range.get_client_rects()?;
+    let r = (0..rects.length()).filter_map(|i| rects.item(i)).find(|r| r.width() > 0.0 && r.height() > 0.0)?;
+    Some((el, r.left() + 1.0, r.top() + r.height() / 2.0))
 }
 
 /// Open a file of the project in the editor with the cursor on `place`.
@@ -203,7 +219,7 @@ pub fn LatexView(ctx: ViewerCtx) -> impl IntoView {
         let (doc, off) = (doc.clone(), off.clone());
         preview_ref.on_load(move |el| {
             let ctx = doc.ctx.clone();
-            let open = Rc::new(move |path, place| open_at(&ctx, path, place));
+            let open = Rc::new(move |path, place, _| open_at(&ctx, path, place));
             *off.borrow_mut() = Some(wire_inverse_search(&el, doc.clone(), Rc::new(|| false), Rc::new(|_| None), open));
         });
     }
@@ -311,6 +327,11 @@ impl Ed {
 
     /// Show a place in the middle of the editor, with the cursor on it.
     fn goto_place(&self, at: Place) {
+        self.show_place(at, true);
+    }
+
+    /// `goto_place`; without `focus` the keyboard and the selected text stay where they are.
+    fn show_place(&self, at: Place, focus: bool) {
         let hidden = self.layout.get_untracked() == Layout::Pdf;
         if hidden {
             self.set_layout(Layout::Split);
@@ -319,7 +340,9 @@ impl Ed {
             self.cursor.set(at.line);
             let show = move || {
                 ed.reveal_place(at.line, at.col, at.len);
-                ed.focus();
+                if focus {
+                    ed.focus();
+                }
             };
             // An editor that is not on screen can't scroll.
             if hidden {
@@ -528,9 +551,12 @@ impl Ed {
                 self.doc.clone(),
                 Rc::new(move || me_layout.shown_layout_untracked() == Layout::Split),
                 Rc::new(move |p| me_text.editor().filter(|_| p == me_text.doc.path()).map(|e| e.get_value())),
-                Rc::new(move |path, place| {
+                Rc::new(move |path, place, focus| {
                     if path == me.doc.path() {
-                        me.goto_place(place);
+                        me.show_place(place, focus);
+                    } else if !focus {
+                        // Opening another file would drop the selection.
+                        (me.ctx.set_status)(format!("This text is in {path}: Ctrl+click it to go there"));
                     } else {
                         open_at(&me.ctx, path, place);
                     }

@@ -132,6 +132,7 @@ pub fn DocHead() -> impl IntoView {
             && store.tabs.with(|t| t.is_empty())
             && !matches!(store.main.get(), MainView::File(_) | MainView::Folder)
     };
+    let compact = compact_head(store);
     // The top bar is hidden in focus mode, so the name is shown here.
     let name = move || {
         store.current.with(|c| match c {
@@ -147,21 +148,32 @@ pub fn DocHead() -> impl IntoView {
                 hidden=move || !store.sidebar_collapsed.get() on:click=move |_| store.toggle_sidebar()>{icon_view("panelLeft", "")}</button>
             <span class="zen-name" hidden=move || !store.zen.get()>{name}</span>
             <crate::tabs::TabBar/>
+            {move || compact.get().then(|| view! { <Tags inline=2/> })}
             <Toolbar/>
         </div>
     }
+}
+
+/// Whether the open file has no `DocMeta` row: LaTeX brings toolbars of its own and needs the height.
+/// Its tags are then in the first row and the rest in the status bar.
+pub fn compact_head(store: Store) -> Memo<bool> {
+    Memo::new(move |_| {
+        matches!(store.main.get(), MainView::File(_))
+            && store.current.with(|c| matches!(c, Some(Current::Entry { kind, .. }) if kind == "latex"))
+    })
 }
 
 /// Under the tabs, for an open file: its tags, and its type, size and date (or a message).
 #[component]
 pub fn DocMeta() -> impl IntoView {
     let store = use_store();
+    let compact = compact_head(store);
     move || {
-        matches!(store.main.get(), MainView::File(_)).then(|| {
+        (matches!(store.main.get(), MainView::File(_)) && !compact.get()).then(|| {
             view! {
                 <div id="doc-meta">
                     <div class="doc-meta-in">
-                        <Tags/>
+                        <Tags inline=6/>
                         <span class="doc-stats" title=move || store.status.get()>{move || store.status.get()}</span>
                     </div>
                 </div>
@@ -352,12 +364,9 @@ fn FileActions(kind: String) -> impl IntoView {
     }
 }
 
-/// Tags shown in the row itself; the rest is behind the button.
-const INLINE_TAGS: usize = 6;
-
-/// The tags of the open file: the first ones as chips, all of them in a popover.
+/// The tags of the open file: the first `inline` ones as chips, all of them in a popover.
 #[component]
-fn Tags() -> impl IntoView {
+fn Tags(inline: usize) -> impl IntoView {
     let store = use_store();
     let tags = Memo::new(move |_| store.meta.with(|m| m.tags.clone()));
     let input = NodeRef::<leptos::html::Input>::new();
@@ -371,7 +380,7 @@ fn Tags() -> impl IntoView {
     view! {
         <div class="tags-edit">
             <span class="tags-inline">
-                {move || tags.get().into_iter().take(INLINE_TAGS).map(|t| {
+                {move || tags.get().into_iter().take(inline).map(|t| {
                     let tag = t.clone();
                     view! {
                         <button class="tag" title=format!("Show everything tagged #{t}") on:click=move |_| {
@@ -385,7 +394,7 @@ fn Tags() -> impl IntoView {
                 aria-expanded=move || store.tags_open.get().to_string() class:active=move || store.tags_open.get()
                 on:click=move |_| store.tags_open.update(|o| *o = !*o)>
                 {move || match tags.with(|t| t.len()) {
-                    n if n > INLINE_TAGS => format!("+{} more", n - INLINE_TAGS),
+                    n if n > inline => format!("+{} more", n - inline),
                     _ => "+ tag".to_string(),
                 }}
             </button>

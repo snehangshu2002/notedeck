@@ -780,6 +780,14 @@ button.crumb:hover { background: var(--bg-hover); color: var(--fg); }
 #doc-meta { flex: none; padding: 0 16px; background: var(--bg); position: relative; z-index: 31; border-bottom: 1px solid var(--border); }
 .doc-meta-in { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 34px; }
 #doc-meta .tags-edit { min-width: 0; gap: 6px; }
+/* LaTeX has no such row: its tags are at the end of the tabs. */
+#doc-head { position: relative; z-index: 31; }
+#doc-head > .tags-edit { flex: 0 1 auto; margin-left: auto; min-width: 0; }
+#doc-head > .tags-edit + #toolbar { margin-left: 0; }
+#doc-head .tags-pop { left: auto; right: 0; }
+#doc-head .tags-inline .tag { max-width: 110px; }
+@container dochead (max-width: 720px) { #doc-head .tags-inline { display: none; } }
+body.zen #doc-head > .tags-edit { display: none; }
 .doc-stats { flex: 0 1 auto; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--fg-faint); text-align: right; }
 /* A Markdown page being read: the row lines up with the text column. */
 body:not(.editing) #doc-meta:has(+ #viewer-wrap > .viewer.kind-markdown) { border-bottom: 0; padding: 0 55px 0 40px; /* the page's margins and scrollbar */ }
@@ -1429,6 +1437,10 @@ mark.nd-find-hit.nd-find-active,
   margin: 12px auto;
 }
 .pdf-container .textLayer { user-select: text; }
+/* pdf.js multiplies the size of all selectable text by the measured height of a 1px letter it puts
+   into <body> for a moment. With desktop text scaling below 100% WebKitGTK rounds that height down
+   to 0, which leaves nothing to select, copy or highlight. */
+body > div[style*="font-size: 1px"][style*="opacity: 0"] { min-height: 1px; }
 
 /* ---------------------------------------------------------- docx */
 .doc-wrap, .sheet-wrap, .slides-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -2252,7 +2264,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 38px;
+  height: 33px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-side);
@@ -2260,7 +2272,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 }
 .tex-bar > * { flex: none; }
 .tex-bar > .grow { flex: 1 1 0; min-width: 0; }
-.tex-bar .icon-btn { width: 28px; height: 28px; }
+.tex-bar .icon-btn { width: 28px; height: 26px; }
 .tex-bar .sep { width: 1px; height: 15px; background: var(--border); margin: 0 4px; flex: none; }
 .tex-fmt { display: flex; align-items: center; gap: 1px; }
 .tex-fmt[hidden] { display: none; }
@@ -2486,7 +2498,8 @@ button.tex-outline-twisty:hover { color: var(--fg); }
   visibility: hidden;
   pointer-events: none;
 }
-.tex-split .sub-toolbar { gap: 4px; padding: 4px 8px; }
+.tex-split .sub-toolbar, .tex-view-pdf .sub-toolbar { gap: 4px; min-height: 31px; padding: 2px 8px; }
+.tex-split .sub-toolbar .icon-btn, .tex-view-pdf .sub-toolbar .icon-btn { height: 26px; }
 .tex-edit-area { position: relative; flex: 1; min-height: 0; }
 .tex-load-error { position: absolute; inset: 0; background: var(--bg); }
 
@@ -3300,14 +3313,62 @@ button.tex-outline-twisty:hover { color: var(--fg); }
   pointer-events: none;
   z-index: 3;
 }
+/* On the layer: it is a stacking context, so its children can't blend with the page. */
+.nd-pdf-hl-layer:not(.notes) { mix-blend-mode: multiply; }
 .nd-pdf-hl {
   position: absolute;
   border-radius: 2px;
-  mix-blend-mode: multiply;
 }
-html[data-theme="dark"] .nd-pdf-hl {
-  mix-blend-mode: screen;
+.nd-pdf-hl-layer.notes { z-index: 4; }
+.nd-pdf-hl-mark {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  margin: -6px 0 0 -3px;
+  border: 1.5px solid #fff;
+  border-radius: 50% 50% 50% 2px;
+  background: #d97706;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+  cursor: help;
 }
+.nd-pdf-hl-mark:hover { z-index: 1; }
+/* Night Paper inverts the page with everything on it. */
+.pdf-area.paper-dim .nd-pdf-hl-mark { filter: invert(1) hue-rotate(180deg); }
+.nd-pdf-hl-mark:hover::after {
+  content: attr(data-note);
+  position: absolute;
+  top: 16px;
+  left: 0;
+  width: max-content;
+  max-width: 260px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font: 12.5px/1.45 var(--sans);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nd-pdf-hl-mark.left:hover::after { left: auto; right: 0; }
+.nd-pdf-hl-mark.up:hover::after { top: auto; bottom: 16px; }
+.nd-pdf-hl-save {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nd-pdf-hl-save:hover { background: var(--bg-selected); }
+.nd-pdf-hl-save:focus-visible { outline: 2px solid var(--accent); }
 .nd-pdf-hl-bar {
   position: absolute;
   bottom: 16px;

@@ -32,6 +32,8 @@ mod nbrun;
 mod notebook;
 mod office_write;
 mod pdftext;
+#[cfg(target_os = "linux")]
+mod pinch;
 mod protocol;
 mod pyenv;
 mod query;
@@ -559,6 +561,7 @@ fn tune_webkit(webview: &webkit2gtk::WebView) {
     if let Some(settings) = WebViewExt::settings(webview) {
         settings.set_enable_page_cache(false);
     }
+    pinch::install(webview);
 }
 
 /// Prints a message from the UI to stdout (used by the dev test hook).

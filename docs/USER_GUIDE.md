@@ -12,7 +12,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 
 > **Coming with the next version.** This guide already describes a few things that version 0.3.1 doesn't have yet:
 > [AI access](#ai-access), the folder icons and lines in the [file tree](#the-file-tree), and in [LaTeX](#latex) the suggestions while you type, the
-> foldable file outline and the plain click or double-click in the PDF. The pictures don't show them yet.
+> foldable file outline and the plain click in the PDF. The pictures don't show them yet.
 
 ## Contents
 
@@ -82,8 +82,17 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | System | What to do |
 |---|---|
 | Windows 10/11 | Run `NoteDeck_…_x64-setup.exe` from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest). If SmartScreen warns about an unknown publisher, choose **More info**, then **Run anyway**: the installers are not code-signed yet. |
-| Debian, Ubuntu, Mint | `sudo apt install ./notedeck_…_amd64.deb` |
+| Ubuntu 24.04+, Mint 22+, Debian 13+ | Recommended: add the apt repository with the commands below. New versions then arrive with your system updates. |
+| The same systems, without the repository | Download the `.deb` from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest) and run `sudo apt install ./notedeck_…_amd64.deb`. |
 | Other Linux | Make the `.AppImage` executable and run it. |
+
+To install with apt on 64-bit (amd64) Linux:
+
+```bash
+curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehangshu2002.github.io/notedeck stable main" | sudo tee /etc/apt/sources.list.d/notedeck.list
+sudo apt update && sudo apt install notedeck
+```
 
 The [README](../README.md#install-with-apt) has the full instructions, including the apt repository.
 
@@ -561,8 +570,10 @@ You can go to a page, zoom, search and select text. In the dark theme, **Night P
 **When you need highlights:** you read a paper or a script and want to find the important sentences again.
 
 1. Open the PDF and select text with the mouse.
-2. A small bar opens. Type a comment if you like.
-3. Click a colour. The highlight is saved at once.
+2. A small bar opens. Type a note if you like and press `Enter`, or click **Save**. It uses the colour you used last.
+3. Or click a colour: this saves the highlight, and the note, in that colour.
+
+A highlight with a note has a small orange mark at its end. Hold the mouse on it to read the note.
 
 **Tip:** give each colour a meaning, such as yellow for definitions and pink for questions.
 
@@ -629,7 +640,9 @@ don't need to install LaTeX: NoteDeck includes the Tectonic engine.
 - `Ctrl+J` shows the current line in the PDF.
 - With the source and the PDF side by side, click a word in the PDF. The cursor goes to that word in the source, also when
   it is in another file of the project.
-- When only the PDF is shown, double-click the word. `Ctrl+click` works in both.
+- When only the PDF is shown, use `Ctrl+click`. It works in both layouts.
+- To copy text from the PDF, drag over it or double-click a word, then press `Ctrl+C`. With the source beside it, the
+  source also shows the place of the selected text.
 - The three layout buttons show the source, both, or the PDF (`Ctrl+Alt+1`, `2`, `3`).
 
 **The file outline**
@@ -747,7 +760,7 @@ finished text. The clock shows earlier versions.
 
 **When you need them:** to group files that are in different folders, such as everything for one exam.
 
-- Press **+ tag** under the tabs and type a tag. This works for every file type.
+- Press **+ tag** under the tabs (for LaTeX files: at the right end of the tabs) and type a tag. This works for every file type.
 - In Markdown you can also write `#garden` in the text, or `tags: [garden, science]` at the top.
 - Click a tag in the sidebar to see all files with it.
 
@@ -1319,7 +1332,6 @@ Press `F1` in the app to see this list.
 | `Ctrl+Alt+1`, `2`, `3` | LaTeX: source, both, PDF |
 | `Ctrl+Alt+O` | LaTeX: show or hide the file outline |
 | Click in the PDF | LaTeX, source and PDF side by side: go to that word in the source |
-| Double-click in the PDF | LaTeX, only the PDF shown: go to that word in the source |
 | `Ctrl+click` in the PDF | LaTeX: go to that word in the source, in both layouts |
 | `Shift+Enter` | Notebook: run the cell and go to the next |
 | `Alt+Enter` | Notebook: run the cell and add one below |

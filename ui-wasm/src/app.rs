@@ -48,6 +48,8 @@ pub fn App() -> impl IntoView {
             format!("{} word{} \u{b7} {} min read", locale_num(s.words), if s.words == 1 { "" } else { "s" }, mins)
         })
     };
+    let compact = crate::toolbar::compact_head(store);
+
     view! {
         <div id="app">
             <TopBar/>
@@ -68,8 +70,9 @@ pub fn App() -> impl IntoView {
             <footer id="statusbar">
                 <span class="status-left"><StatusPath/></span>
                 <span class="status-right">
-                    // For an open file this text is in the row above the document.
-                    <span class="status-text" hidden=move || matches!(store.main.get(), MainView::File(_))>{move || store.status.get()}</span>
+                    // For most open files this text is in the row above the document.
+                    <span class="status-text" title=move || store.status.get()
+                        hidden=move || matches!(store.main.get(), MainView::File(_)) && !compact.get()>{move || store.status.get()}</span>
                     <span id="status-words" class="status-words">{words}</span>
                     <SaveState/>
                 </span>

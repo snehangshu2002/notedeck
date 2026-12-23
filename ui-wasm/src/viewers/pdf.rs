@@ -840,7 +840,7 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
                 if rr.width() == 0.0 && rr.height() == 0.0 {
                     return None;
                 }
-                let bar_w = 340.0_f64.min((wr.width() - 24.0).max(180.0));
+                let bar_w = 392.0_f64.min((wr.width() - 24.0).max(180.0));
                 let bar_h = 40.0_f64;
                 let pad = 12.0_f64;
                 let top_min = 48.0_f64;
@@ -855,17 +855,26 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
             })();
             sel_pos.set(pos);
             sel_pending.set(Some(sel));
-        } else {
+        } else if note_draft.with_untracked(|n| n.trim().is_empty()) {
+            // A click elsewhere closes the bar, but not over a note that is not saved yet.
             sel_pos.set(None);
             sel_pending.set(None);
         }
     };
 
+    // Enter and "Save" use the colour of the last highlight.
+    let last_color: StoredValue<&'static str> = StoredValue::new("yellow");
+    let dismiss = move || {
+        sel_pending.set(None);
+        sel_pos.set(None);
+        note_draft.set(String::new());
+    };
     let save_hl: StoredValue<Rc<dyn Fn(&'static str)>, LocalStorage> = StoredValue::new_local({
         let (root, path, set_status) = (ctx.root, ctx.path.clone(), ctx.set_status.clone());
         Rc::new(move |color: &'static str| {
             let Some((page, rect_json, quote)) = sel_pending.get_untracked() else { return };
-            let comment = note_draft.get_untracked();
+            let comment = note_draft.get_untracked().trim().to_string();
+            last_color.set_value(color);
             let (p, st) = (path.clone(), set_status.clone());
             sel_pending.set(None);
             sel_pos.set(None);
@@ -879,7 +888,12 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
                         store.annot_rev.update(|t| *t += 1);
                         st(format!("Saved {color} highlight on page {page}"));
                     }
-                    Err(e) => st(format!("Could not save highlight: {e}")),
+                    Err(e) => {
+                        // Keep what was typed.
+                        crate::util::toast_err(format!("Could not save highlight: {e}"));
+                        note_draft.set(comment);
+                        sel_pending.set(Some((page, rect_json, quote)));
+                    }
                 }
             });
         })
@@ -902,13 +916,25 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
                         <button class="nd-hl-swatch green" title="Highlight green" on:click=move |_| save_hl.with_value(|f| f("green"))></button>
                         <button class="nd-hl-swatch blue" title="Highlight blue" on:click=move |_| save_hl.with_value(|f| f("blue"))></button>
                         <button class="nd-hl-swatch pink" title="Highlight pink" on:click=move |_| save_hl.with_value(|f| f("pink"))></button>
-                        <input class="nd-pdf-hl-note" placeholder="Add note…"
+                        <input class="nd-pdf-hl-note" placeholder="Add note, then Enter" aria-label="Note for this highlight"
                             prop:value=move || note_draft.get()
-                            on:input=move |ev| note_draft.set(event_target_value(&ev))/>
-                        <button class="notes-annot-del" title="Dismiss" on:click=move |_| {
-                            sel_pending.set(None);
-                            sel_pos.set(None);
-                        }>"×"</button>
+                            on:input=move |ev| note_draft.set(event_target_value(&ev))
+                            on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+                                // Enter also picks a word in an input method (Bengali, Hindi, Chinese…).
+                                "Enter" if !ev.is_composing() => {
+                                    ev.prevent_default();
+                                    ev.stop_propagation();
+                                    save_hl.with_value(|f| f(last_color.get_value()));
+                                }
+                                "Escape" => {
+                                    ev.stop_propagation();
+                                    dismiss();
+                                }
+                                _ => {}
+                            }/>
+                        <button class="nd-pdf-hl-save" title="Save the highlight and its note (Enter)"
+                            on:click=move |_| save_hl.with_value(|f| f(last_color.get_value()))>"Save"</button>
+                        <button class="notes-annot-del" title="Dismiss" on:click=move |_| dismiss()>"×"</button>
                     </div>
                 }
             })}
