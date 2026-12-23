@@ -1157,6 +1157,8 @@ const BODY_X: f64 = 48.0;
 const BODY_Y: f64 = 104.0;
 const BODY_W: f64 = 864.0;
 const BODY_H: f64 = 400.0;
+/// Left, top, width and height of that area. `slide_edit` takes the one of another deck.
+const BODY: [f64; 4] = [BODY_X, BODY_Y, BODY_W, BODY_H];
 /// Space between shapes, and the inner margin of a text box at its left and right.
 const GAP: f64 = 8.0;
 const INSET: f64 = 7.2;
@@ -1276,18 +1278,18 @@ impl Line {
     fn margin(&self) -> f64 {
         self.level as f64 * 22.0
     }
-    fn width(&self) -> f64 {
-        BODY_W - 2.0 * INSET - self.margin()
+    fn width(&self, body_w: f64) -> f64 {
+        body_w - 2.0 * INSET - self.margin()
     }
-    fn height(&self) -> f64 {
-        self.before + wrap(&self.inl, self.width(), self.size, usize::MAX).0 as f64 * self.size * 1.2
+    fn height(&self, body_w: f64) -> f64 {
+        self.before + wrap(&self.inl, self.width(body_w), self.size, usize::MAX).0 as f64 * self.size * 1.2
     }
 }
 
 const CELL_SIZE: f64 = 14.0;
 
-fn row_height(row: &[Inlines], shares: &[f64]) -> f64 {
-    let lines = row.iter().zip(shares).map(|(c, s)| wrap(c, (s * BODY_W - 2.0 * INSET).max(12.0), CELL_SIZE, usize::MAX).0).max().unwrap_or(1);
+fn row_height(row: &[Inlines], shares: &[f64], body_w: f64) -> f64 {
+    let lines = row.iter().zip(shares).map(|(c, s)| wrap(c, (s * body_w - 2.0 * INSET).max(12.0), CELL_SIZE, usize::MAX).0).max().unwrap_or(1);
     lines as f64 * CELL_SIZE * 1.2 + 8.0
 }
 
@@ -1365,7 +1367,7 @@ fn split_pictures(line: Line, quote: bool, pics: &mut Pictures, out: &mut Vec<Pi
 }
 
 /// Spread pieces over as many slides as they need.
-fn paginate(list: Vec<Piece>, pics: &Pictures) -> Vec<Vec<(f64, f64, Piece)>> {
+fn paginate(list: Vec<Piece>, pics: &Pictures, [_, _, body_w, body_h]: [f64; 4]) -> Vec<Vec<(f64, f64, Piece)>> {
     let mut todo: VecDeque<Piece> = list.into();
     let mut done = Vec::new();
     let mut cur: Vec<(f64, f64, Piece)> = Vec::new();
@@ -1378,52 +1380,52 @@ fn paginate(list: Vec<Piece>, pics: &Pictures) -> Vec<Vec<(f64, f64, Piece)>> {
         };
         let shares = if let Piece::Table { rows, .. } = &piece { column_shares(rows) } else { vec![] };
         let h = match &piece {
-            Piece::Line(l) => l.height(),
+            Piece::Line(l) => l.height(body_w),
             Piece::Rule => 6.0,
-            Piece::Pic(at, _) => fit_size(&pics.list[*at], 0.75, BODY_W, BODY_H * 0.8).1,
+            Piece::Pic(at, _) => fit_size(&pics.list[*at], 0.75, body_w, body_h * 0.8).1,
             Piece::Table { rows, .. } => {
                 // A table with a row that fills a slide by itself can't be split: write it as text.
-                let tallest = rows.iter().skip(1).map(|r| row_height(r, &shares)).fold(0.0, f64::max);
-                if shares.len() > 20 || rows.first().map_or(0.0, |r| row_height(r, &shares)) + tallest > BODY_H {
+                let tallest = rows.iter().skip(1).map(|r| row_height(r, &shares, body_w)).fold(0.0, f64::max);
+                if shares.len() > 20 || rows.first().map_or(0.0, |r| row_height(r, &shares, body_w)) + tallest > body_h {
                     for inl in table_text(rows).into_iter().rev() {
                         todo.push_front(Piece::Line(Line { inl, level: 0, bullet: Bullet::None, size: 16.0, before: 4.0, keep: false }));
                     }
                     continue;
                 }
-                rows.iter().map(|r| row_height(r, &shares)).sum()
+                rows.iter().map(|r| row_height(r, &shares, body_w)).sum()
             }
         };
-        let left = BODY_H - y - gap;
+        let left = body_h - y - gap;
         let keep = matches!(&piece, Piece::Line(l) if l.keep);
         if h + if keep { 48.0 } else { 0.0 } <= left || keep && cur.is_empty() && h <= left {
             cur.push((y + gap, h, piece));
             y += gap + h;
             continue;
         }
-        let splittable = h > BODY_H || matches!(piece, Piece::Table { .. });
+        let splittable = h > body_h || matches!(piece, Piece::Table { .. });
         match piece {
             Piece::Line(l) if splittable && left >= l.before + 4.0 * l.size * 1.2 => {
                 let max = ((left - l.before) / (l.size * 1.2)).floor() as usize;
-                let (_, Some(at)) = wrap(&l.inl, l.width(), l.size, max) else {
+                let (_, Some(at)) = wrap(&l.inl, l.width(body_w), l.size, max) else {
                     cur.push((y + gap, left, Piece::Line(l)));
-                    y = BODY_H;
+                    y = body_h;
                     continue;
                 };
                 let (head, tail) = cut(l.inl.clone(), at);
                 cur.push((y + gap, left, Piece::Line(Line { inl: head, ..l.clone() })));
-                y = BODY_H;
+                y = body_h;
                 todo.push_front(Piece::Line(Line { inl: tail, bullet: Bullet::None, keep: false, ..l }));
             }
-            Piece::Table { aligns, mut rows } if splittable && rows.len() > 2 && left >= row_height(&rows[0], &shares) + row_height(&rows[1], &shares) => {
-                let (mut used, mut n) = (row_height(&rows[0], &shares), 1);
-                while n < rows.len() && used + row_height(&rows[n], &shares) <= left {
-                    used += row_height(&rows[n], &shares);
+            Piece::Table { aligns, mut rows } if splittable && rows.len() > 2 && left >= row_height(&rows[0], &shares, body_w) + row_height(&rows[1], &shares, body_w) => {
+                let (mut used, mut n) = (row_height(&rows[0], &shares, body_w), 1);
+                while n < rows.len() && used + row_height(&rows[n], &shares, body_w) <= left {
+                    used += row_height(&rows[n], &shares, body_w);
                     n += 1;
                 }
                 let mut tail = vec![rows[0].clone()];
                 tail.extend(rows.split_off(n));
                 cur.push((y + gap, used, Piece::Table { aligns: aligns.clone(), rows }));
-                y = BODY_H;
+                y = body_h;
                 if tail.len() > 1 {
                     todo.push_front(Piece::Table { aligns, rows: tail });
                 }
@@ -1444,7 +1446,7 @@ fn paginate(list: Vec<Piece>, pics: &Pictures) -> Vec<Vec<(f64, f64, Piece)>> {
 }
 
 /// One slide per `#` or `##` heading, more when the text needs them.
-fn slides(title: &str, doc: &Doc, pics: &mut Pictures) -> Vec<Slide> {
+fn slides(title: &str, doc: &Doc, pics: &mut Pictures, frame: [f64; 4], title_first: bool) -> Vec<Slide> {
     let mut sections: Vec<(u8, Inlines, Vec<Block>)> = Vec::new();
     let first_heading = matches!(doc.blocks.first(), Some(Block::Heading(1 | 2, _)));
     if !first_heading {
@@ -1477,11 +1479,11 @@ fn slides(title: &str, doc: &Doc, pics: &mut Pictures) -> Vec<Slide> {
             list.insert(0, Piece::Line(Line { inl: heading.clone(), level: 0, bullet: Bullet::None, size: 18.0, before: 6.0, keep: false }));
             heading = vec![plain(text_of(&heading).chars().take(120).collect::<String>() + "…")];
         }
-        if n == 0 && level == 1 && short && !long {
+        if n == 0 && title_first && level == 1 && short && !long {
             out.push(Slide { title: heading, title_slide: true, pieces: list.into_iter().map(|p| (0.0, 0.0, p)).collect() });
             continue;
         }
-        for (i, page) in paginate(list, pics).into_iter().enumerate() {
+        for (i, page) in paginate(list, pics, frame).into_iter().enumerate() {
             let mut title = heading.clone();
             if i > 0 {
                 title.push(plain(" (continued)"));
@@ -1574,7 +1576,7 @@ fn xfrm(tag: &str, x: f64, y: f64, w: f64, h: f64) -> String {
     format!("<{tag}><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", emu(x), emu(y), emu(w).max(1), emu(h).max(1))
 }
 
-fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels) -> String {
+fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels, [body_x, body_y, body_w, body_h]: [f64; 4]) -> String {
     let mut shapes = String::new();
     let ty = if s.title_slide { "ctrTitle" } else { "title" };
     // The layout's size suits two lines; longer titles are set smaller.
@@ -1594,7 +1596,7 @@ fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels) -> String {
     while at < s.pieces.len() {
         id += 1;
         let (y, h, piece) = &s.pieces[at];
-        let y0 = BODY_Y + y;
+        let y0 = body_y + y;
         at += 1;
         match piece {
             Piece::Line(first) if s.title_slide => {
@@ -1619,7 +1621,7 @@ fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels) -> String {
                 let _ = write!(
                     shapes,
                     "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/><p:cNvSpPr{box_attr}>{lock}</p:cNvSpPr><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"0\" rIns=\"91440\" bIns=\"0\"><a:normAutofit/></a:bodyPr><a:lstStyle/>{}</p:txBody></p:sp>",
-                    xfrm("a:xfrm", BODY_X, y0, BODY_W, bottom - y),
+                    xfrm("a:xfrm", body_x, y0, body_w, bottom - y),
                     pptx_paras(&lines, rels)
                 );
             }
@@ -1627,21 +1629,21 @@ fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels) -> String {
                 let _ = write!(
                     shapes,
                     "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"{id}\" name=\"Line {id}\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>{}<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"BFBFBF\"/></a:solidFill></a:ln></p:spPr></p:cxnSp>",
-                    format!("<a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"0\"/></a:xfrm>", emu(BODY_X), emu(y0 + 3.0), emu(BODY_W))
+                    format!("<a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"0\"/></a:xfrm>", emu(body_x), emu(y0 + 3.0), emu(body_w))
                 );
             }
             Piece::Pic(p, alt) => {
                 let pic = &pics.list[*p];
                 let rid = rels.add("image", &format!("../media/image{}.{}", p + 1, pic.ext), false);
-                let (w, h) = fit_size(pic, 0.75, BODY_W, BODY_H * 0.8);
+                let (w, h) = fit_size(pic, 0.75, body_w, body_h * 0.8);
                 let _ = write!(
                     shapes,
                     "<p:pic><p:nvPicPr><p:cNvPr id=\"{id}\" name=\"Picture {id}\" descr=\"{}\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>",
                     xml(&clean(alt)),
-                    xfrm("a:xfrm", BODY_X + INSET, y0, w, h)
+                    xfrm("a:xfrm", body_x + INSET, y0, w, h)
                 );
             }
-            Piece::Table { aligns, rows } => shapes.push_str(&pptx_table(id, aligns, rows, y0, *h, rels)),
+            Piece::Table { aligns, rows } => shapes.push_str(&pptx_table(id, aligns, rows, [body_x, y0, body_w, *h], rels)),
         }
     }
     format!(
@@ -1651,14 +1653,14 @@ fn slide_xml(s: &Slide, pics: &Pictures, rels: &mut Rels) -> String {
 
 const EMPTY_GROUP: &str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>";
 
-fn pptx_table(id: usize, aligns: &[TableAlignment], rows: &[Vec<Inlines>], y: f64, h: f64, rels: &mut Rels) -> String {
+fn pptx_table(id: usize, aligns: &[TableAlignment], rows: &[Vec<Inlines>], [x, y, w, h]: [f64; 4], rels: &mut Rels) -> String {
     let shares = column_shares(rows);
     let mut t = format!(
         "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"{id}\" name=\"Table {id}\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"1\"/><a:tblGrid>",
-        xfrm("p:xfrm", BODY_X, y, BODY_W, h)
+        xfrm("p:xfrm", x, y, w, h)
     );
     for s in &shares {
-        let _ = write!(t, "<a:gridCol w=\"{}\"/>", emu(s * BODY_W));
+        let _ = write!(t, "<a:gridCol w=\"{}\"/>", emu(s * w));
     }
     t.push_str("</a:tblGrid>");
     let mut borders = String::new();
@@ -1666,7 +1668,7 @@ fn pptx_table(id: usize, aligns: &[TableAlignment], rows: &[Vec<Inlines>], y: f6
         let _ = write!(borders, "<a:{side} w=\"9525\"><a:solidFill><a:srgbClr val=\"BFBFBF\"/></a:solidFill></a:{side}>");
     }
     for (r, row) in rows.iter().enumerate() {
-        let _ = write!(t, "<a:tr h=\"{}\">", emu(row_height(row, &shares)));
+        let _ = write!(t, "<a:tr h=\"{}\">", emu(row_height(row, &shares, w)));
         for c in 0..shares.len() {
             let cell = row.get(c).map(|c| if r == 0 { embolden(c) } else { c.clone() }).unwrap_or_default();
             let algn = match aligns.get(c) {
@@ -1756,7 +1758,7 @@ fn pptx_type(kind: &str) -> &'static str {
 pub fn pptx(title: &str, markdown: &str, images: Images) -> Result<Vec<u8>, String> {
     let doc = parse(markdown)?;
     let mut pics = Pictures::new(images, &["png", "jpeg", "gif", "bmp"]);
-    let slides = slides(title, &doc, &mut pics);
+    let slides = slides(title, &doc, &mut pics, BODY, true);
     let mut pkg = Package::new(title, "ppt/presentation.xml", "NoteDeck");
     let mut pres = Rels::default();
     let master = pres.add("slideMaster", "slideMasters/slideMaster1.xml", false);
@@ -1767,7 +1769,7 @@ pub fn pptx(title: &str, markdown: &str, images: Images) -> Result<Vec<u8>, Stri
         let layout = if s.title_slide { 1 } else if s.pieces.iter().any(|p| matches!(p.2, Piece::Line(_))) { 2 } else { 3 };
         let mut rels = Rels::default();
         rels.add("slideLayout", &format!("../slideLayouts/slideLayout{layout}.xml"), false);
-        let x = slide_xml(s, &pics, &mut rels);
+        let x = slide_xml(s, &pics, &mut rels, BODY);
         pkg.part(&format!("ppt/slides/slide{n}.xml"), pptx_type("slide"), x);
         pkg.rels(&format!("ppt/slides/_rels/slide{n}.xml.rels"), &rels);
     }
