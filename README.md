@@ -4,31 +4,85 @@
 
 # NoteDeck
 
-**All your notes in one window: Markdown, HTML, LaTeX, PDF, Word, Excel, PowerPoint and Jupyter notebooks.**
-Offline by default, open-format and fast. For Linux and Windows.
+**All your notes and documents in one window.**<br>
+Markdown, PDF, LaTeX, Word, Excel, PowerPoint, HTML and Jupyter notebooks.<br>
+Free, open source and offline by default, for Windows and Linux.
 
 [![Latest release](https://img.shields.io/github/v/release/snehangshu2002/notedeck?label=release)](https://github.com/snehangshu2002/notedeck/releases/latest)
 [![Build installers](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml/badge.svg)](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml)
 ![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational)
-![Built with Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[**Website**](https://snehangshu2002.github.io/notedeck/) · [**User guide**](https://snehangshu2002.github.io/notedeck/docs.html) · [**Download**](#download) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-from-source)
+[**Website**](https://snehangshu2002.github.io/notedeck/) · [**User guide**](https://snehangshu2002.github.io/notedeck/docs.html) · [**Download**](#download) · [Features](#features) · [Build from source](#building-from-source)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/guide/dark.png">
+  <img src="docs/screenshots/guide/md-live.png" alt="A Markdown note open in NoteDeck's live-preview editor">
+</picture>
 
 </div>
 
-![Markdown note in the live-preview editor](docs/screenshots/markdown.png)
+## Why NoteDeck?
 
-NoteDeck is a lightweight desktop notes library. It opens **HTML, Markdown, LaTeX, PDF, Word, Excel,
-PowerPoint, OpenDocument, Jupyter notebooks, text and images** side by side, organized as real
-folders on disk, with tags, favorites, links between notes and full-text search across every format.
+Study and work material is rarely in one format. It is a lecture PDF, a Word report, a budget
+spreadsheet, a LaTeX paper and your own notes, spread over folders and apps. NoteDeck opens all of it
+in one place, without importing or converting anything.
 
-It is written in Rust with [Tauri 2](https://tauri.app) and a [Leptos](https://leptos.dev)
-(WebAssembly) interface, and uses the web engine already on your system (WebKitGTK on Linux,
-WebView2 on Windows), so it doesn't ship its own browser.
+- **Your files stay your files.** A library is an ordinary folder. Keep using Git or other editors on
+  it; changes appear live, and NoteDeck never overwrites a change it hasn't seen.
+- **One search for everything.** `Ctrl+K` looks inside Markdown, PDF, Office files, spreadsheets, LaTeX
+  and notebooks, and in your highlights.
+- **Connected.** Link any file to any other with `[[links]]`, see what links back, and explore the graph.
+- **Private.** No account and no cloud. The network is used only for features that need it, such as Git,
+  SSH, LaTeX packages or the optional Google sync.
+- **Lightweight.** A native Rust app that uses the web engine already on your system, not Electron.
+- **Careful with untrusted files.** HTML notes and notebook output run in a sandbox. Notebook code runs only
+  when you press Run, with the same access as any Python program.
 
-**New to NoteDeck?** The [user guide](https://snehangshu2002.github.io/notedeck/docs.html) explains every feature step by step, with
-pictures. A good start is [building your first knowledge graph](https://snehangshu2002.github.io/notedeck/docs.html#build-your-first-knowledge-graph).
+## Screenshots
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#build-your-first-knowledge-graph"><img src="docs/screenshots/guide/graph.png" alt="Link graph with notes, a PDF, a LaTeX paper and spreadsheets"></a>
+<br><b>Knowledge graph</b><br>See how notes, PDFs, papers and spreadsheets are connected.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#pdf"><img src="docs/screenshots/guide/pdf-highlights.png" alt="PDF with highlighted sentences listed beside it"></a>
+<br><b>PDF highlights</b><br>Mark text in four colours and add comments. The PDF itself never changes.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#8-search-and-commands"><img src="docs/screenshots/guide/search.png" alt="Search results from five file types"></a>
+<br><b>Search inside every format</b><br>One search covers notes, PDF, Office files, notebooks and LaTeX.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#latex"><img src="docs/screenshots/guide/latex.png" alt="LaTeX source next to the compiled PDF"></a>
+<br><b>LaTeX with live preview</b><br>Source and finished PDF side by side. The TeX engine is included.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#jupyter-notebooks"><img src="docs/screenshots/guide/notebook-run.png" alt="Jupyter notebook with results"></a>
+<br><b>Jupyter notebooks</b><br>Open, edit and run <code>.ipynb</code> files.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#spreadsheets"><img src="docs/screenshots/guide/sheet.png" alt="Spreadsheet with a selected range"></a>
+<br><b>Spreadsheets</b><br>View and edit Excel and CSV files, and copy a range as a LaTeX table.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#9-folders-as-a-table-or-gallery"><img src="docs/screenshots/guide/folder-table.png" alt="Project folder shown as a table"></a>
+<br><b>Folders as tables</b><br>Sort and filter notes by status, priority or any property.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#11-tasks-and-calendar"><img src="docs/screenshots/guide/tasks.png" alt="Task list with due dates"></a>
+<br><b>Tasks and calendar</b><br>Every checkbox from your notes in one list, and on a calendar.
+</td>
+</tr>
+</table>
 
 ## Download
 
@@ -43,7 +97,7 @@ pictures. A good start is [building your first knowledge graph](https://snehangs
 
 ### Installing
 
-**Debian / Ubuntu / Mint with apt** (Ubuntu 24.04+, Debian 13+; updates arrive with `apt upgrade`)
+**Debian 13+, Ubuntu 24.04+ and similar:** install with `apt`, so that updates arrive with `apt upgrade`.
 
 ```bash
 curl -fsSL https://snehangshu2002.github.io/notedeck/key.gpg | sudo tee /usr/share/keyrings/notedeck.gpg >/dev/null
@@ -71,104 +125,22 @@ Windows SmartScreen may warn about an unknown publisher: choose *More info → R
 `.odp` and the high-fidelity PowerPoint preview. LaTeX works out of the box through the bundled
 Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
 
-## Why NoteDeck?
-
-Most note apps want your notes inside *their* format or *their* cloud. Real study and work
-material doesn't look like that: it's a lecture PDF, a Word report from a colleague, a budget
-spreadsheet, slides, a LaTeX paper, a notebook, an HTML page you saved or generated, and your own
-Markdown notes, all scattered across folders and apps.
-
-NoteDeck opens all of it in one window, without importing or converting anything:
-
-* **Your files stay your files.** A library is just a folder. Subfolders are categories. Nothing
-  is locked into a database, so you can keep using other editors or Git on the same folder, and
-  NoteDeck picks up the changes live. If a file changes on disk while you have unsaved edits,
-  NoteDeck asks what to keep instead of overwriting either version.
-* **One search for everything.** `Ctrl+K` searches *inside* Markdown, HTML, PDF, Word,
-  PowerPoint, spreadsheets, OpenDocument files and notebooks, plus file names, companion notes and
-  PDF highlights.
-* **Connect your material.** `[[Link]]` any file to any other, see what links back, explore the
-  graph, and embed a spreadsheet range or a PDF page inside a note.
-* **Write, not just read.** Edit Markdown, HTML, text, LaTeX, spreadsheets and notebooks in place.
-* **Annotate anything.** Highlight PDFs, attach a Markdown *companion note* to any file, and tag
-  or star it. The original file is never changed.
-* **Small and local.** A native Rust backend with the system web view: no Electron, and no
-  account or cloud needed. The network is used only when something you do needs it: an HTML note
-  that links to web resources, the bundled TeX engine fetching a package, setting up Python for
-  notebooks, Git or SSH, or [Google Tasks and Calendar](#google-tasks-and-calendar-optional),
-  which is off until you sign in.
-* **Careful with untrusted files.** HTML notes, notebook HTML output and `html-live` blocks run
-  in a sandbox, so their scripts can't reach the app or your other files. Notebook *code* runs
-  only when you press Run, and then it has the same access as any Python program you start.
-
-## Screenshots
-
-### Live-preview Markdown editor
-Headings, callouts, task lists, tables and math render as you type; the line you are on shows its
-raw Markdown. *Split* and *Source* modes are one `Ctrl+E` away (shown at the top of the page).
-
-### Link graph
-Every `[[link]]` and embed, across all formats, as an interactive map.
-
-![Link graph](docs/screenshots/graph.png)
-
-### Folders as a database
-View any folder as **Files, Table or Gallery**, using the properties at the top of your
-notes (`status`, `priority`, …).
-
-![Folder shown as a table](docs/screenshots/table.png)
-
-### Embeds and interactive blocks
-Pull a live spreadsheet range or a PDF page into a note, or run a small sandboxed HTML widget.
-
-![Note with a spreadsheet embed and an html-live block](docs/screenshots/embeds.png)
-
-### PDF highlights
-Highlight in four colors and add a comment. Highlights are saved in the library's `.notedeck` folder,
-not written into the PDF.
-
-![PDF with highlights listed in the Notes drawer](docs/screenshots/pdf.png)
-
-### Search inside every format
-One query finds matches in a Word report, an OpenDocument file, a slide deck and a PDF at once.
-Filter with `ext:`, `tag:`, `folder:`, `in:note` or `prop:status=todo`.
-
-![Full-text search with filter chips](docs/screenshots/search.png)
-
-### Jupyter notebooks
-Open `.ipynb` files with their saved outputs, edit cells and run them.
-
-![Jupyter notebook](docs/screenshots/notebook.png)
-
-### HTML notes, rendered exactly
-Saved web pages and generated study guides render with their own CSS, fonts and scripts, safely
-sandboxed.
-
-![HTML note](docs/screenshots/html.png)
-
-### LaTeX with live PDF preview
-Type on the left, see the compiled PDF on the right. A project with many files is one document:
-open any chapter and the same PDF stays where you were reading. The bar names the main file, and
-its menu lets you choose another; a panel shows the contents of the whole document and its files.
-BibTeX and SyncTeX (jump between source and PDF) work; *Save the PDF next to the source* keeps a copy.
-
-![LaTeX editor and PDF preview](docs/screenshots/latex.png)
-
-### Word, PowerPoint and spreadsheets
-
-| Word documents | PowerPoint slides |
-|---|---|
-| ![Word viewer](docs/screenshots/word.png) | ![PowerPoint viewer](docs/screenshots/powerpoint.png) |
-
-![Spreadsheet grid with Copy as LaTeX](docs/screenshots/spreadsheet.png)
-
-### Companion notes, light theme
-Every file can carry its own Markdown note in a side drawer. Light, dark, system and custom
-JSON themes are built in.
-
-![Companion note in light theme](docs/screenshots/companion-notes-light.png)
+**New to NoteDeck?** The [user guide](https://snehangshu2002.github.io/notedeck/docs.html) explains every feature step by step, with pictures.
 
 ## Features
+
+| Area | What you get |
+|---|---|
+| **Write** | Live-preview Markdown editor, `/` menu, math, Mermaid diagrams, templates, daily notes and quick capture |
+| **Read and edit** | Markdown, HTML, LaTeX, notebooks, spreadsheets and text; read PDF, Word, PowerPoint and pictures |
+| **Connect** | Links to any file, backlinks, link graph, and embedded spreadsheet ranges and PDF pages |
+| **Annotate** | PDF highlights, a companion note for any file, tags and favorites |
+| **Organize** | Folder tables and galleries, tasks, calendar, saved searches, find and replace in all files |
+| **Keep safe** | Version history, crash recovery, and a question instead of an overwrite when a file changed elsewhere |
+| **Work together** | Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
+
+<details>
+<summary><b>Full feature list</b></summary>
 
 | | |
 |---|---|
@@ -198,7 +170,7 @@ JSON themes are built in.
 | **Find and replace in all files** | In the command palette. Markdown, HTML, LaTeX and text files, plain text only, with a preview and a tick box for every match, and one Undo. Earlier contents go to the version history first. Not for SSH libraries. |
 | **Rename or merge a tag** | In the command palette. Changes front matter, inline `#tags` (not those in code, links, headings, HTML or math) and tags added in the app, with the same preview and Undo. Not for SSH libraries. |
 | **Tasks & calendar** | Every `- [ ]` line of your Markdown notes in one list (Overdue, Today, Upcoming, No date, Done) with library, folder and tag filters, and a calendar (month, or a week hour by hour) with your daily notes. Reads `📅 2026-01-31`, `due:2026-01-31`, `⏳` and `✅` dates. Ticking or changing a date edits that one line; SSH libraries show tasks but don't change them. |
-| **Google sync (optional)** | Send the tasks you choose to Google Tasks, and see, create, change and delete Google Calendar events. [Details below](#google-tasks-and-calendar-optional). |
+| **Google sync (optional)** | Send the tasks you choose to Google Tasks, and see, create, change and delete Google Calendar events. [Details below](#google-tasks-and-calendar). |
 | **Meeting notes** | From a calendar event, create or open its Markdown note (by default `Meetings/YYYY-MM-DD Title.md` in the daily notes library), with a built-in layout or your own template. |
 | **Reminders** | Desktop notifications, while NoteDeck is running: before Google Calendar events (at their popup times), and an optional daily summary of due and overdue tasks, which needs no Google account. |
 | **Tags & favorites** | Manual and inline `#tags`, browse by tag, favorites and recent files. |
@@ -211,7 +183,10 @@ JSON themes are built in.
 | **Source control** | Git panel in the sidebar: changes, diffs, stage/unstage, discard, commit, pull, push, and optional automatic pull/push (never automatic commits). Runs on the server for SSH libraries. |
 | **Interface** | Tabs, activity rail, command palette (`Ctrl+K`), outline, light, dark, system and custom JSON themes. |
 
-## Keyboard shortcuts
+</details>
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
 
 Press `F1` in the app for this list.
 
@@ -241,7 +216,14 @@ Press `F1` in the app for this list.
 | Ctrl+Alt+1 / 2 / 3 | LaTeX: source only, both, PDF only |
 | Ctrl+Alt+O | Contents and files of the LaTeX document |
 
-## Google Tasks and Calendar (optional)
+</details>
+
+## Google Tasks and Calendar
+
+Optional, and off until you sign in.
+
+<details>
+<summary><b>What it does, and what is sent to Google</b></summary>
 
 *New in 0.3.1.* Sign in under **Settings > Google** and choose Tasks, Calendar or
 both. A build without its own Google client needs yours: see
@@ -278,7 +260,15 @@ calendars and the events of the calendars shown. What it uploads is:
 
 The rest of your notes is never sent.
 
-## Where data lives
+</details>
+
+## Your data
+
+Your notes stay in your own folders. Tags, companion notes and highlights are readable files in the hidden
+`.notedeck` folder of each library. If you sync a library with Dropbox, OneDrive or Syncthing, exclude that folder.
+
+<details>
+<summary><b>Where everything is stored</b></summary>
 
 * **Your notes**: wherever you put them. NoteDeck never moves files unless you ask it to.
 * **Tags, favorites and properties of non-Markdown files**: `<library>/.notedeck/meta.json`.
@@ -317,7 +307,15 @@ files only. Don't sync the `.notedeck` folder: it holds a live SQLite database t
 corrupt, and tags, favorites, companion notes and highlights edited on two computers will
 overwrite each other. Exclude `.notedeck` in your sync tool (for example `.stignore` in Syncthing).
 
+</details>
+
 ## Building from source
+
+NoteDeck is written in Rust with [Tauri 2](https://tauri.app) and [Leptos](https://leptos.dev). You need current Rust,
+the Tauri CLI and [Trunk](https://trunkrs.dev).
+
+<details>
+<summary><b>Build instructions for Linux and Windows</b></summary>
 
 ### Linux
 
@@ -403,7 +401,10 @@ installers attached. A manual run from the *Actions* tab only builds and tests.
 LibreOffice is optional. It's only used for the old/OpenDocument formats and the
 high-fidelity PowerPoint preview.
 
-## Project layout
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
 
 ```
 src-tauri/src/
@@ -449,7 +450,19 @@ crates/notedeck-types/  serde types shared by the backend and the UI
 ui/             static assets the UI shares: app.css, frame-bridge.js, frame-keys.js, print-frame.js, icon, vendor/ (pdf.js, KaTeX, Mermaid, editor)
 ```
 
-## Third-party libraries (bundled in `ui/vendor`, copied into the app by Trunk)
+</details>
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, tests and
+project rules, or [open an issue](https://github.com/snehangshu2002/notedeck/issues).
+
+## License
+
+NoteDeck is released under the [MIT License](LICENSE). The bundled libraries keep their own licenses.
+
+<details>
+<summary><b>Third-party libraries</b></summary>
 
 * [pdf.js](https://github.com/mozilla/pdf.js) 4.10.38, Apache-2.0
 * [KaTeX](https://katex.org) 0.19.1, MIT (math in Markdown notes)
@@ -458,12 +471,4 @@ ui/             static assets the UI shares: app.css, frame-bridge.js, frame-key
   notices are in `THIRD_PARTY_NOTICES` next to it
 * [CodeMirror](https://codemirror.net) 6, MIT (the editor)
 
-## Contributing
-
-Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup,
-tests, project rules and the pull request checklist.
-
-## License
-
-NoteDeck is released under the [MIT License](LICENSE). The bundled third-party libraries keep their
-own licenses, listed above.
+</details>
