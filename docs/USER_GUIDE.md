@@ -197,7 +197,7 @@ A message tells you in how many files the links were updated.
 ![The message after renaming](screenshots/guide/rename-done.png)
 
 > **The ending is kept for you.** If you leave out `.md`, NoteDeck adds it again. If you type another ending, such as
-> `.txt`, the file gets that one. In version 0.3.1 and older the ending is not added: if a note can't be shown after
+> `.txt`, the file gets that one. In version 0.3.0 and older the ending is not added: if a note can't be shown after
 > renaming, press `F2` and add `.md`.
 
 ### Tabs
@@ -1288,7 +1288,7 @@ Only files with a `[[link]]` are shown. See [If the graph is empty or a file is 
 With more than one library, choose one in **Settings > Daily notes > Library**. The files must be in its `Templates` folder.
 
 **A note opens with "NoteDeck can't preview this file type".**
-It has no ending, for example because it was renamed in version 0.3.1 or older or in another program. Press `F2` and add
+It has no ending, for example because it was renamed in version 0.3.0 or older or in another program. Press `F2` and add
 `.md` to its name.
 
 **A total in my spreadsheet didn't change.**
@@ -1301,7 +1301,7 @@ Hidden folders and tool folders (`node_modules`, `target`, `dist`, `build`, `ven
 The first build downloads packages and needs the internet. Later builds are much faster.
 
 **LaTeX shows "1 error: Fontconfig error: Cannot load default config file", but the PDF looks right.**
-This happens on Windows in version 0.3.1 and older. The message is harmless and has nothing to do with your document.
+This happens on Windows in version 0.3.0 and older. The message is harmless and has nothing to do with your document.
 Newer versions don't show it.
 
 **A notebook says "Python kernel required".**
