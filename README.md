@@ -13,7 +13,7 @@ Offline by default, open-format and fast. For Linux and Windows.
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[**Download**](#download) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-from-source)
+[**Website**](https://snehangshu2002.github.io/notedeck/) · [**User guide**](https://snehangshu2002.github.io/notedeck/docs.html) · [**Download**](#download) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-from-source)
 
 </div>
 
@@ -26,6 +26,9 @@ folders on disk, with tags, favorites, links between notes and full-text search 
 It is written in Rust with [Tauri 2](https://tauri.app) and a [Leptos](https://leptos.dev)
 (WebAssembly) interface, and uses the web engine already on your system (WebKitGTK on Linux,
 WebView2 on Windows), so it doesn't ship its own browser.
+
+**New to NoteDeck?** The [user guide](https://snehangshu2002.github.io/notedeck/docs.html) explains every feature step by step, with
+pictures. A good start is [building your first knowledge graph](https://snehangshu2002.github.io/notedeck/docs.html#build-your-first-knowledge-graph).
 
 ## Download
 
