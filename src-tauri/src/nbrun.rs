@@ -196,6 +196,11 @@ async fn run_cell(
         }
         let ev = match timeout_at(until.min(now + ALIVE_CHECK), events.recv()).await {
             Ok(Some(ev)) => ev,
+            // Some kernels end when they are interrupted: the time limit is still what stopped the cell.
+            Ok(None) if interrupted => return Some(format!("The time limit was reached in cell {index}")),
+            Err(_) if interrupted && !kernels.is_alive(kernel_id) => {
+                return Some(format!("The time limit was reached in cell {index}"));
+            }
             Ok(None) => {
                 // Mostly the process ending, which takes a moment to show.
                 tokio::time::sleep(ALIVE_CHECK).await;
