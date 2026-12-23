@@ -1125,20 +1125,20 @@ pub(crate) fn import_local(state: &AppState, keeper: &Keeper, root: u32, dest_di
 
 /// The local library other than `dest` that `src` is in, and its path there, for the history.
 /// Call it before the move. A link is moved as a link, so only its folder is resolved.
-fn history_source(state: &AppState, dest: u32, src: &Path) -> Option<(String, String)> {
+pub(crate) fn history_source(state: &AppState, dest: u32, src: &Path) -> Option<(String, String)> {
     let abs = fs::canonicalize(src.parent()?).ok()?.join(src.file_name()?);
     let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
     find_containing_root(&local, &abs).map(|(root, rel)| (root.path, rel))
 }
 
 /// What the user attached to a file or folder that is about to move to another library.
-struct Leaving {
+pub(crate) struct Leaving {
     root: u32,
     rel: String,
     items: Vec<(String, keep::FileData)>,
 }
 
-fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option<Leaving> {
+pub(crate) fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option<Leaving> {
     let abs = fs::canonicalize(src).ok()?;
     let local: Vec<Root> = state.roots().into_iter().filter(|r| r.id != dest && !crate::remote::is_remote(&r.path)).collect();
     let (root, rel) = find_containing_root(&local, &abs)?;
@@ -1148,7 +1148,7 @@ fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option<Leaving> {
 }
 
 /// Attach it to the file's new place, then drop it from the old library.
-fn enter_library(state: &AppState, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
+pub(crate) fn enter_library(state: &AppState, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
     let Some(from) = data.filter(|d| !d.items.is_empty()) else { return Ok(()) };
     let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_sidecars() && !state.is_remote(id))) };
     // One database at a time: two moves in opposite directions must not wait for each other.
