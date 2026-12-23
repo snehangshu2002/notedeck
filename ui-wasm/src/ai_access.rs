@@ -165,7 +165,7 @@ fn Connect() -> impl IntoView {
     }
 }
 
-fn code_box(label: &'static str, hint: &'static str, copy_label: &'static str, done: &'static str, text: String) -> impl IntoView {
+pub(crate) fn code_box(label: &'static str, hint: &'static str, copy_label: &'static str, done: &'static str, text: String) -> impl IntoView {
     let shown = text.clone();
     view! {
         <div class="ai-setup">

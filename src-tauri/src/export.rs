@@ -534,6 +534,14 @@ async fn save_with_dialog(app: AppHandle, state: &AppState, root: u32, note: &st
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
+/// Write the sample theme where the user chooses, to edit and import again.
+#[tauri::command]
+pub async fn save_theme_example(app: AppHandle, state: State<'_, AppState>) -> R<Option<String>> {
+    let bytes = include_bytes!("../../themes/example.json").to_vec();
+    // No library has the id `u32::MAX`, so the dialog does not start in a library folder.
+    save_with_dialog(app, &state, u32::MAX, "", "my-theme.json".into(), "json", "Theme", bytes).await
+}
+
 // ------------------------------------------------------------------ Pandoc
 
 /// Pandoc on this machine: on `PATH`, or where its Windows installer puts it.

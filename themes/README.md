@@ -1,6 +1,7 @@
 # NoteDeck themes
 
-Settings → **Import theme…** loads a JSON file like the examples in this folder. The theme is
+Settings → **Import theme…** loads a JSON file like the examples in this folder. `example.json` has every key; the app
+shows it under **What the JSON file looks like** and can save a copy of it. The theme is
 copied into the app config, so the file can be moved or deleted afterwards. Importing a file
 whose `name` matches an existing custom theme replaces that theme.
 
@@ -28,7 +29,7 @@ inputs), `sunken` (PDF and slide backdrop, code), `hover`, `active`, `selected`,
 `accentText` (text on the accent), `accentSoft`, `danger`, `warn`, `ok`, `highlight`,
 `highlightText`, `highlightActive` (search hits).
 
-Colours are `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()` or a colour
+Colours are `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()` or a colour
 keyword (`transparent`, `black`, `white` and a few basic names). Anything else, like `url()` or `var()`, rejects the file. Unknown keys are ignored.
 
 The editor font size stays in Settings; a theme doesn't change it.

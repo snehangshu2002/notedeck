@@ -23,6 +23,32 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("ai", "AI access", "plug"),
 ];
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=24;
+/// A complete theme file; a backend test keeps it in step with the parser.
+const THEME_EXAMPLE: &str = include_str!("../../themes/example.json");
+/// Every key of `colors` and what it paints.
+const THEME_COLORS: &[(&str, &str)] = &[
+    ("bg", "Page background"),
+    ("sidebar", "Sidebar, top bar and status bar"),
+    ("surface", "Menus, windows and text boxes"),
+    ("sunken", "Area behind PDF pages and slides, and code boxes"),
+    ("hover", "Row or button under the mouse"),
+    ("active", "Chosen search result or task tab"),
+    ("selected", "The open file in the sidebar, and buttons that are switched on"),
+    ("text", "Main text"),
+    ("textMuted", "Less important text"),
+    ("textFaint", "Faint text, such as hints"),
+    ("border", "Thin lines"),
+    ("borderStrong", "Stronger lines, such as box edges"),
+    ("accent", "Main buttons and the outline of the active box"),
+    ("accentText", "Text on main buttons"),
+    ("accentSoft", "Light tint of the accent colour"),
+    ("danger", "Errors and delete buttons"),
+    ("warn", "Warnings, such as unsaved changes"),
+    ("ok", "Success messages, such as saved"),
+    ("highlight", "Search results"),
+    ("highlightText", "Text of search results"),
+    ("highlightActive", "The search result you are on"),
+];
 
 thread_local! {
     static OPENER: std::cell::RefCell<Option<web_sys::HtmlElement>> = const { std::cell::RefCell::new(None) };
@@ -85,6 +111,14 @@ impl Store {
                 self.select_theme(&format!("custom:{}", t.id)).await;
                 toast(format!("Theme \u{201c}{}\u{201d} imported", t.name), "info");
             }
+            Ok(None) => {}
+            Err(e) => toast_err(e),
+        }
+    }
+
+    async fn save_theme_example(self) {
+        match invoke::<_, Option<String>>("save_theme_example", &NoArgs {}).await {
+            Ok(Some(path)) => toast(format!("Saved {path}. Edit it, then import it."), "info"),
             Ok(None) => {}
             Err(e) => toast_err(e),
         }
@@ -236,8 +270,45 @@ fn AppearancePage() -> impl IntoView {
         </div>
         <div class="set-actions">
             <button class="btn small" on:click=move |_| spawn(async move { store.import_theme().await })>{icon_view("import", "")}"Import theme\u{2026}"</button>
-            <small>"A JSON file with colours and fonts. The themes folder of the source code has examples."</small>
+            <small>"A small text file (JSON) that sets your own colours and fonts."</small>
         </div>
+        <ThemeHelp/>
+    }
+}
+
+/// What a theme file looks like, shown on request.
+#[component]
+fn ThemeHelp() -> impl IntoView {
+    let store = use_store();
+    let open = RwSignal::new(false);
+    view! {
+        <div class="set-actions">
+            <button class="btn small" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { "Hide the JSON file help" } else { "What the JSON file looks like" }}
+            </button>
+        </div>
+        {move || open.get().then(|| view! {
+            <div class="theme-help">
+                <div class="set-actions">
+                    <button class="btn small" on:click=move |_| spawn(async move { store.save_theme_example().await })>"Save example file\u{2026}"</button>
+                    <small>"Save the example, change the colours in any text editor, then use Import theme. Change the name too, because a theme with the same name is replaced."</small>
+                </div>
+                {crate::ai_access::code_box("Example theme", "A complete file that you can use as it is.", "Copy the example theme", "Example theme copied", THEME_EXAMPLE.to_string())}
+                <dl>
+                    <dt><code>"name"</code></dt><dd>"Needed. The name shown in this list, up to 48 characters."</dd>
+                    <dt><code>"base"</code></dt><dd>"\"light\" or \"dark\". The built-in theme that yours starts from. Without it, dark."</dd>
+                    <dt><code>"colors"</code></dt><dd>"The colours, listed below. Leave one out to keep the colour of the base theme."</dd>
+                    <dt><code>"fonts.ui"</code></dt><dd>"Font of menus and buttons. Names separated by commas; the first one on your computer is used."</dd>
+                    <dt><code>"fonts.mono"</code></dt><dd>"Font of code, where all letters are equally wide."</dd>
+                    <dt><code>"radius"</code></dt><dd>"How round the corners are: a number from 0 (square) to 16."</dd>
+                </dl>
+                <p>"A colour can be written as \"#8a4b2a\" (also #rgb, #rgba or #rrggbbaa), as rgb(), rgba(), hsl() or hsla() with numbers, or as one of these words: transparent, black, white, gray, grey, silver, red, maroon, orange, gold, yellow, green, olive, teal, navy, blue, purple, brown, tan, beige, ivory, linen, wheat."</p>
+                <h4>"Keys inside \"colors\""</h4>
+                <dl>
+                    {THEME_COLORS.iter().map(|&(key, what)| view! { <dt><code>{key}</code></dt><dd>{what}</dd> }).collect_view()}
+                </dl>
+            </div>
+        })}
     }
 }
 

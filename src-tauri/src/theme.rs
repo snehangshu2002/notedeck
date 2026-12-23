@@ -68,10 +68,13 @@ pub fn parse_theme(json: &str, existing: &[String]) -> Result<CustomTheme, Strin
         return Err("\"name\" must be at most 48 characters".into());
     }
 
-    let base = match obj.get("base").and_then(Value::as_str).unwrap_or("dark") {
-        "light" => "light",
-        "dark" => "dark",
-        other => return Err(format!("\"base\" must be \"light\" or \"dark\", not \"{other}\"")),
+    let base = match obj.get("base") {
+        None | Some(Value::Null) => "dark",
+        Some(b) => match b.as_str() {
+            Some("light") => "light",
+            Some("dark") => "dark",
+            _ => return Err(format!("\"base\" must be \"light\" or \"dark\", not {b}")),
+        },
     };
 
     let mut colors = BTreeMap::new();
@@ -79,8 +82,8 @@ pub fn parse_theme(json: &str, existing: &[String]) -> Result<CustomTheme, Strin
         let c = c.as_object().ok_or("\"colors\" must be an object")?;
         for (key, val) in c {
             let Some((_, var)) = COLOR_KEYS.iter().find(|(k, _)| k == key) else { continue };
-            let s = val.as_str().ok_or_else(|| format!("colors.{key} must be a string"))?;
-            let s = valid_color(s).ok_or_else(|| format!("colors.{key}: \"{s}\" is not a colour"))?;
+            let s = val.as_str().ok_or_else(|| format!("colors.{key} must be a colour in quotes, not {val}"))?;
+            let s = valid_color(s).ok_or_else(|| format!("colors.{key}: \"{s}\" is not a colour. Use a form like \"#8a4b2a\""))?;
             colors.insert((*var).to_string(), s);
         }
     }
@@ -90,7 +93,7 @@ pub fn parse_theme(json: &str, existing: &[String]) -> Result<CustomTheme, Strin
         let f = f.as_object().ok_or("\"fonts\" must be an object")?;
         for (key, slot) in [("ui", &mut font_ui), ("mono", &mut font_mono)] {
             if let Some(val) = f.get(key) {
-                let s = val.as_str().ok_or_else(|| format!("fonts.{key} must be a string"))?;
+                let s = val.as_str().ok_or_else(|| format!("fonts.{key} must be font names in quotes, not {val}"))?;
                 *slot = Some(font_family(s).ok_or_else(|| format!("fonts.{key}: \"{s}\" is not a font family list"))?);
             }
         }
@@ -99,9 +102,9 @@ pub fn parse_theme(json: &str, existing: &[String]) -> Result<CustomTheme, Strin
     let radius = match obj.get("radius") {
         None | Some(Value::Null) => None,
         Some(r) => {
-            let n = r.as_f64().ok_or("\"radius\" must be a number")?;
+            let n = r.as_f64().ok_or_else(|| format!("\"radius\" must be a number without quotes, not {r}"))?;
             if !(0.0..=16.0).contains(&n) {
-                return Err("\"radius\" must be between 0 and 16".into());
+                return Err(format!("\"radius\" must be between 0 and 16, not {r}"));
             }
             Some(n.round() as u32)
         }
@@ -254,6 +257,37 @@ mod tests {
         }
         let huge = format!(r#"{{"name":"x","pad":"{}"}}"#, "a".repeat(70_000));
         assert!(parse_theme(&huge, &[]).is_err());
+    }
+
+    /// The sample shown in Settings, saved from there and copied into the user guide.
+    #[test]
+    fn example_file_is_complete() {
+        let json = include_str!("../../themes/example.json");
+        let t = parse_theme(json, &[]).unwrap();
+        let raw: Value = serde_json::from_str(json).unwrap();
+        let mut keys: Vec<&str> = raw["colors"].as_object().unwrap().keys().map(String::as_str).collect();
+        let mut all: Vec<&str> = COLOR_KEYS.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(keys, all);
+        assert!(t.font_ui.is_some() && t.font_mono.is_some() && t.radius.is_some());
+        let guide = include_str!("../../docs/USER_GUIDE.md").replace("\r\n", "\n");
+        assert!(guide.contains(&json.replace("\r\n", "\n")), "the sample in docs/USER_GUIDE.md differs from themes/example.json");
+    }
+
+    #[test]
+    fn errors_name_the_key() {
+        for (json, part) in [
+            (r#"{"name":"x","base":5}"#, "\"base\""),
+            (r#"{"name":"x","colors":{"bg":5}}"#, "colors.bg"),
+            (r#"{"name":"x","colors":{"text":"banana"}}"#, "colors.text: \"banana\""),
+            (r#"{"name":"x","fonts":{"mono":1}}"#, "fonts.mono"),
+            (r#"{"name":"x","radius":"8"}"#, "\"radius\""),
+            (r#"{"name":"x","radius":40}"#, "not 40"),
+        ] {
+            let e = parse_theme(json, &[]).unwrap_err();
+            assert!(e.contains(part), "{e}");
+        }
     }
 
     #[test]

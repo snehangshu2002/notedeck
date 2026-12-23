@@ -2111,6 +2111,11 @@ button.sort-col.active { color: var(--fg); }
 .set-actions .btn { gap: 6px; }
 .set-actions small { flex: 1 1 200px; }
 .set-sample { margin: 0; padding: 12px; border-radius: var(--radius); background: var(--bg-sunken); font: var(--editor-font)/1.5 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theme-help { font-size: 12px; line-height: 1.5; }
+.theme-help dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 8px 0; }
+.theme-help dt { font-family: var(--mono); }
+.theme-help dd { margin: 0; color: var(--fg-muted); }
+.theme-help p { margin: 8px 0; color: var(--fg-muted); }
 .stepper { display: flex; align-items: center; gap: 6px; }
 .stepper span { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
 .switch { position: relative; display: inline-flex; cursor: pointer; }
