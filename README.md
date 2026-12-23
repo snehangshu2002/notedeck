@@ -308,15 +308,60 @@ overwrite each other. Exclude `.notedeck` in your sync tool (for example `.stign
 
 ## Building from source
 
-### Linux (Debian / Ubuntu / Mint)
+### Linux
+
+**1. Install the system packages**
 
 ```bash
-sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+# Debian / Ubuntu / Mint
+sudo apt install git libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+# Arch / Manjaro
+sudo pacman -S --needed git base-devel curl webkit2gtk-4.1 gtk3 libsoup3 openssl
+```
+
+**2. Install Rust and Trunk.** Use [rustup](https://rustup.rs); the Rust of a distribution is
+usually too old. If you already have it, run `rustup update stable` instead of the first two lines.
+
+```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
 rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl aarch64-unknown-linux-musl  # musl: collaboration relay
-cargo install tauri-cli --version "^2" --locked
 cargo install trunk --version 0.22.2 --locked
 ```
+
+**3. Clone the repository**
+
+```bash
+git clone https://github.com/snehangshu2002/notedeck.git
+cd notedeck
+```
+
+**4. Build and install**
+
+On Debian, Ubuntu or Mint, build a `.deb` package:
+
+```bash
+cargo install tauri-cli --version "^2" --locked
+./scripts/fetch-tectonic.sh    # bundled LaTeX engine (downloaded once, checksum verified)
+cd src-tauri
+cargo tauri build --bundles deb
+sudo apt install --reinstall ./target/release/bundle/deb/NoteDeck_*.deb
+```
+
+On Arch or Manjaro, build a pacman package. It uses an installed TeX Live or `tectonic` for LaTeX:
+
+```bash
+cd packaging/arch
+makepkg -si
+```
+
+On other distributions, `cargo tauri build --bundles appimage` makes a portable AppImage in
+`src-tauri/target/release/bundle/appimage/`.
+
+**Updating later:** run `git pull` in the `notedeck` folder and repeat step 4.
+
+### Developing
 
 The UI is a Leptos app compiled to WebAssembly by [Trunk](https://trunkrs.dev) (`ui-wasm/`).
 `cargo tauri build` and `cargo tauri dev` run Trunk for you. The CodeMirror editor is a prebuilt
@@ -325,14 +370,9 @@ bundle in `ui/vendor`; only if you change `editor/src` do you need Node.js, to r
 
 ```bash
 cd src-tauri
-cargo tauri build --bundles deb,appimage    # installers in target/release/bundle/
-cargo tauri dev                             # development build (rebuilds the UI first)
+cargo tauri dev    # development build (rebuilds the UI first)
 # or, without the Tauri CLI: (cd ../ui-wasm && trunk build) && cargo run
 ```
-
-### Arch Linux / Manjaro (local package)
-
-`packaging/arch/PKGBUILD` builds a pacman package from the checkout: `cd packaging/arch && makepkg -si`.
 
 ### Windows
 
