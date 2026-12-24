@@ -107,16 +107,16 @@ Everything is listed in the [changelog](CHANGELOG.md).
 | **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.4.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/notedeck_0.4.1_amd64.AppImage) | Portable, no installation |
 | **Windows 10/11** | [NoteDeck_0.4.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64-setup.exe) | Recommended installer |
 | **Windows 10/11** | [NoteDeck_0.4.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64_en-US.msi) | For managed / silent installs |
-| **macOS** (beta) | [Test builds only](#macos-beta) | In testing, not part of the releases |
+| **macOS 13+**, Apple Silicon (**beta**) | [NoteDeck_0.4.1_aarch64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/mac-beta-1/NoteDeck_0.4.1_aarch64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
+| **macOS 13+**, Intel (**beta**) | [NoteDeck_0.4.1_x64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/mac-beta-1/NoteDeck_0.4.1_x64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
 
 ### macOS (beta)
 
 The Mac version is in **beta** and in its testing phase. It may have faults, so try it with a copy of your
 notes and keep a backup.
 
-- It is not in the releases yet. Test builds come from the
-  [Mac beta workflow](https://github.com/snehangshu2002/notedeck/actions/workflows/mac-beta.yml), with one
-  file for Apple Silicon and one for Intel. Downloading them needs a GitHub login.
+- It comes as a separate [test release](https://github.com/snehangshu2002/notedeck/releases/tag/mac-beta-1), with one file for Apple Silicon
+  (M1 or newer) and one for Intel. It is not part of the normal releases yet.
 - It is not signed or notarized by Apple, so macOS warns you the first time you open it.
 - It does not update itself.
 

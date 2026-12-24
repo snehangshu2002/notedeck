@@ -26,11 +26,8 @@ Open the **Apple menu** (top left) > **About This Mac**.
 | **Chip:** Apple M1, M2, M3 or newer | Apple Silicon (the name ends in `aarch64.dmg`) |
 | **Processor:** Intel | Intel (the name ends in `x64.dmg`) |
 
-The person who asked you to test can send you the `.dmg`. If you have a GitHub account you can also get
-it yourself: open the [Mac beta builds](https://github.com/snehangshu2002/notedeck/actions/workflows/mac-beta.yml),
-click the newest finished run, and at the bottom under **Artifacts** download
-`NoteDeck-mac-beta-AppleSilicon` or `NoteDeck-mac-beta-Intel`. It arrives as a `.zip`: double-click it to
-get the `.dmg`.
+Download the `.dmg` from the [Mac beta release](https://github.com/snehangshu2002/notedeck/releases/tag/mac-beta-1),
+under **Assets**.
 
 ## 2. Install
 
