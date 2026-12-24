@@ -26,6 +26,9 @@ const FIRST_RUN_TEXT: &str = "Downloading LaTeX packages (first time only, may t
 /// Projects whose pane is kept for the way back, and for how long.
 const MAX_PARKED: usize = 2;
 const PARK_FOR: Duration = Duration::from_secs(300);
+/// Without a key for this long, typing has paused. Longer than `QUICK_DELAY` in latex.rs, so that the
+/// next build has started by then if there is newer text.
+const TYPING_PAUSE_MS: f64 = 1000.0;
 const VIEWS_KEY: &str = "ndTexViews";
 
 thread_local! {
@@ -150,6 +153,8 @@ pub struct Doc {
     destroyed: Cell<bool>,
     /// The newest request wins.
     seq: Cell<u32>,
+    /// When the text was last changed (ms).
+    edited_at: Cell<f64>,
 }
 
 impl Doc {
@@ -173,6 +178,7 @@ impl Doc {
             on_problems: RefCell::new(Rc::new(|_| {})),
             destroyed: Cell::new(false),
             seq: Cell::new(0),
+            edited_at: Cell::new(0.0),
         });
         if let Some(p) = take_parked(ctx.root, &ctx.path) {
             pdf.adopt(p.pdf);
@@ -238,6 +244,23 @@ impl Doc {
     fn next(&self) -> u32 {
         self.seq.set(self.seq.get() + 1);
         self.seq.get()
+    }
+
+    /// The text was changed just now.
+    pub fn edited(&self) {
+        self.edited_at.set(js_sys::Date::now());
+    }
+
+    /// Wait until typing pauses: loading and drawing a PDF holds up the keys typed meanwhile.
+    async fn typing_paused(&self) {
+        loop {
+            let left = self.edited_at.get() + TYPING_PAUSE_MS - js_sys::Date::now();
+            // More than the pause itself: the clock was set back.
+            if self.destroyed.get() || left <= 0.0 || left > TYPING_PAUSE_MS {
+                return;
+            }
+            crate::util::sleep(left.ceil() as u64).await;
+        }
     }
 
     fn live(&self, seq: u32) -> bool {
@@ -309,6 +332,10 @@ impl Doc {
             self.show_nothing("No document to show");
             return;
         };
+        self.typing_paused().await;
+        if !self.live(my) {
+            return;
+        }
         if p.has_pdf {
             if let Err(e) = self.show_pdf(&main, &p.job, p.stamp, Some(p.files.clone())).await {
                 self.show_nothing(&e);
@@ -390,6 +417,7 @@ impl Doc {
         if r.engine == "tectonic" {
             FIRST_RUN.with(|f| f.set(Some(false)));
         }
+        self.typing_paused().await;
         if !self.live(my) {
             return;
         }

@@ -1456,6 +1456,11 @@ mark.nd-find-hit.nd-find-active,
    into <body> for a moment. With desktop text scaling below 100% WebKitGTK rounds that height down
    to 0, which leaves nothing to select, copy or highlight. */
 body > div[style*="font-size: 1px"][style*="opacity: 0"] { min-height: 1px; }
+/* pdf.js keeps up to ten pages drawn: skip the ones that are not on screen. */
+.pdf-container .pdfViewer .page { content-visibility: auto; }
+/* The text layer (for selecting and finding) has an element for every piece of text, which WebKit
+   goes through again on each key typed next to it. It comes back when the pointer or focus does. */
+.split-edit:focus-within ~ .split-preview:not(:hover) .textLayer { display: none; }
 
 /* ---------------------------------------------------------- docx */
 .doc-wrap, .sheet-wrap, .slides-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
