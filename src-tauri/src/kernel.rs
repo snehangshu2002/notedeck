@@ -761,6 +761,26 @@ fn kill_child_process(child: &mut Child) {
 // ------------------------------------------------------------------ tests
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use jupyter_protocol::ConnectionInfo;
+    use jupyter_zmq_client::test_kernel::{TestKernel, TestKernelConfig};
+    use std::time::Duration;
+
+    /// A running fake kernel. It frees its ports for a moment before it listens on them, and another
+    /// test can take one: it then ends at once, and a client would wait for it in vain.
+    pub async fn fake_kernel(config: impl Fn() -> TestKernelConfig) -> (tokio::task::AbortHandle, ConnectionInfo) {
+        for _ in 0..10 {
+            let (handle, info) = TestKernel::start_ephemeral(config()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !handle.is_finished() {
+                return (handle.abort_handle(), info);
+            }
+        }
+        panic!("the fake kernel found no free ports");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use jupyter_protocol::{
@@ -869,11 +889,9 @@ mod tests {
 
     #[tokio::test]
     async fn fake_kernel_execute_streams_and_idles() {
-        use jupyter_zmq_client::{TestKernel, TestKernelConfig};
+        use jupyter_zmq_client::TestKernelConfig;
 
-        let (handle, conn_info) = TestKernel::start_ephemeral(TestKernelConfig::default())
-            .await
-            .unwrap();
+        let (handle, conn_info) = testing::fake_kernel(TestKernelConfig::default).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         let session_id = Uuid::new_v4().to_string();

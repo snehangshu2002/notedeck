@@ -429,7 +429,8 @@ fn prefix(text: &str, max: usize) -> &str {
 mod tests {
     use super::*;
     use jupyter_protocol::{ConnectionInfo, ErrorOutput, JupyterMessageContent, StreamContent};
-    use jupyter_zmq_client::{CannedResponse, TestKernel, TestKernelConfig};
+    use jupyter_zmq_client::{CannedResponse, TestKernelConfig};
+    use crate::kernel::testing::fake_kernel;
     use std::io::Read;
     use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -609,7 +610,6 @@ mod tests {
         let on_event = move |ev| {
             let _ = tx.send(ev);
         };
-        tokio::time::sleep(Duration::from_millis(50)).await;
         (kernels.attach(info, child, on_event).await.unwrap(), rx)
     }
 
@@ -622,7 +622,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_in_order_stops_at_an_error_and_ends_the_kernel() {
-        let (handle, info) = TestKernel::start_ephemeral(failing()).await.unwrap();
+        let (handle, info) = fake_kernel(failing).await;
         let kernels = KernelManager::default();
         let (child, stdout) = sleeper();
         let (id, rx) = attach(&kernels, &info, Some(child)).await;
@@ -647,7 +647,7 @@ mod tests {
     #[tokio::test]
     async fn the_time_limit_a_dead_kernel_and_a_dropped_run_end_it() {
         // A new one for each part: the end of a run shuts it down.
-        let fake = || TestKernel::start_ephemeral(TestKernelConfig::default());
+        let fake = || fake_kernel(TestKernelConfig::default);
         let kernels = KernelManager::default();
         let mut nb = notebook(vec![code("one"), code("two")]);
         // A kernel that never answers: its events go nowhere, but the channel stays open.
@@ -658,7 +658,7 @@ mod tests {
         };
 
         let (child, stdout) = sleeper();
-        let (_, info) = fake().await.unwrap();
+        let (_, info) = fake().await;
         let (id, _) = attach(&kernels, &info, Some(child)).await;
         let end = deadline_after(Duration::from_millis(600));
         let (ran, stopped) = run_cells(&kernels, id, silent(), &mut nb, &[0, 1], end).await;
@@ -668,7 +668,7 @@ mod tests {
 
         let (mut child, _stdout) = sleeper();
         child.kill().unwrap();
-        let (_, info) = fake().await.unwrap();
+        let (_, info) = fake().await;
         let (id, _) = attach(&kernels, &info, Some(child)).await;
         let end = deadline_after(Duration::from_secs(60));
         let (ran, stopped) = run_cells(&kernels, id, silent(), &mut nb, &[0, 1], end).await;
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(stopped.unwrap(), "The kernel died in cell 0");
 
         let (child, stdout) = sleeper();
-        let (_, info) = fake().await.unwrap();
+        let (_, info) = fake().await;
         let (id, _) = attach(&kernels, &info, Some(child)).await;
         let run = run_cells(&kernels, id.clone(), silent(), &mut nb, &[0], end);
         assert!(tokio::time::timeout(Duration::from_millis(100), run).await.is_err());
