@@ -114,8 +114,7 @@ can't be merged.
 ### Common changes
 
 * **New Tauri command:** add it to `commands.rs`, put its argument/result types in
-  `notedeck-types`, and register it in **both** `generate_handler!` lists in `main.rs` (debug
-  and release).
+  `notedeck-types`, and register it in the `generate_handler!` list in `main.rs`.
 * **New file format:** update `library::kind_of`, the viewer dispatcher in
   `ui-wasm/src/viewers/mod.rs`, and `indexer::extract_text` so it is searchable.
 * **Leptos `view!` gotcha:** wrap attribute closures that contain `<` or `>` in braces,

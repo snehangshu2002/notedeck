@@ -84,17 +84,29 @@ in one place, without importing or converting anything.
 </tr>
 </table>
 
+## New in 0.4.0
+
+- **AI clients:** Claude, Cursor, VS Code and others can search, read and edit the libraries you open to them. Off until you switch it on.
+- **Shared folders:** work on one folder with someone else through a private GitHub repository.
+- **Updates in the app:** NoteDeck tells you about new versions; the Windows setup and the AppImage install them at a relaunch.
+- **LaTeX:** suggestions as you type, a file outline that folds, a click in the PDF to find the source, and a PDF in spite of errors.
+- **Open with NoteDeck:** from your file manager, or with `notedeck .` in a terminal.
+- **Your own keyboard shortcuts**, a commit list in the Git panel, and an example theme file.
+- **Faster and lighter:** quicker start, less memory and less work in the background.
+
+Everything is listed in the [changelog](CHANGELOG.md).
+
 ## Download
 
-**Latest version: [0.3.1](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.3.1) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
+**Latest version: [0.4.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.4.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
 
 | Platform | Installer | Notes |
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.3.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.deb) | Single file; you install new versions yourself |
-| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.3.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/notedeck_0.3.1_amd64.AppImage) | Portable, no installation |
-| **Windows 10/11** | [NoteDeck_0.3.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64-setup.exe) | Recommended installer |
-| **Windows 10/11** | [NoteDeck_0.3.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.3.1/NoteDeck_0.3.1_x64_en-US.msi) | For managed / silent installs |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.4.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/notedeck_0.4.0_amd64.deb) | Single file; you install new versions yourself |
+| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.4.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/notedeck_0.4.0_amd64.AppImage) | Portable, no installation |
+| **Windows 10/11** | [NoteDeck_0.4.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/NoteDeck_0.4.0_x64-setup.exe) | Recommended installer |
+| **Windows 10/11** | [NoteDeck_0.4.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/NoteDeck_0.4.0_x64_en-US.msi) | For managed / silent installs |
 
 ### Install with apt
 
@@ -112,7 +124,7 @@ from a `.deb`, apt replaces that package (`note-deck`) with `notedeck`.
 
 ### Updates
 
-Versions newer than 0.3.1 check GitHub for a new release shortly after start and every 12 hours, without
+NoteDeck checks GitHub for a new release shortly after start and every 12 hours, without
 sending anything about you or your notes. You can switch this off in **Settings > Updates**. The Windows
 `-setup.exe` and the AppImage download the update and ask you to relaunch; an apt or `.deb` install shows
 [the command to run](https://snehangshu2002.github.io/notedeck/update.html); the `.msi` and other packages
@@ -124,14 +136,14 @@ link to the release page. Update 0.3.1 and older once by hand. Changes are liste
 **Downloaded `.deb`**
 
 ```bash
-sudo apt install ./notedeck_0.3.1_amd64.deb
+sudo apt install ./notedeck_0.4.0_amd64.deb
 ```
 
 **AppImage**
 
 ```bash
-chmod +x notedeck_0.3.1_amd64.AppImage
-./notedeck_0.3.1_amd64.AppImage
+chmod +x notedeck_0.4.0_amd64.AppImage
+./notedeck_0.4.0_amd64.AppImage
 ```
 
 **Windows:** run the `-setup.exe` (or the `.msi`). The installers are not code-signed yet, so
@@ -139,7 +151,7 @@ Windows SmartScreen may warn about an unknown publisher: choose *More info → R
 
 **Optional extras:** [LibreOffice](https://www.libreoffice.org) for `.doc`, `.odt`, `.rtf`, `.ppt`,
 `.odp` and the high-fidelity PowerPoint preview. LaTeX works out of the box through the bundled
-Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
+Tectonic engine, which downloads the packages of your first document; an installed TeX Live or MiKTeX is used if you prefer it.
 
 **New to NoteDeck?** The [user guide](https://snehangshu2002.github.io/notedeck/docs.html) explains every feature step by step, with pictures.
 
@@ -153,6 +165,7 @@ Tectonic engine; an installed TeX Live or MiKTeX is used if you prefer it.
 | **Annotate** | PDF highlights, a companion note for any file, tags and favorites |
 | **Organize** | Folder tables and galleries, tasks, calendar, saved searches, find and replace in all files |
 | **Keep safe** | Version history, crash recovery, and a question instead of an overwrite when a file changed elsewhere |
+| **Use AI** | Let Claude, Cursor, VS Code and other MCP clients work on the libraries you choose |
 | **Work together** | Shared folders, Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
 
 <details>
@@ -257,7 +270,7 @@ Optional, and off until you sign in.
 <details>
 <summary><b>What it does, and what is sent to Google</b></summary>
 
-*New in 0.3.1.* Sign in under **Settings > Google** and choose Tasks, Calendar or
+Sign in under **Settings > Google** and choose Tasks, Calendar or
 both. A build without its own Google client needs yours: see
 [docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md).
 

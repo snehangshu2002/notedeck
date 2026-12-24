@@ -2,7 +2,16 @@
 
 What changed in each version of NoteDeck, newest first.
 
-## Unreleased
+## 0.4.0 (2026-12-24)
+
+### The short version
+
+- **AI clients** such as Claude, Cursor and VS Code can work on the libraries you choose.
+- **Shared folders** keep a folder the same for two people, through a private GitHub repository.
+- **Updates** are announced in the app, and installed by it on Windows and with the AppImage.
+- **LaTeX** has suggestions while you type, a file outline, and a PDF even when there are errors.
+- **Open with NoteDeck** works from your file manager and the terminal.
+- NoteDeck is faster and uses less memory in the background.
 
 ### Sharing
 
@@ -21,6 +30,8 @@ What changed in each version of NoteDeck, newest first.
 ### AI clients
 
 - Claude Desktop, Claude Code, Cursor, VS Code and other AI clients can work on your libraries. This is off until you switch it on in **Settings > AI access**, where you choose what each library allows.
+- They can search, read, create, edit, move and delete files, make Word, PowerPoint and PDF files from Markdown, edit spreadsheets and notebooks, and use your tasks, daily notes, tags and version history. Running notebook cells and LaTeX has a switch of its own.
+- A client never writes over text you haven't saved. Changed files stay in the version history and deleted ones go to the system trash.
 - They can change the parts of an existing Word document (headings, paragraphs, lists, tables, images) and the slides of a PowerPoint file, with the rest of the file left as it was.
 - They can read, add and change highlights in a PDF, and see its pages as images, so scanned pages can be read too. Page images need `pdftoppm` or `mutool` on your computer.
 - They can list and rename tags everywhere, copy files, and move them to another library with their tags, notes, highlights and history.
@@ -58,13 +69,14 @@ What changed in each version of NoteDeck, newest first.
 
 - The Windows installer has a new design.
 
-### Smaller, lighter and safer
+### Lighter and safer
 
 - What an AI client replaces is always kept in the version history, also when you saved the file a moment ago, and the companion note on your screen follows a change made by a client.
 - Files dragged to another folder keep their links up to date. A file moved out of a library that lies inside another one keeps its tags, notes and history, and the main file chosen for LaTeX follows a rename.
 - NoteDeck rests while you don't use it: closed spreadsheets are freed from memory, SSH libraries are listed less often until you come back, and Google sync and reminders wake up only when something is due.
 - The `.deb` is a smaller download.
 - Programs that NoteDeck starts from the AppImage (Python, LibreOffice, TeX, Git) run with your own settings. On Windows they no longer flash a black window.
+- PDF highlights whose text contains three backticks are no longer lost when the index is rebuilt.
 - "Copied" is only shown when the text really is on the clipboard.
 
 ## 0.3.1 (2026-12-23)

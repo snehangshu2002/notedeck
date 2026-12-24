@@ -10,12 +10,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > The pictures show the newest NoteDeck on Linux with an invented demo library. In the text, **bold** words are buttons or
 > menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
-> **Coming with the next version.** Version 0.3.1 doesn't have these yet:
-> [opening from outside](#open-a-folder-or-file-from-outside), [Updates](#updates), [AI access](#ai-access),
-> [your own shortcuts](#change-or-create-a-shortcut), the commit list in [Source control](#16-source-control-with-git), the
-> [example theme file](#make-your-own-theme), the new [file tree](#the-file-tree), notes on [PDF highlights](#pdf) that you can
-> hover, and in [LaTeX](#latex) the suggestions, the foldable outline, the plain click in the PDF, the PDF in spite of
-> errors and the single row at the top.
+> This guide describes NoteDeck 0.4.0. Older versions lack some of what it shows.
 
 ## Contents
 
