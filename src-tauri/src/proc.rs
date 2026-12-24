@@ -58,9 +58,9 @@ pub fn plain_path(path: &Path) -> PathBuf {
 }
 
 fn without_verbatim(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(r"\?\")?;
+    let rest = path.strip_prefix(r"\\?\")?;
     match rest.strip_prefix(r"UNC\") {
-        Some(share) => Some(format!(r"\{share}")),
+        Some(share) => Some(format!(r"\\{share}")),
         None => (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_string()),
     }
 }
@@ -102,10 +102,19 @@ mod tests {
 
     #[test]
     fn resolved_windows_paths_become_ordinary_ones() {
-        assert_eq!(without_verbatim(r"\?\C:\Notes\a.doc").unwrap(), r"C:\Notes\a.doc");
-        assert_eq!(without_verbatim(r"\?\UNC\server\share\a").unwrap(), r"\server\share\a");
-        for same in [r"C:\a", "/home/a", r"\?\Volume{1}\a"] {
+        assert_eq!(without_verbatim(r"\\?\C:\Notes\a.doc").unwrap(), r"C:\Notes\a.doc");
+        assert_eq!(without_verbatim(r"\\?\UNC\server\share\a").unwrap(), r"\\server\share\a");
+        for same in [r"C:\a", "/home/a", r"\\?\Volume{1}\a"] {
             assert!(without_verbatim(same).is_none(), "{same}");
         }
+    }
+
+    /// With a path as the system itself writes it.
+    #[test]
+    fn a_resolved_folder_is_found_by_its_plain_path() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let plain = plain_path(&dir);
+        assert!(!plain.to_string_lossy().contains('?'), "{}", plain.display());
+        assert_eq!(plain.canonicalize().unwrap(), dir);
     }
 }
