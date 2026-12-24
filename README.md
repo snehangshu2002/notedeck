@@ -6,11 +6,11 @@
 
 **All your notes and documents in one window.**<br>
 Markdown, PDF, LaTeX, Word, Excel, PowerPoint, HTML and Jupyter notebooks.<br>
-Free, open source and offline by default, for Windows and Linux.
+Free, open source and offline by default, for Windows and Linux (macOS in beta).
 
 [![Latest release](https://img.shields.io/github/v/release/snehangshu2002/notedeck?label=release)](https://github.com/snehangshu2002/notedeck/releases/latest)
 [![Build installers](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml/badge.svg)](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml)
-![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational)
+![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20(beta)-informational)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [**Website**](https://snehangshu2002.github.io/notedeck/) · [**User guide**](https://snehangshu2002.github.io/notedeck/docs.html) · [**Download**](#download) · [Features](#features) · [Build from source](#building-from-source)
@@ -107,6 +107,20 @@ Everything is listed in the [changelog](CHANGELOG.md).
 | **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.4.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/notedeck_0.4.1_amd64.AppImage) | Portable, no installation |
 | **Windows 10/11** | [NoteDeck_0.4.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64-setup.exe) | Recommended installer |
 | **Windows 10/11** | [NoteDeck_0.4.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64_en-US.msi) | For managed / silent installs |
+| **macOS** (beta) | [Test builds only](#macos-beta) | In testing, not part of the releases |
+
+### macOS (beta)
+
+The Mac version is in **beta** and in its testing phase. It may have faults, so try it with a copy of your
+notes and keep a backup.
+
+- It is not in the releases yet. Test builds come from the
+  [Mac beta workflow](https://github.com/snehangshu2002/notedeck/actions/workflows/mac-beta.yml), with one
+  file for Apple Silicon and one for Intel. Downloading them needs a GitHub login.
+- It is not signed or notarized by Apple, so macOS warns you the first time you open it.
+- It does not update itself.
+
+[How to install, test and report problems](docs/MAC_TESTING.md).
 
 ### Install with apt
 
@@ -321,6 +335,9 @@ Your notes stay in your own folders. Tags, companion notes and highlights are re
 * **Search index**: `<library>/.notedeck/index.db` (SQLite). If you delete it, it is rebuilt and
   your tags, favorites, notes and highlights are restored from the files above.
 * **Settings**: `~/.config/dev.notedeck.app/config.json` (Linux), `%APPDATA%\dev.notedeck.app\` (Windows).
+* **macOS (beta)**: where the lines below name an app folder, it is
+  `~/Library/Application Support/dev.notedeck.app/` for settings (`config.json`), version history, drafts
+  and the other app data, and `~/Library/Caches/dev.notedeck.app/` for the cache.
 * **Version history**: `~/.local/share/dev.notedeck.app/history/` (Linux),
   `%APPDATA%\dev.notedeck.app\history\` (Windows), one store for all libraries. It is not part of
   any library, so syncing or copying a library does not take it along.
@@ -360,7 +377,7 @@ NoteDeck is written in Rust with [Tauri 2](https://tauri.app) and [Leptos](https
 the Tauri CLI and [Trunk](https://trunkrs.dev).
 
 <details>
-<summary><b>Build instructions for Linux and Windows</b></summary>
+<summary><b>Build instructions for Linux, Windows and macOS (beta)</b></summary>
 
 ### Linux
 
@@ -436,12 +453,28 @@ already part of Windows 10/11. Then run `rustup target add wasm32-unknown-unknow
 and `cargo tauri build` inside `src-tauri`. The `.msi` and `.exe` installers are in
 `src-tauri\target\release\bundle\`.
 
+### macOS (beta)
+
+Install the Xcode Command Line Tools (`xcode-select --install`) and [Rust](https://rustup.rs). Then, in the
+`notedeck` folder, add the same Rust targets as on Linux, install Trunk and the Tauri CLI, and run:
+
+```bash
+./scripts/fetch-tectonic.sh
+cd src-tauri
+cargo tauri build --bundles app,dmg
+```
+
+The `.app` and `.dmg` are in `src-tauri/target/release/bundle/`.
+
 ### Releases
 
 `.github/workflows/build.yml` builds the Linux and Windows installers on GitHub Actions and runs the
 tests on both. Pushing a `v*` tag (for example `git tag v0.4.1 && git push origin v0.4.1`) is all a
 release takes: if the build and tests pass, the same run publishes a GitHub Release with all four
 installers attached. A manual run from the *Actions* tab only builds and tests.
+
+`.github/workflows/mac-beta.yml` builds and tests the Mac beta on pushes to the `mac-beta` branch. It
+publishes nothing.
 
 LibreOffice is optional. It's only used for the old/OpenDocument formats and the
 high-fidelity PowerPoint preview.

@@ -23,7 +23,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "Downloading $ASSET"
 curl -fsSL --retry 3 -o "$TMP/$ASSET" "$URL"
-echo "$SHA  $TMP/$ASSET" | sha256sum -c - >/dev/null || { echo "Checksum mismatch for $ASSET" >&2; exit 1; }
+# macOS has shasum; its sha256sum, where there is one, is not the GNU tool.
+if [ "$(uname -s)" = Darwin ]; then SHA256=(shasum -a 256); else SHA256=(sha256sum); fi
+echo "$SHA  $TMP/$ASSET" | "${SHA256[@]}" -c - >/dev/null || { echo "Checksum mismatch for $ASSET" >&2; exit 1; }
 tar -xzf "$TMP/$ASSET" -C "$TMP" tectonic
 # The symbols are only for debugging Tectonic, and a fifth of its size.
 case "$TRIPLE" in
