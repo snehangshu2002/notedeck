@@ -32,6 +32,10 @@ def check(version):
         sys.exit(f"The tag is {version}, but tauri.conf.json has {conf['version']}")
     if not conf["plugins"]["updater"]["pubkey"]:
         sys.exit("There is no update key in tauri.conf.json: run scripts/setup-update-key.sh")
+    # The APT repository, `apt upgrade` and the update check all look for the package `notedeck`.
+    linux = json.loads((ROOT / "src-tauri/tauri.linux.conf.json").read_text(encoding="utf-8"))
+    if linux.get("productName") != "notedeck":
+        sys.exit("productName in tauri.linux.conf.json has to be notedeck: it names the .deb package")
     notes(version)
 
 

@@ -244,6 +244,11 @@ mod tests {
     #[test]
     fn the_packages_offer_what_can_be_opened() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
+        // It names the .deb, which apt and the update check know as `notedeck`.
+        assert_eq!(conf["productName"], "notedeck");
+        assert_eq!(conf["bundle"]["linux"]["deb"]["replaces"], serde_json::json!(["note-deck"]));
+        let menu = include_str!("../notedeck.desktop");
+        assert!(menu.contains("{{exec_arg}}") && menu.contains("MimeType={{mime_type}}"), "file managers offer it");
         let types = conf["bundle"]["fileAssociations"].as_array().unwrap();
         let exts: Vec<&str> = types.iter().flat_map(|t| t["ext"].as_array().unwrap()).map(|e| e.as_str().unwrap()).collect();
         for e in &exts {

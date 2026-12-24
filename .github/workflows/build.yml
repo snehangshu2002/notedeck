@@ -94,6 +94,8 @@ jobs:
           signed=()
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then signed=(--config tauri.release.conf.json); fi
           cargo tauri build --bundles deb,appimage "${signed[@]}"
+          package=$(dpkg-deb --field target/release/bundle/deb/*.deb Package)
+          [ "$package" = notedeck ] || { echo "the package is called $package: apt would not find it"; exit 1; }
 
       - name: Build (Windows)
         if: runner.os == 'Windows'

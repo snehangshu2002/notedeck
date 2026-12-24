@@ -84,7 +84,7 @@ in one place, without importing or converting anything.
 </tr>
 </table>
 
-## New in 0.4.0
+## New in 0.4
 
 - **AI clients:** Claude, Cursor, VS Code and others can search, read and edit the libraries you open to them. Off until you switch it on.
 - **Shared folders:** work on one folder with someone else through a private GitHub repository.
@@ -98,15 +98,15 @@ Everything is listed in the [changelog](CHANGELOG.md).
 
 ## Download
 
-**Latest version: [0.4.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.4.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
+**Latest version: [0.4.1](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.4.1) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
 
 | Platform | Installer | Notes |
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.4.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/notedeck_0.4.0_amd64.deb) | Single file; you install new versions yourself |
-| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.4.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/notedeck_0.4.0_amd64.AppImage) | Portable, no installation |
-| **Windows 10/11** | [NoteDeck_0.4.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/NoteDeck_0.4.0_x64-setup.exe) | Recommended installer |
-| **Windows 10/11** | [NoteDeck_0.4.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.0/NoteDeck_0.4.0_x64_en-US.msi) | For managed / silent installs |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.4.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/notedeck_0.4.1_amd64.deb) | Single file; you install new versions yourself |
+| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.4.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/notedeck_0.4.1_amd64.AppImage) | Portable, no installation |
+| **Windows 10/11** | [NoteDeck_0.4.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64-setup.exe) | Recommended installer |
+| **Windows 10/11** | [NoteDeck_0.4.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.4.1/NoteDeck_0.4.1_x64_en-US.msi) | For managed / silent installs |
 
 ### Install with apt
 
@@ -119,8 +119,8 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/notedeck.gpg] https://snehan
 sudo apt update && sudo apt install notedeck
 ```
 
-New versions then arrive with `sudo apt update && sudo apt upgrade`. If you installed 0.3.0 or older
-from a `.deb`, apt replaces that package (`note-deck`) with `notedeck`.
+New versions then arrive with `sudo apt update && sudo apt upgrade`. If you installed 0.4.0, or 0.3.0
+or older, from a `.deb`, apt replaces that package (`note-deck`) with `notedeck`.
 
 ### Updates
 
@@ -136,14 +136,14 @@ link to the release page. Update 0.3.1 and older once by hand. Changes are liste
 **Downloaded `.deb`**
 
 ```bash
-sudo apt install ./notedeck_0.4.0_amd64.deb
+sudo apt install ./notedeck_0.4.1_amd64.deb
 ```
 
 **AppImage**
 
 ```bash
-chmod +x notedeck_0.4.0_amd64.AppImage
-./notedeck_0.4.0_amd64.AppImage
+chmod +x notedeck_0.4.1_amd64.AppImage
+./notedeck_0.4.1_amd64.AppImage
 ```
 
 **Windows:** run the `-setup.exe` (or the `.msi`). The installers are not code-signed yet, so
@@ -439,7 +439,7 @@ and `cargo tauri build` inside `src-tauri`. The `.msi` and `.exe` installers are
 ### Releases
 
 `.github/workflows/build.yml` builds the Linux and Windows installers on GitHub Actions and runs the
-tests on both. Pushing a `v*` tag (for example `git tag v0.4.0 && git push origin v0.4.0`) is all a
+tests on both. Pushing a `v*` tag (for example `git tag v0.4.1 && git push origin v0.4.1`) is all a
 release takes: if the build and tests pass, the same run publishes a GitHub Release with all four
 installers attached. A manual run from the *Actions* tab only builds and tests.
 

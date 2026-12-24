@@ -2,7 +2,13 @@
 
 What changed in each version of NoteDeck, newest first.
 
-## 0.4.0 (2026-12-24)
+## 0.4.1 (2026-12-24)
+
+Everything new since 0.3.1. Version 0.4.0 had the same features, but apt could not find its package.
+
+### Fixed since 0.4.0
+
+- `sudo apt install notedeck` and `sudo apt upgrade` find NoteDeck again. The Linux package has its name `notedeck` back, and replaces the `note-deck` package of 0.4.0.
 
 ### The short version
 
@@ -78,6 +84,10 @@ What changed in each version of NoteDeck, newest first.
 - Programs that NoteDeck starts from the AppImage (Python, LibreOffice, TeX, Git) run with your own settings. On Windows they no longer flash a black window.
 - PDF highlights whose text contains three backticks are no longer lost when the index is rebuilt.
 - "Copied" is only shown when the text really is on the clipboard.
+
+## 0.4.0 (2026-12-24)
+
+- The features listed under 0.4.1. On Linux its package was called `note-deck` by mistake: use 0.4.1.
 
 ## 0.3.1 (2026-12-23)
 
