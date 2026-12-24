@@ -306,11 +306,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ipykernel_is_not_looked_for_in_the_current_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let bin = temp_dir("cwd").canonicalize().unwrap();
         let python = bin.join("python");
-        fs::write(&python, "#!/bin/sh\ntest \"$(pwd -P)\" = \"$(dirname \"$0\")\"\n").unwrap();
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(&python, "#!/bin/sh\ntest \"$(pwd -P)\" = \"$(dirname \"$0\")\"\n");
         assert!(has_ipykernel(&python));
         let _ = fs::remove_dir_all(&bin);
     }
@@ -318,12 +316,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn has_ipykernel_sees_a_later_install_and_tells_venvs_apart() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::symlink;
         let dir = temp_dir("ipykernel");
         // Succeeds only when a file called `ok` is next to the path it was started as.
         let base = dir.join("base");
-        fs::write(&base, "#!/bin/sh\ntest -e \"$(dirname \"$0\")/ok\"\n").unwrap();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(&base, "#!/bin/sh\ntest -e \"$(dirname \"$0\")/ok\"\n");
         let python = |name: &str| {
             fs::create_dir_all(dir.join(name)).unwrap();
             symlink(&base, dir.join(name).join("python")).unwrap();

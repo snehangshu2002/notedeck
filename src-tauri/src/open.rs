@@ -254,7 +254,7 @@ mod tests {
             hooks.lines().filter_map(|l| l.trim().strip_prefix("!insertmacro ${ND_DO} \"")?.strip_suffix('"')).collect();
         assert_eq!(windows, exts);
         let mimes: String = types.iter().map(|t| format!("{};", t["mimeType"].as_str().unwrap())).collect();
-        assert!(include_str!("../../packaging/arch/PKGBUILD").contains(&format!("\nMimeType={mimes}\n")));
+        assert!(include_str!("../../packaging/arch/PKGBUILD").lines().any(|l| l == format!("MimeType={mimes}")));
     }
 
     #[test]

@@ -2361,10 +2361,8 @@ mod tests {
 
     #[cfg(unix)]
     fn script(path: &std::path::Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(path, &format!("#!/bin/sh\n{body}\n"));
     }
 
     #[cfg(unix)]
@@ -3561,8 +3559,10 @@ mod tests {
     fn shows_commits_with_merges_and_unusual_text() {
         let t = Tmp::new();
         let a = t.0.join("a");
+        // Windows has no `<` in file names.
+        let odd = if cfg!(windows) { "sub/a[1] üb.md" } else { "sub/a[1] <b>.md" };
         repo(&a);
-        write(&a, "sub/a[1] <b>.md", "one\n");
+        write(&a, odd, "one\n");
         git(&a, &["add", "-A"]);
         let message = "fix <script> \"q\" %H %x00 ünï 🎉\ttab\n\nbody line\n--not-an-option";
         git(&a, &["commit", "-q", "-m", message, "--author", "O'Brien \"é\" <o@x>"]);
@@ -3573,17 +3573,17 @@ mod tests {
         // The first commit.
         let info = commit_info(&loc, &first.short).unwrap();
         assert_eq!((info.message.as_str(), info.parents, info.email.as_str()), (message, 0, "o@x"));
-        assert_eq!(info.files, [GitChange { path: "sub/a[1] <b>.md".into(), status: "A".into(), orig: None }]);
+        assert_eq!(info.files, [GitChange { path: odd.into(), status: "A".into(), orig: None }]);
         assert!(commit_diff(&loc, &info.id, &info.files[0].path, None).unwrap().contains("+one"));
 
         // A rename, seen from a library that is a subfolder.
-        git(&a, &["mv", "sub/a[1] <b>.md", "sub/new.md"]);
+        git(&a, &["mv", odd, "sub/new.md"]);
         git(&a, &["commit", "-q", "-m", "", "--allow-empty-message"]);
         let sub = Loc::Local(a.join("sub"));
         let info = commit_info(&sub, head(&a).trim()).unwrap();
         assert_eq!((info.prefix.as_str(), info.message.as_str()), ("sub/", ""));
         let f = &info.files[0];
-        assert_eq!((f.status.as_str(), f.path.as_str(), f.orig.as_deref()), ("R", "sub/new.md", Some("sub/a[1] <b>.md")));
+        assert_eq!((f.status.as_str(), f.path.as_str(), f.orig.as_deref()), ("R", "sub/new.md", Some(odd)));
         assert!(commit_diff(&sub, &info.id, &f.path, f.orig.as_deref()).unwrap().contains("rename to sub/new.md"));
         assert_eq!(log_page(&sub, None, 0).unwrap().commits[0].subject, "");
 

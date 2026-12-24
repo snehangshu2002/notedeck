@@ -864,15 +864,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn listing_kernels_does_not_run_the_librarys_python() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::fsutil::tests::temp_dir("kernel-list");
         let (nb, venv, ran) = (dir.join("n.ipynb"), dir.join("venv"), dir.join("ran"));
         std::fs::write(&nb, "{}").unwrap();
         std::fs::create_dir_all(venv.join("bin")).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         let python = venv.join("bin/python");
-        std::fs::write(&python, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(&python, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
         let venvs = |choices: Vec<NbKernelChoice>| choices.into_iter().filter(|c| c.kind == "venv").collect::<Vec<_>>();
 
         assert!(venvs(kernel_choices(&nb, &dir, &dir.join("cache")).await).is_empty(), "no ipykernel in it");

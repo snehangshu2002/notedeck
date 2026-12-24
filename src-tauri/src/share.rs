@@ -11,6 +11,7 @@ use notedeck_types::{Root, ShareCheck};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::{add_root_path, blocking};
+use crate::proc::plain_path;
 use crate::git::{decoded, last_lines, local_git, GitSync, Mode, Out};
 use crate::state::AppState;
 
@@ -136,8 +137,8 @@ fn listing(folder: &Path) -> R<(Vec<String>, u64)> {
     let temp = std::env::temp_dir().join(temp_name("notedeck-share"));
     fs::create_dir(&temp).map_err(|e| format!("Cannot make a temporary folder: {e}"))?;
     let listed = git_ok(&temp, "none", &["init", "-q"]).and_then(|_| {
-        let git_dir = format!("--git-dir={}", temp.join(".git").display());
-        let tree = format!("--work-tree={}", folder.display());
+        let git_dir = format!("--git-dir={}", plain_path(&temp.join(".git")).display());
+        let tree = format!("--work-tree={}", plain_path(folder).display());
         let exclude = format!("--exclude={EXCLUDE}");
         git_ok(folder, "none", &[&git_dir, &tree, "ls-files", "-z", "--others", "--exclude-standard", &exclude])
     });
@@ -196,7 +197,8 @@ fn join_from(remote: &str, parent: &Path, name: &str, protocols: &str) -> R<Path
     let temp = parent.join(temp_name(&format!(".{name}.joining")));
     fs::create_dir(&temp).map_err(|e| format!("Cannot write in that folder: {e}"))?;
     let cloned = (|| {
-        let into = temp.to_string_lossy();
+        let into = plain_path(&temp);
+        let into = into.to_string_lossy();
         git_ok(parent, protocols, &["clone", "-q", "--no-recurse-submodules", "--", remote, &into])?;
         if !git(&temp, "none", &["rev-parse", "--verify", "-q", "HEAD"])?.ok {
             return Err("The repository is empty. Ask the person who shares it to use \u{201c}Share folder\u{201d} first.".into());
@@ -298,7 +300,8 @@ mod tests {
 
         fn bare(&self) -> String {
             git_ok(&self.0, "file", &["init", "-q", "--bare", "-b", "main", "remote.git"]).unwrap();
-            self.0.join("remote.git").to_string_lossy().into_owned()
+            // Git takes `\\?\C:\…` for the address of a server.
+            plain_path(&self.0.join("remote.git")).to_string_lossy().into_owned()
         }
     }
 
@@ -401,13 +404,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn share_failed_push_removes_only_our_git() {
-        use std::os::unix::fs::PermissionsExt;
         let t = Temp::new("share-fail");
         let remote = t.bare();
         let hook = Path::new(&remote).join("hooks/pre-receive");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(&hook, "#!/bin/sh\nexit 1\n");
         t.write("folder/a.md", "hello");
         assert!(share_to(&t.0.join("folder"), &remote, "file").is_err());
         assert!(!t.0.join("folder/.git").exists());

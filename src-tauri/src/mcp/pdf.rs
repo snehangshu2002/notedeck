@@ -768,11 +768,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_renderer_that_hangs_is_stopped() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::fsutil::tests::temp_dir("mcp-pdf-slow");
         let slow = dir.join("slow");
-        fs::write(&slow, "#!/bin/sh\nexec sleep 20\n").unwrap();
-        fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::proc::test_script(&slow, "#!/bin/sh\nexec sleep 20\n");
         let programs = pdfpages::Programs { pdftoppm: Box::leak(slow.to_str().unwrap().to_string().into_boxed_str()), timeout: Duration::from_millis(200), ..Default::default() };
         let start = std::time::Instant::now();
         assert!(pdfpages::render(&programs, &dir.join("a.pdf"), &[1], &dir).err().unwrap().contains("too long"));

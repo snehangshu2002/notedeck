@@ -65,6 +65,15 @@ fn without_verbatim(path: &str) -> Option<String> {
     }
 }
 
+/// A shell script that a test starts afterwards. Another process writes it: a file that this one has
+/// open for writing goes along to whatever other tests start meanwhile, and Linux then refuses to
+/// run it ("text file busy").
+#[cfg(all(test, unix))]
+pub fn test_script(path: &Path, text: &str) {
+    let write = "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"";
+    assert!(Command::new("sh").args(["-c", write, "sh"]).arg(path).arg(text).status().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

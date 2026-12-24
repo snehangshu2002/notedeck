@@ -599,8 +599,12 @@ mod tests {
         l.write("one/b.md", "b");
         l.write("one/f/x.md", "x");
         l.write("two/r.md", "r");
-        for (from, to) in [("a.md", "b.md"), ("a.md", "a.md"), ("a.md", "B.md"), ("a.md", "F/y.md"), ("f", "f/sub"), ("f", "f/x/y"), ("f", "build"), ("a.md", "../x"), ("a.md", ".h"), ("missing", "c"), ("", "c")] {
+        for (from, to) in [("a.md", "b.md"), ("a.md", "a.md"), ("a.md", "B.md"), ("f", "f/sub"), ("f", "f/x/y"), ("f", "build"), ("a.md", "../x"), ("a.md", ".h"), ("missing", "c"), ("", "c")] {
             l.err("copy_entry", copy_args(from, to));
+        }
+        // Where case is ignored, F is the folder f and the copy goes there.
+        if !l.dir.join("one/F").exists() {
+            l.err("copy_entry", copy_args("a.md", "F/y.md"));
         }
         assert!(l.err("copy_entry", json!({ "library": 1, "path": "a.md", "to_library": 2, "new_path": "a.md" })).contains("reading only"));
         assert!(l.err("copy_entry", json!({ "library": 1, "path": "a.md", "to_library": 3, "new_path": "a.md" })).contains("no open library"));
@@ -750,7 +754,9 @@ mod tests {
         l.write("two/a.md", "theirs");
         l.write("two/Name.md", "n");
         assert!(l.err("move_to_library", move_args("a.md", "a.md")).contains("already exists"));
-        assert!(l.err("move_to_library", move_args("a.md", "name.md")).contains("upper and lower"));
+        // Where case is ignored, it is the same file.
+        let refused = l.err("move_to_library", move_args("a.md", "name.md"));
+        assert!(refused.contains("upper and lower") || refused.contains("already exists"), "{refused}");
         assert!(l.err("move_to_library", move_args("f", "f")).contains("hidden files"));
         assert!(l.err("move_to_library", move_args("private", "p")).contains("not open"));
         assert!(l.err("move_to_library", json!({ "library": 1, "path": "a.md", "to_library": 1, "new_path": "b.md" })).contains("move_entry"));
