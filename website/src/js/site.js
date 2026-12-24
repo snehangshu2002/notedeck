@@ -17,14 +17,15 @@
     });
   }
 
-  /* Windows or Linux: theme.html has set it from the browser; the buttons change it on every page. */
+  /* Windows or Linux: theme.html has set it from the browser; the buttons change it on every page.
+     Kept for this tab only: a look at the other system must not hide the right download on the next visit. */
   const picks = document.querySelectorAll('[data-os-pick]');
   const showOs = () => picks.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.osPick === root.dataset.os)));
   showOs();
   picks.forEach((b) => b.addEventListener('click', () => {
     const top = b.getBoundingClientRect().top;
     root.dataset.os = b.dataset.osPick;
-    store('nd-os', root.dataset.os);
+    try { sessionStorage.setItem('nd-os', root.dataset.os); } catch (_) { /* private mode */ }
     showOs();
     // What is above may have become longer or shorter: keep the button where it was clicked.
     scrollBy({ top: b.getBoundingClientRect().top - top, behavior: 'instant' });
