@@ -384,6 +384,7 @@ impl Ed {
         if !self.doc.included() || self.doc.main().is_none() && self.doc.project.with_untracked(|p| p.is_some()) {
             return;
         }
+        self.doc.edited();
         let doc = self.doc.clone();
         let t = set_timeout_with_handle(move || spawn_local(doc.compile(false)), Duration::from_millis(QUICK_DELAY)).ok();
         *self.timer.borrow_mut() = t;
