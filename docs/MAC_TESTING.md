@@ -34,7 +34,7 @@ get the `.dmg`.
 
 ## 2. Install
 
-1. Double-click the `.dmg`. If a license window appears, it is NoteDeck's MIT license: click **Agree**.
+1. Double-click the `.dmg`.
 2. Drag **NoteDeck** onto the **Applications** folder.
 3. Eject the NoteDeck disk in Finder.
 
