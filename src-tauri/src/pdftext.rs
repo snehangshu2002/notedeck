@@ -78,7 +78,15 @@ pub fn confine(cmd: &mut Command, memory: libc::rlim_t, file_size: Option<libc::
     // SAFETY: the closure only calls setrlimit, which is allowed between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
-            let limits = [(libc::RLIMIT_AS, Some(memory)), (libc::RLIMIT_CORE, Some(0)), (libc::RLIMIT_FSIZE, file_size)];
+            let limits = [
+                // macOS may refuse a limit on the address space, and the program would then not start.
+                #[cfg(not(target_os = "macos"))]
+                (libc::RLIMIT_AS, Some(memory)),
+                (libc::RLIMIT_CORE, Some(0)),
+                (libc::RLIMIT_FSIZE, file_size),
+            ];
+            #[cfg(target_os = "macos")]
+            let _ = memory;
             for (what, max) in limits {
                 let Some(max) = max else { continue };
                 let limit = libc::rlimit { rlim_cur: max, rlim_max: max };

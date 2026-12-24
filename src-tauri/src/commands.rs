@@ -457,7 +457,7 @@ pub fn remove_root(
     state.save_config()?;
     sync.wake();
     match kept.filter(|_| forget) {
-        Some(dir) if dir.exists() => trash::delete(&dir)
+        Some(dir) if dir.exists() => fsutil::trash(&dir)
             .map_err(|err| format!("The library was removed, but its notes could not be deleted from {}: {err}", dir.display())),
         _ => Ok(()),
     }
@@ -976,7 +976,7 @@ pub(crate) fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path
 pub async fn trash_entry(app: AppHandle, root: u32, path: String) -> R<()> {
     let keeper = keeper(&app.state::<AppState>(), root)?;
     blocking(move || {
-        let system_trash = |p: &Path| trash::delete(p).map_err(|err| format!("Could not move to trash: {err}"));
+        let system_trash = |p: &Path| fsutil::trash(p).map_err(|err| format!("Could not move to trash: {err}"));
         let trashed = trash_entry_sync(&app.state::<AppState>(), &keeper, root, path, system_trash);
         tell_history(&app, &keeper);
         trashed
@@ -1055,7 +1055,7 @@ fn import_remote(
             if plan_upload(&src).as_ref() != Ok(&plan) {
                 return Err(format!("“{name}” changed while it was uploaded, so the original was kept. The server has a copy as “{dst}”."));
             }
-            trash::delete(&src).map_err(|err| {
+            fsutil::trash(&src).map_err(|err| {
                 format!("“{name}” was uploaded, but the original could not be moved to the trash and is still there: {err}")
             })?;
             if let Some((from, rel)) = history {

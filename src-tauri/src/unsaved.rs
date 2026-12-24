@@ -22,6 +22,11 @@ impl Unsaved {
         };
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn holds(&self, window: &str) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(window)
+    }
+
     /// The names of those files, for a message.
     pub fn names(&self, app: &AppHandle) -> Vec<String> {
         let windows = app.webview_windows();

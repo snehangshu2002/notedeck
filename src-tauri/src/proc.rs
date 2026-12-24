@@ -29,6 +29,24 @@ pub fn hide_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub fn hide_window(_cmd: &mut Command) {}
 
+/// An app started from Finder has only the system's folders on `PATH`: add where Homebrew, other
+/// installers and MacTeX put programs. Only before the first thread starts.
+#[cfg(target_os = "macos")]
+pub fn add_mac_paths() {
+    if let Some(path) = with_mac_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        std::env::set_var("PATH", path);
+    }
+}
+
+/// The missing folders go first, as a shell has them; one that is there keeps its place.
+#[cfg(any(target_os = "macos", test))]
+fn with_mac_paths(path: &OsStr) -> Option<OsString> {
+    let have: Vec<PathBuf> = std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty()).collect();
+    let missing = ["/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin"].map(PathBuf::from).into_iter().filter(|p| !have.contains(p));
+    let all: Vec<PathBuf> = missing.chain(have.iter().cloned()).collect();
+    std::env::join_paths(all).ok()
+}
+
 /// What to change so that a program of the system doesn't load what is in the AppImage at `app`:
 /// its start script points Python and the library search there. Lists lose the entries inside it.
 fn host_env(vars: impl Iterator<Item = (OsString, OsString)>, app: &OsStr) -> Vec<(OsString, Option<OsString>)> {
@@ -98,6 +116,14 @@ mod tests {
             ("PATH".into(), Some("/usr/bin:/bin".into())),
         ];
         assert_eq!(got, want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_are_found_when_started_from_finder() {
+        let with = |p: &str| with_mac_paths(OsStr::new(p)).unwrap();
+        assert_eq!(with("/usr/bin:/bin"), "/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin");
+        assert_eq!(with("/a:/usr/local/bin"), "/opt/homebrew/bin:/Library/TeX/texbin:/a:/usr/local/bin");
     }
 
     #[test]

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "category": "Productivity",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.icns"],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.0"
+    },
+    "fileAssociations": [
+      {"name": "md", "ext": ["md", "markdown", "mdown", "mkd"], "role": "Editor", "rank": "Alternate"},
+      {"name": "html", "ext": ["html", "htm"], "role": "Editor", "rank": "Alternate"},
+      {"name": "xhtml", "ext": ["xhtml"], "role": "Editor", "rank": "Alternate"},
+      {"name": "pdf", "ext": ["pdf"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "tex", "ext": ["tex", "ltx", "latex"], "role": "Editor", "rank": "Alternate"},
+      {"name": "ipynb", "ext": ["ipynb"], "role": "Editor", "rank": "Alternate"},
+      {"name": "docx", "ext": ["docx"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "xlsx", "ext": ["xlsx"], "role": "Editor", "rank": "Alternate"},
+      {"name": "xlsm", "ext": ["xlsm"], "role": "Editor", "rank": "Alternate"},
+      {"name": "xls", "ext": ["xls"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "ods", "ext": ["ods"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "csv", "ext": ["csv"], "role": "Editor", "rank": "Alternate"},
+      {"name": "tsv", "ext": ["tsv"], "role": "Editor", "rank": "Alternate"},
+      {"name": "pptx", "ext": ["pptx"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "doc", "ext": ["doc"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "odt", "ext": ["odt"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "rtf", "ext": ["rtf"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "ppt", "ext": ["ppt"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "odp", "ext": ["odp"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "txt", "ext": ["txt", "text", "log"], "role": "Editor", "rank": "Alternate"},
+      {"name": "json", "ext": ["json"], "role": "Editor", "rank": "Alternate"},
+      {"name": "yaml", "ext": ["yaml", "yml"], "role": "Editor", "rank": "Alternate"},
+      {"name": "toml", "ext": ["toml"], "role": "Editor", "rank": "Alternate"},
+      {"name": "xml", "ext": ["xml"], "role": "Editor", "rank": "Alternate"},
+      {"name": "bib", "ext": ["bib"], "role": "Editor", "rank": "Alternate"},
+      {"name": "png", "ext": ["png"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "jpg", "ext": ["jpg", "jpeg"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "gif", "ext": ["gif"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "webp", "ext": ["webp"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "svg", "ext": ["svg"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "bmp", "ext": ["bmp"], "role": "Viewer", "rank": "Alternate"},
+      {"name": "avif", "ext": ["avif"], "role": "Viewer", "rank": "Alternate"}
+    ]
+  }
+}

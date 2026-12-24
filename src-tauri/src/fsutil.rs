@@ -119,6 +119,21 @@ pub fn save(target: &Path, bytes: &[u8], expected: Option<&str>) -> Result<Strin
     Ok(version(bytes))
 }
 
+/// Move to the system's trash.
+pub fn trash(path: &Path) -> Result<(), trash::Error> {
+    // By default macOS is asked through Finder, by AppleScript: that needs a permission, and
+    // nothing can be deleted when it is refused.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut context = trash::TrashContext::default();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        context.delete(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    trash::delete(path)
+}
+
 pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), String> {
     save(target, bytes, None).map(|_| ())
 }

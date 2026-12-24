@@ -363,6 +363,18 @@ fn show_main(app: &AppHandle, token: String) {
     to_front(&w);
 }
 
+/// Files and folders that Finder asks to open (`notedeck <path>` elsewhere).
+#[cfg(target_os = "macos")]
+pub fn opened(app: &AppHandle, paths: Vec<String>) {
+    app.state::<crate::open::Opening>().add(paths);
+    // At a cold start this can come before `setup`; the window then takes them when it starts.
+    if app.try_state::<Captures>().is_none() {
+        return;
+    }
+    show_main(app, String::new());
+    let _ = app.emit("open-paths", ());
+}
+
 /// The tray's "Today's note": the main window opens it, or a window of its own if that is gone.
 fn tray_today(app: &AppHandle) {
     if app.get_webview_window("main").is_some() {

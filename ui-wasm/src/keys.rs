@@ -16,7 +16,7 @@ use notedeck_types::shortcuts::{effective, Combo, Command, Overrides, When, GROU
 
 use crate::dialogs::{cancel_modal, close_menu, menu_open, modal_open};
 use crate::state::{Current, Store};
-use crate::util::{closest, icon_view, query, spawn, timeout, toast};
+use crate::util::{closest, icon_view, is_mac, query, spawn, timeout, toast};
 
 type Keys = Rc<Vec<(&'static Command, Vec<Combo>)>>;
 
@@ -37,7 +37,28 @@ fn keys_for(changes: &Overrides) -> Keys {
 }
 
 fn first_key(changes: &Overrides, id: &str) -> Option<String> {
-    keys_for(changes).iter().find(|(c, _)| c.id == id).and_then(|(_, k)| k.first()).map(Combo::format)
+    keys_for(changes).iter().find(|(c, _)| c.id == id).and_then(|(_, k)| k.first()).map(|k| shown(&k.format()))
+}
+
+/// A combination as this computer's keyboard names it. Only for showing: stored keys say "Ctrl".
+pub fn shown(combo: &str) -> String {
+    if !is_mac() {
+        return combo.to_string();
+    }
+    // Cmd+Tab belongs to macOS: the Control key is the one that works there.
+    let ctrl = if combo.contains("Tab") { "\u{2303}" } else { "\u{2318}" };
+    combo.replace("Ctrl", ctrl).replace("Alt", "\u{2325}").replace("Shift", "\u{21e7}")
+}
+
+/// The key of a press, lower case. With Option held a Mac reports the character that it types
+/// (Option+D: "\u{2202}", Option+N: a dead key), so letters and digits are then read by their place.
+pub fn key_name(key: &str, code: &str, alt: bool) -> String {
+    if alt && is_mac() {
+        if let Some(c) = code.strip_prefix("Key").or_else(|| code.strip_prefix("Digit")).filter(|c| c.len() == 1) {
+            return c.to_lowercase();
+        }
+    }
+    key.to_lowercase()
 }
 
 /// Do what a command does. False when there is nothing to do, which leaves the key alone.
@@ -122,7 +143,7 @@ struct Press {
 
 impl Press {
     fn of(e: &web_sys::KeyboardEvent) -> Self {
-        Press { key: e.key().to_lowercase(), code: e.code(), ctrl: e.ctrl_key() || e.meta_key(), shift: e.shift_key(), alt: e.alt_key() }
+        Press { key: key_name(&e.key(), &e.code(), e.alt_key()), code: e.code(), ctrl: e.ctrl_key() || e.meta_key(), shift: e.shift_key(), alt: e.alt_key() }
     }
 
     fn matches(&self, combo: &Combo) -> bool {
@@ -153,7 +174,7 @@ pub fn from_frame(store: Store, get: impl Fn(&str) -> JsValue) {
     }
     let flag = |k: &str| get(k).as_bool().unwrap_or(false);
     let text = |k: &str| get(k).as_string().unwrap_or_default();
-    let p = Press { key: text("key").to_lowercase(), code: text("code"), ctrl: flag("ctrl"), shift: flag("shift"), alt: flag("alt") };
+    let p = Press { key: key_name(&text("key"), &text("code"), flag("alt")), code: text("code"), ctrl: flag("ctrl"), shift: flag("shift"), alt: flag("alt") };
     if p.key == "escape" {
         escape(store);
     } else {
@@ -424,7 +445,7 @@ impl Store {
 
 /// `Ctrl+K` as key caps.
 pub fn key_caps(combo: &str) -> impl IntoView {
-    combo.split('+').map(|k| view! { <kbd>{k.to_string()}</kbd> }).collect_view()
+    shown(combo).split('+').map(|k| view! { <kbd>{k.to_string()}</kbd> }).collect_view()
 }
 
 /// Alternatives such as `["Ctrl+K", "Ctrl+P"]` as key caps with "or" between.

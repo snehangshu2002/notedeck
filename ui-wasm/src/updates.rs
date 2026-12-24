@@ -12,7 +12,7 @@ use crate::dialogs::{confirm_box, focused, refocus, trap_tab};
 use crate::settings::{toggle, SetRow};
 use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit, listen, window_target, NoArgs};
-use crate::util::{icon_view, query, spawn, timeout, toast, toast_err};
+use crate::util::{icon_view, is_mac, query, spawn, timeout, toast, toast_err};
 
 #[derive(Clone, Copy)]
 struct Ui {
@@ -284,7 +284,10 @@ pub fn UpdatesPage() -> impl IntoView {
             UpdatePhase::None => "Not checked since NoteDeck was started.".into(),
         })
     };
+    // The Mac beta is not part of the releases: there is nothing to check.
+    let mac = is_mac();
     let how = move || match status.with(|s| s.way) {
+        _ if mac => "This Mac version is a beta test build. It does not update itself: to get a newer build, quit NoteDeck and replace it in Applications.",
         UpdateWay::Itself => "New versions are downloaded in the background and installed when you relaunch NoteDeck.",
         UpdateWay::Apt => "This NoteDeck was installed with apt or a .deb. NoteDeck tells you about a new version, and apt installs it.",
         UpdateWay::Manual => "NoteDeck tells you about a new version. You install it the way you installed this one.",
@@ -301,16 +304,18 @@ pub fn UpdatesPage() -> impl IntoView {
         <div class="set-row">
             <div class="set-text">
                 <span class="set-label">{move || status.with(|s| format!("NoteDeck {}", s.current))}</span>
-                <small id="update-state" role="status">{state}</small>
+                <small id="update-state" role="status" hidden=mac>{state}</small>
             </div>
-            <div class="set-control">
+            <div class="set-control" hidden=mac>
                 <button class="btn small" id="update-check" disabled=busy
                     on:click=move |_| spawn(async { let _ = invoke_unit("update_check", &NoArgs {}).await; })>"Check now"</button>
             </div>
         </div>
-        <SetRow label="Check automatically" hint="Asks GitHub shortly after the start and every 12 hours. Nothing about you or your notes is sent.">
-            {toggle("Check for updates automatically", move || status.with(|s| s.automatic), set)}
-        </SetRow>
+        {(!mac).then(|| view! {
+            <SetRow label="Check automatically" hint="Asks GitHub shortly after the start and every 12 hours. Nothing about you or your notes is sent.">
+                {toggle("Check for updates automatically", move || status.with(|s| s.automatic), set)}
+            </SetRow>
+        })}
         <div class="set-actions" hidden=move || !status.with(waiting)>
             <button class="btn small primary" disabled=relaunching on:click=move |_| act(store)>
                 {move || status.with(|s| if starts(s.phase) { action_label(s) } else if s.way == UpdateWay::Apt { "How to update" } else { "Download" })}

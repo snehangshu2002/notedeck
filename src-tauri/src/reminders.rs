@@ -31,7 +31,7 @@ const MAX_TEXT: usize = 100;
 /// How long "Test reminder" waits for the notification service.
 const TEST_LIMIT: Duration = Duration::from_secs(10);
 pub const FILE: &str = "reminders.json";
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const APP_ID: &str = "dev.notedeck.app";
 
 /// Seconds east of UTC at an instant.
@@ -283,6 +283,9 @@ pub fn notify(message: &Message) -> Result<(), String> {
     n.appname("NoteDeck").summary(&message.title).body(&message.body);
     #[cfg(all(unix, not(target_os = "macos")))]
     n.auto_icon();
+    // Without this the library asks AppleScript for an app to show it as. Only the first call counts.
+    #[cfg(target_os = "macos")]
+    let _ = notify_rust::set_application(APP_ID);
     // Windows shows it as NoteDeck's only for the installed app.
     #[cfg(windows)]
     {
