@@ -457,11 +457,11 @@ mod tests {
             dir
         };
         assert_eq!(clear_broken_env(&root.join("missing")), Ok(true));
-        let working = env("working", "/bin/true");
+        let working = env("working", "/usr/bin/true");
         assert_eq!(clear_broken_env(&working), Ok(false));
         assert!(working.exists());
         // A dead link (the interpreter was removed) and an interpreter that fails to start.
-        for target in ["/nonexistent/python3", "/bin/false"] {
+        for target in ["/nonexistent/python3", "/usr/bin/false"] {
             let broken = env("broken", target);
             assert_eq!(clear_broken_env(&broken), Ok(true));
             assert!(!broken.exists());

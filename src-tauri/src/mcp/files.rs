@@ -624,7 +624,7 @@ pub fn move_entry(ctx: &Ctx, v: Value) -> R<Reply> {
 }
 
 pub fn delete_entry(ctx: &Ctx, v: Value) -> R<Reply> {
-    delete_with(ctx, v, |p| trash::delete(p).map_err(|e| format!("Could not move to trash: {e}")))
+    delete_with(ctx, v, |p| crate::fsutil::trash(p).map_err(|e| format!("Could not move to trash: {e}")))
 }
 
 pub fn delete_with(ctx: &Ctx, v: Value, system_trash: impl Fn(&Path) -> R<()>) -> R<Reply> {

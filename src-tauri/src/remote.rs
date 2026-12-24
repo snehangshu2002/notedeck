@@ -151,7 +151,12 @@ pub fn control_dir(cache_dir: &Path) -> Option<PathBuf> {
     if cfg!(windows) {
         return None; // Windows OpenSSH has no ControlMaster.
     }
-    let candidates = [cache_dir.join("ssh"), std::env::temp_dir().join(format!("nd-ssh-{}", user_tag()))];
+    let name = format!("nd-ssh-{}", user_tag());
+    let mut candidates = vec![cache_dir.join("ssh"), std::env::temp_dir().join(&name)];
+    // Both are too long on macOS, whose temporary folder is deep below /var/folders.
+    if cfg!(target_os = "macos") {
+        candidates.push(Path::new("/tmp").join(&name));
+    }
     for dir in candidates {
         // %C expands to 40 hex characters; sun_path holds about 104 bytes.
         if dir.as_os_str().len() + 42 > 100 {

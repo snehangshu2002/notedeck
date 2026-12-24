@@ -11,7 +11,7 @@ use notedeck_types::shortcuts::{
 use notedeck_types::Config;
 
 use crate::dialogs::confirm_box;
-use crate::keys::key_caps;
+use crate::keys::{key_caps, key_name, shown};
 use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
 use crate::util::{query, spawn, timeout, toast};
@@ -66,7 +66,7 @@ pub fn record_key(store: Store, e: &web_sys::KeyboardEvent) {
     let combo = if e.get_modifier_state("AltGraph") {
         Err("AltGr types characters, so it can\u{2019}t be used in a shortcut.")
     } else {
-        Combo::from_press(&key, &e.code(), ctrl, e.shift_key(), e.alt_key())
+        Combo::from_press(&key_name(&key, &e.code(), e.alt_key()), &e.code(), ctrl, e.shift_key(), e.alt_key())
     };
     match combo {
         Err(why) => store.recording.set(Some(Recording { refused: Some(why), ..rec })),
@@ -86,7 +86,7 @@ async fn assign(store: Store, rec: Recording, combo: Combo) {
         focus_row(rec.id);
         return;
     }
-    let name = combo.format();
+    let name = shown(&combo.format());
     let other = owner(&changes, &combo).filter(|o| o.id != rec.id);
     let mut message: Vec<String> = Vec::new();
     if let Some(o) = other {
@@ -120,7 +120,7 @@ async fn assign(store: Store, rec: Recording, combo: Combo) {
 async fn reset_one(store: Store, id: &'static str) {
     let taken = taken_defaults(&changes_now(store), id);
     if !taken.is_empty() {
-        let list: Vec<String> = taken.iter().map(|(k, o)| format!("{} is used by \u{201c}{}\u{201d}.", k.format(), o.label)).collect();
+        let list: Vec<String> = taken.iter().map(|(k, o)| format!("{} is used by \u{201c}{}\u{201d}.", shown(&k.format()), o.label)).collect();
         if !confirm_box("Key already in use", &format!("{} Move it back?", list.join(" ")), "Move back", false).await {
             return;
         }

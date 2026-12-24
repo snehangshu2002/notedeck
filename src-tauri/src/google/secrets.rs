@@ -85,9 +85,12 @@ fn system_store() -> keyring_core::Result<Arc<CredentialStore>> {
     let store: Arc<CredentialStore> = zbus_secret_service_keyring_store::Store::new()?;
     #[cfg(windows)]
     let store: Arc<CredentialStore> = windows_native_keyring_store::Store::new()?;
-    #[cfg(any(target_os = "linux", windows))]
+    // The login keychain: the other kind needs an app signed with an entitlement.
+    #[cfg(target_os = "macos")]
+    let store: Arc<CredentialStore> = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     return Ok(store);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Err(Error::NoDefaultStore)
 }
 

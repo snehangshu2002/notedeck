@@ -138,6 +138,12 @@ fn is_windows() -> bool {
         .is_some_and(|ua| ua.contains("Windows"))
 }
 
+pub fn is_mac() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().user_agent().ok())
+        .is_some_and(|ua| ua.contains("Macintosh"))
+}
+
 /// Base URL of the notefile protocol (same rule as `util.js` and `protocol::NOTEFILE_BASE`).
 pub fn notefile_base() -> &'static str {
     if is_windows() { "http://notefile.localhost/" } else { "notefile://localhost/" }

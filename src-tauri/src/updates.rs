@@ -136,6 +136,10 @@ pub fn start(app: &AppHandle) {
         status: Mutex::new(UpdateStatus { current, way: way_here(app), automatic, news, ..Default::default() }),
         ..Default::default()
     });
+    // The Mac beta is not part of the releases, so there is nothing to look for.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     // A build made for development has no releases of its own.
     #[cfg(debug_assertions)]
     if std::env::var_os("NOTEDECK_UPDATE_URL").is_none() {
@@ -426,7 +430,9 @@ pub fn update_status(updates: State<Updates>) -> UpdateStatus {
 /// "Check now". How it went is in the status.
 #[tauri::command]
 pub async fn update_check(app: AppHandle) {
-    let _ = check(&app).await;
+    if !cfg!(target_os = "macos") {
+        let _ = check(&app).await;
+    }
 }
 
 #[tauri::command]
@@ -544,6 +550,8 @@ mod tests {
         assert_eq!(way(Some(BundleType::Deb), true, false, false), UpdateWay::Manual, "repackaged for another system");
         assert_eq!(way(Some(BundleType::Msi), true, false, false), UpdateWay::Manual);
         assert_eq!(way(None, true, false, true), UpdateWay::Manual);
+        assert_eq!(way(Some(BundleType::App), true, false, false), UpdateWay::Manual);
+        assert_eq!(way(Some(BundleType::Dmg), true, false, false), UpdateWay::Manual);
         assert_eq!(way(Some(BundleType::Nsis), false, false, false), UpdateWay::Manual, "no key to check a download with");
     }
 

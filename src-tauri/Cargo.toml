@@ -64,6 +64,10 @@ gtk = "0.19"
 # The keyring (Secret Service) over D-Bus, with pure Rust crypto.
 zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The login keychain.
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"
 

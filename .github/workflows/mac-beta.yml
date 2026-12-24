@@ -1,0 +1,161 @@
+name: Mac beta (test build)
+
+# Disk images for testing on a Mac. Nothing here publishes a release: build.yml does that,
+# for Linux and Windows only.
+on:
+  push:
+    branches: [mac-beta]
+  workflow_dispatch:
+
+# The build runs other people's code (crates, actions): it gets a token that can only read.
+permissions:
+  contents: read
+
+# A newer push makes the older test build useless.
+concurrency:
+  group: mac-beta-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.chip }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both on Intel runners: GitHub often has no arm64 one free and then drops the job. The
+          # Apple Silicon programs can be built there, but not run.
+          - chip: AppleSilicon
+            target: aarch64-apple-darwin
+            arch: arm64
+            dmg: aarch64
+          - chip: Intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+            dmg: x64
+    runs-on: macos-15-intel
+    env:
+      # An installer without the co-editing relays must not be handed out (src-tauri/build.rs).
+      NOTEDECK_REQUIRE_RELAY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Actions of third parties are pinned to a commit: a tag can be moved to other code.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          # musl: the co-editing relay, a static Linux binary that the app embeds.
+          targets: ${{ matrix.target }}, wasm32-unknown-unknown, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      # Keeps the compiled packages; NoteDeck's own code is compiled every time.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-rust
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          workspaces: |
+            src-tauri
+            ui-wasm
+
+      - name: Install Tauri CLI and Trunk
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: tauri-cli@2.13.1,trunk@0.22.2
+
+      - name: Fetch Tectonic sidecar
+        run: ./scripts/fetch-tectonic.sh ${{ matrix.target }}
+
+      # No updater signature (no tauri.release.conf.json): the beta is not an update for anyone.
+      - name: Build
+        working-directory: src-tauri
+        # NoteDeck's Google client, built into the app. Without the secrets (forks) both are
+        # empty and the build works; users then enter a client of their own.
+        env:
+          NOTEDECK_GOOGLE_CLIENT_ID: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_ID }}
+          NOTEDECK_GOOGLE_CLIENT_SECRET: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_SECRET }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles app
+
+      - name: Check the app
+        working-directory: src-tauri/target/${{ matrix.target }}/release/bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          apps=(macos/*.app)
+          app="${apps[0]}"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          program=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          for name in "$program" notedeck-tectonic; do
+            bin="$app/Contents/MacOS/$name"
+            archs=$(lipo -archs "$bin")
+            echo "$name: $archs"
+            [ "$archs" = "$ARCH" ] || { echo "$name should be built for $ARCH"; exit 1; }
+            # A library from Homebrew is on this runner, but not on the tester's Mac.
+            if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local'; then echo "$name needs a library a Mac does not have"; exit 1; fi
+          done
+          if [ "$ARCH" = "$(uname -m)" ]; then "$app/Contents/MacOS/notedeck-tectonic" --version; fi
+
+      # Not by Tauri: its script mounts the image to arrange the icons, and then often can't eject
+      # it on these runners ("Resource busy").
+      - name: Make the disk image
+        working-directory: src-tauri/target/${{ matrix.target }}/release/bundle
+        env:
+          DMG_ARCH: ${{ matrix.dmg }}
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/NoteDeck.app/Contents/Info.plist)
+          mkdir -p dmg stage
+          # ditto keeps the signature intact.
+          ditto macos/NoteDeck.app stage/NoteDeck.app
+          ln -s /Applications stage/Applications
+          dmg="dmg/NoteDeck_${version}_$DMG_ARCH.dmg"
+          for try in 1 2 3 4 5; do
+            if hdiutil create -volname NoteDeck -srcfolder stage -fs HFS+ -format UDZO -ov "$dmg"; then break; fi
+            [ "$try" -lt 5 ] || { echo "the disk image could not be made"; exit 1; }
+            sleep 15
+          done
+          hdiutil verify "$dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoteDeck-mac-beta-${{ matrix.chip }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  # A job of its own: a failing test shows in the run, and the disk images are still uploaded.
+  test:
+    runs-on: macos-15-intel
+    env:
+      NOTEDECK_REQUIRE_RELAY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+      # The job's name is part of the key, so each job has a cache of its own.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-rust
+          cache-on-failure: true
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          workspaces: |
+            src-tauri
+            crates/notedeck-types
+            crates/notedeck-relay
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Test shared types
+        if: ${{ !cancelled() }}
+        working-directory: crates/notedeck-types
+        run: cargo test
+
+      - name: Test co-editing relay
+        if: ${{ !cancelled() }}
+        working-directory: crates/notedeck-relay
+        run: cargo test

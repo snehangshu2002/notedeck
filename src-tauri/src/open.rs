@@ -262,6 +262,21 @@ mod tests {
         assert!(include_str!("../../packaging/arch/PKGBUILD").lines().any(|l| l == format!("MimeType={mimes}")));
     }
 
+    /// Finder offers the same files, without making NoteDeck the program that opens them. It has no
+    /// entry for folders.
+    #[test]
+    fn finder_offers_the_same_types() {
+        let exts = |conf: &str| -> (Vec<String>, Vec<serde_json::Value>) {
+            let conf: serde_json::Value = serde_json::from_str(conf).unwrap();
+            let types = conf["bundle"]["fileAssociations"].as_array().unwrap().clone();
+            let exts = types.iter().flat_map(|t| t["ext"].as_array().unwrap()).map(|e| e.as_str().unwrap().to_string()).collect();
+            (exts, types)
+        };
+        let (mac, types) = exts(include_str!("../tauri.macos.conf.json"));
+        assert_eq!(mac, exts(include_str!("../tauri.linux.conf.json")).0);
+        assert!(types.iter().all(|t| t["rank"] == "Alternate"));
+    }
+
     #[test]
     fn the_innermost_library_that_shows_it_is_used() {
         let d = temp_dir("open").canonicalize().unwrap();

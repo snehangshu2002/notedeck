@@ -22,6 +22,8 @@ mod kernel;
 mod latex;
 mod library;
 mod links;
+#[cfg(target_os = "macos")]
+mod mac;
 mod markdown;
 mod mdlinks;
 mod meeting;
@@ -83,6 +85,9 @@ fn askpass_main() {
 }
 
 fn main() {
+    // First, while this is the only thread.
+    #[cfg(target_os = "macos")]
+    proc::add_mac_paths();
     askpass_main();
     pdftext::helper_main();
     mcp::server::main_hook();
@@ -94,6 +99,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Here and not in `setup`: Finder can ask for a file before that.
+        .manage(open::Opening::default())
         .register_asynchronous_uri_scheme_protocol("notefile", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             std::thread::spawn(move || responder.respond(protocol::handle(&app, &request)));
@@ -111,7 +118,6 @@ fn main() {
             app.manage(pyenv::PyEnvState::default());
             app.manage(collab::Collab::default());
             app.manage(unsaved::Unsaved::default());
-            app.manage(open::Opening::default());
             app.state::<open::Opening>().add(paths);
             app.manage(git::GitSync::default());
             app.manage(bulk::BulkState::default());
@@ -141,6 +147,10 @@ fn main() {
             debug_eval_hook(app.handle().clone());
             Ok(())
         });
+
+    // Tauri's own menu would close the window with Cmd+W and quit without asking about unsaved text.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac::menu).on_menu_event(mac::menu_event);
 
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::get_config,
@@ -359,6 +369,11 @@ fn main() {
     app.run(|handle, event| {
         match event {
             tauri::RunEvent::Exit => end_children(handle),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let paths = urls.iter().filter_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect();
+                desktop::opened(handle, paths);
+            }
             // Also after the computer slept, which stops timers.
             tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(true), .. } => {
                 updates::wake(handle);
