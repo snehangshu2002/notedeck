@@ -87,7 +87,7 @@ def shot_img(name, alt, lazy=True):
 
 def shell(page, *, home="", docs=False):
     """Puts the shared parts into a page. `home` is the home page as seen from this one."""
-    for part in ("theme", "icons", "nav", "foot"):
+    for part in ("theme", "icons", "nav", "foot", "count"):
         text = read(SRC / "parts" / f"{part}.html")
         if part in ("nav", "foot"):
             text = text.replace('href="{home}"', 'href="index.html"').replace("{home}", home)
@@ -268,6 +268,7 @@ def standalone(page):
     def css(m):
         text = read(DIST / m[1])
         return "<style>" + re.sub(r"url\(\.\./(fonts/[^)]+)\)", lambda u: f"url({data_uri(DIST / u[1])})", text) + "</style>"
+    page = page.replace(read(SRC / "parts/count.html").strip(), "")  # a saved copy counts no visits
     page = re.sub(r'<link rel="stylesheet" href="([^"]+)">', css, page)
     page = re.sub(r'<script src="([^"]+)"></script>', lambda m: "<script>" + read(DIST / m[1]) + "</script>", page)
     page = re.sub(r'(src|href)="(img/[^"]+)"', lambda m: f'{m[1]}="{data_uri(DIST / m[2])}"', page)
@@ -275,7 +276,7 @@ def standalone(page):
     page = re.sub(r'<button class="icon-btn menu-btn".*?</button>', "", page, flags=re.S)
     page = re.sub(r'<footer class="foot">.*?</footer>', "", page, flags=re.S)
     page = page.replace('href="index.html#download"', f'href="{REPO}/releases/latest"').replace('href="index.html"', 'href="#main"')
-    assert "index.html" not in page
+    assert "index.html" not in page and "goatcounter" not in page
     return page
 
 

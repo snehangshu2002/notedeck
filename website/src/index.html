@@ -134,7 +134,8 @@
 <section class="section wrap" id="privacy">
   <div class="head reveal"><span class="stamp">06 · Privacy</span>
     <h2>Your files stay <em class="serif">yours.</em></h2>
-    <p>NoteDeck needs no account and no cloud. It goes online to check for new versions, which you can turn off, and for something you use, such as Git, SSH, Google sync or a LaTeX package.</p></div>
+    <p>NoteDeck needs no account and no cloud. It goes online to check for new versions, which you can turn off, and for something you use, such as Git, SSH, Google sync or a LaTeX package.</p>
+    <p class="fine">This website counts visits and download clicks with <a href="https://www.goatcounter.com">GoatCounter</a>, without cookies. The app has no such counter.</p></div>
   <div class="grid3">
     <article class="card tilt lift reveal"><p class="num">A / Open formats</p><h3>Plain files, plain folders</h3><p>Nothing is locked in a database. Keep using your other editors, Git or backups on the same folder.</p></article>
     <article class="card tilt lift reveal" style="--d:80ms"><p class="num">B / Safe saving</p><h3>It asks before overwriting</h3><p>If a file changed on disk while you were editing, you can compare, load the other version or keep yours.</p></article>
@@ -170,17 +171,17 @@
   <div class="dl-pick"><div class="os-switch" role="group" aria-label="Your computer"><button type="button" data-os-pick="windows">Windows</button><button type="button" data-os-pick="linux">Linux</button></div></div>
   <div class="dl-cards">
     <article class="card dl" data-for="windows"><h3>Windows</h3><p>Windows 10 and 11, 64-bit</p>
-      <a class="btn btn-accent" href="<!--EXE-->"><svg aria-hidden="true"><use href="#i-down"/></svg>Download for Windows</a>
-      <ul><li><a href="<!--EXE-->"><code>x64-setup.exe</code></a> Recommended</li><li><a href="<!--MSI-->"><code>x64_en-US.msi</code></a> For managed installs</li></ul>
+      <a class="btn btn-accent" href="<!--EXE-->" data-goatcounter-click="download-windows-exe" data-goatcounter-title="Download: Windows setup"><svg aria-hidden="true"><use href="#i-down"/></svg>Download for Windows</a>
+      <ul><li><a href="<!--EXE-->" data-goatcounter-click="download-windows-exe" data-goatcounter-title="Download: Windows setup"><code>x64-setup.exe</code></a> Recommended</li><li><a href="<!--MSI-->" data-goatcounter-click="download-windows-msi" data-goatcounter-title="Download: Windows msi"><code>x64_en-US.msi</code></a> For managed installs</li></ul>
       <p class="fine">The installers aren't code-signed yet, so SmartScreen may warn you. Choose <b>More info</b>, then <b>Run anyway</b>.</p></article>
     <article class="card dl" data-for="linux"><h3>Linux</h3><p>64-bit</p>
-      <a class="btn btn-accent" href="<!--DEB-->"><svg aria-hidden="true"><use href="#i-down"/></svg>Download for Linux</a>
-      <ul><li><a href="<!--DEB-->"><code>amd64.deb</code></a> Debian, Ubuntu, Mint</li><li><a href="<!--APPIMAGE-->"><code>amd64.AppImage</code></a> Other distributions from about 2024 on</li></ul>
+      <a class="btn btn-accent" href="<!--DEB-->" data-goatcounter-click="download-linux-deb" data-goatcounter-title="Download: Linux deb"><svg aria-hidden="true"><use href="#i-down"/></svg>Download for Linux</a>
+      <ul><li><a href="<!--DEB-->" data-goatcounter-click="download-linux-deb" data-goatcounter-title="Download: Linux deb"><code>amd64.deb</code></a> Debian, Ubuntu, Mint</li><li><a href="<!--APPIMAGE-->" data-goatcounter-click="download-linux-appimage" data-goatcounter-title="Download: Linux AppImage"><code>amd64.AppImage</code></a> Other distributions from about 2024 on</li></ul>
       <div class="apt"><p><b>Ubuntu 24.04+, Debian 13+ and Mint:</b> or install with apt, and get updates with <code>apt upgrade</code>.</p>
-        <div class="cmd"><button class="copy" type="button" data-copy="apt-cmd" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd"><!--APT--></code></pre></div></div>
+        <div class="cmd"><button class="copy" type="button" data-copy="apt-cmd" data-goatcounter-click="copy-apt" data-goatcounter-title="Copy the apt commands" aria-label="Copy the apt commands">Copy</button><pre tabindex="0" aria-label="apt commands"><code id="apt-cmd"><!--APT--></code></pre></div></div>
       <p class="fine">Make the AppImage executable before you run it, or install the .deb with <code>sudo apt install ./file.deb</code>.</p></article>
   </div>
-  <p class="fine dl-all"><a href="update.html">What is new in this version</a> · <a href="https://github.com/snehangshu2002/notedeck/releases">All versions and files</a></p>
+  <p class="fine dl-all"><a href="update.html">What is new in this version</a> · <a href="https://github.com/snehangshu2002/notedeck/releases" data-goatcounter-click="releases-page" data-goatcounter-title="All versions and files">All versions and files</a></p>
 </section>
 
 <section class="section wrap" id="faq">
@@ -195,5 +196,6 @@
 <!--FOOT-->
 <script src="js/site.js"></script>
 <script src="js/home.js"></script>
+<!--COUNT-->
 </body>
 </html>
