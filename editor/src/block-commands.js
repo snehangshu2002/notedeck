@@ -12,7 +12,7 @@ import { isolateHistory } from '@codemirror/commands';
 import { EditorState } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
 import { GFM } from '@lezer/markdown';
-import { blockInfo, titleLineNumber } from './page-mode.js';
+import { blockInfo, itemInfo, titleLineNumber } from './page-mode.js';
 import { colorWrappers } from './formats.js';
 import { toggleAt, toggleOpening } from './toggles.js';
 import { blockOfLine, firstBodyLine, isVerbatim, nextText, prevText, sibling, wholeBlocks } from './blocks.js';
@@ -154,7 +154,7 @@ function renumber(state, lines, touched) {
       : Number(ORDERED_RE.exec(lines[run[0]].text)[2]);
     // Moved right under the text of another item, only `1.` starts a list.
     const first = run[0];
-    if (touched.has(lines[first]) && indentOf(lines[first].text) > 0 && !blank(lines[first - 1])) number = 1;
+    if (first > 0 && touched.has(lines[first]) && indentOf(lines[first].text) > 0 && !blank(lines[first - 1])) number = 1;
     for (const i of run) {
       const m = ORDERED_RE.exec(lines[i].text);
       if (Number(m[2]) !== number) {
@@ -205,7 +205,7 @@ const nextTextIndex = (lines, i) => {
 
 /** Takes lines `a`..`b` (indexes) out, with one of the blank runs beside them. */
 function take(state, lines, a, b, touched) {
-  const first = firstBodyLine(state.doc) - 1;
+  const first = firstBodyLine(state) - 1;
   const p = lastText(lines, a - 1, first);
   const n = nextTextIndex(lines, b + 1);
   const before = a - 1 - Math.max(p, first - 1);
@@ -245,7 +245,7 @@ function looseAt(state, n) {
   const { doc } = state;
   const block = blockOfLine(state, n);
   if (block?.type !== 'item') return false;
-  const prev = prevText(doc, block.first - 1);
+  const prev = prevText(state, block.first - 1);
   if (prev && prev < block.first - 1 && oneList(blockOfLine(state, prev), block)) return true;
   const next = nextText(doc, block.last + 1);
   return Boolean(next && next > block.last + 1 && oneList(block, blockOfLine(state, next)));
@@ -272,7 +272,7 @@ function goesOnNumbers(lines, last, text) {
 
 /** Puts `block` (lines, with `kind` on the first and last) in before index `at`, or at the end. */
 function put(state, lines, at, block) {
-  const first = firstBodyLine(state.doc) - 1;
+  const first = firstBodyLine(state) - 1;
   const end = at >= lines.length;
   const p = lastText(lines, Math.min(at, lines.length) - 1, first);
   const n = end ? -1 : nextTextIndex(lines, at);
@@ -350,11 +350,15 @@ function spec(state, lines, touched, userEvent, at, count) {
 
 /** The lines the commands may act on: never the title or the front matter. */
 function movable(state, first, last) {
-  const title = titleLineNumber(state.doc);
-  const low = Math.max(firstBodyLine(state.doc), title ? title + 1 : 1);
+  const title = titleLineNumber(state);
+  const low = Math.max(firstBodyLine(state), title ? title + 1 : 1);
   if (last < low) return null;
   if (first < low) first = nextText(state.doc, low) ?? low;
-  return first <= last ? wholeBlocks(state, first, last) : null;
+  if (first > last) return null;
+  const range = wholeBlocks(state, first, last);
+  // Lines that only separate two blocks are not the start of a range.
+  while (range.first <= range.last && !blockOfLine(state, range.first)) range.first++;
+  return range.first <= range.last ? range : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +378,7 @@ export function deleteBlocks(state, first, last) {
   const doc = state.changes(out.changes).apply(state.doc);
   let n = 0;
   for (let i = 0; i < lines.length && i < range.first - 1; i++) {
-    if (!blank(lines[i]) && i + 1 >= firstBodyLine(doc)) n = i + 1;
+    if (!blank(lines[i]) && i + 1 >= firstBodyLine({ doc, facet: (f) => state.facet(f) })) n = i + 1;
   }
   n ||= Math.min(doc.lines, range.first);
   const line = doc.line(n);
@@ -402,8 +406,8 @@ export function moveBlocks(state, first, last, { before = null, indent = null } 
   if (!range) return null;
   const { doc } = state;
   if (blockOfLine(state, range.first)?.type === 'empty' && range.first === range.last) return null;
-  const title = titleLineNumber(doc);
-  if (before !== null) before = nextText(doc, Math.max(before, title ? title + 1 : firstBodyLine(doc)));
+  const title = titleLineNumber(state);
+  if (before !== null) before = nextText(doc, Math.max(before, title ? title + 1 : firstBodyLine(state)));
   // Nothing goes between the tags of a toggle: before its title is before all of it.
   const into = before !== null && toggleAt(doc, before);
   if (into && before <= into.sum) before = into.open;
@@ -417,7 +421,9 @@ export function moveBlocks(state, first, last, { before = null, indent = null } 
   if (above && (above < range.first || above > range.last) && unclosedFence(state, above)) return null;
   if (before !== null && unclosedFence(state, range.last)) return null;
 
-  const kinds = [blockOfLine(state, range.first), blockOfLine(state, lastTextLine(doc, range.last))];
+  // The last block of the range; a range of empty lines is all one kind.
+  const tail = blockOfLine(state, Math.max(range.first, lastTextLine(doc, range.last) ?? range.first));
+  const kinds = [blockOfLine(state, range.first), tail ?? blockOfLine(state, range.first)];
   const lines = linesOf(state);
   const touched = new Set();
   let block = take(state, lines, range.first - 1, range.last - 1, touched).map((l) => ({ ...l, src: null }));
@@ -500,7 +506,7 @@ export function insertEmpty(state, n, above = false) {
   if (state.readOnly) return null;
   const block = blockOfLine(state, n);
   if (!block) return null;
-  if (block.type === 'empty' || (block.type === 'item' && blockInfo(state.doc.line(block.first).text).contentFrom === state.doc.line(block.first).length)) {
+  if (block.type === 'empty' || (block.type === 'item' && itemInfo(state.doc.line(block.first).text).contentFrom === state.doc.line(block.first).length)) {
     const line = state.doc.line(block.first);
     return { selection: EditorSelection.cursor(line.to), scrollIntoView: true, userEvent: 'select' };
   }
@@ -509,7 +515,7 @@ export function insertEmpty(state, n, above = false) {
   const lines = linesOf(state);
   let text = '';
   if (block.type === 'item') {
-    const info = blockInfo(state.doc.line(block.first).text);
+    const info = itemInfo(state.doc.line(block.first).text);
     const marker = info.type === 'ordered' ? `${above ? info.number : info.number + 1}${info.delimiter}` : markerOf(info);
     text = `${info.indent}${marker} ${info.type === 'task' ? '[ ] ' : ''}`;
   }
@@ -519,7 +525,7 @@ export function insertEmpty(state, n, above = false) {
     put(state, lines, at, [added]);
   } else {
     // An empty paragraph: a blank line of its own, between the ones that separate.
-    const first = firstBodyLine(state.doc) - 1;
+    const first = firstBodyLine(state) - 1;
     const p = lastText(lines, at - 1, first);
     const next = nextTextIndex(lines, at);
     const start = p < 0 ? first : p + 1;
@@ -543,6 +549,16 @@ export function insertEmpty(state, n, above = false) {
 // ---------------------------------------------------------------------------
 // Turn into
 // ---------------------------------------------------------------------------
+
+/** Blocks whose text a click below them goes on with. */
+const TEXT_BLOCKS = new Set(['paragraph', 'heading', 'item', 'quote', 'empty']);
+
+/** An empty paragraph at the end of a page that ends with a table, columns or the like. */
+export function insertAtEnd(state) {
+  const n = state.readOnly ? null : prevText(state, state.doc.lines);
+  const block = n && n >= firstBodyLine(state) ? blockOfLine(state, n) : null;
+  return !block || TEXT_BLOCKS.has(block.type) ? null : insertEmpty(state, block.first);
+}
 
 export const TURN_KINDS = [
   ['text', 'Text'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['h4', 'Heading 4'],
@@ -585,7 +601,7 @@ function contentOf(state, block) {
     if (/^ {0,3}#/.test(head)) body = [head.replace(/^ {0,3}#{1,6}[ \t]*/, '').replace(/[ \t]+#+[ \t]*$/, '')];
     else body = lines.slice(0, -1).map((t) => t.trim());
   } else if (block.type === 'item') {
-    const info = blockInfo(head);
+    const info = itemInfo(head);
     const column = info.indent.length + markerOf(info).length + 1;
     let split = 1;
     while (split < lines.length && (blockOfLine(state, block.first + split)?.depth ?? 0) <= block.depth) split++;
@@ -653,7 +669,7 @@ function turned(state, block, kind) {
   if (block.type === 'color') return turnedInside(state, block, kind, lines);
   if (block.type === 'item' && isList(kind)) {
     // Another list marker: only the marker changes, and what is inside follows it.
-    const info = blockInfo(lines[0]);
+    const info = itemInfo(lines[0]);
     const marker = kind === 'number' ? '1.' : /^[-*+]$/.test(markerOf(info)) ? markerOf(info) : '-';
     const delta = marker.length - markerOf(info).length;
     const head = `${info.indent}${marker} ${kind === 'todo' ? '[ ] ' : ''}${lines[0].slice(info.contentFrom)}`;
@@ -709,7 +725,7 @@ export function turnInto(state, first, last, kind) {
     lines.splice(at, count, ...added);
     grown += added.length - count;
     added.forEach((l) => touched.add(l));
-    const first0 = firstBodyLine(state.doc) - 1;
+    const first0 = firstBodyLine(state) - 1;
     // Several blocks made into list items make one list.
     if (isList(kind) && previous) {
       const p = lastText(lines, at - 1, first0);
@@ -759,8 +775,8 @@ export function dropPlace(state, range, before, level = 0) {
     }
     return { before, indent: head.indent, level: 0 };
   }
-  let n = prevText(doc, (before ?? doc.lines + 1) - 1);
-  if (n !== null && n >= range.first && n <= range.last) n = prevText(doc, range.first - 1);
+  let n = prevText(state, (before ?? doc.lines + 1) - 1);
+  if (n !== null && n >= range.first && n <= range.last) n = prevText(state, range.first - 1);
   const above = n !== null ? blockOfLine(state, n) : null;
   const below = before !== null ? blockOfLine(state, before) : null;
   const min = below?.type === 'item' ? below.depth : 0;
@@ -771,7 +787,7 @@ export function dropPlace(state, range, before, level = 0) {
     let item = above;
     while (item.depth > level) item = blockOfLine(state, item.parent);
     indent = item.indent;
-    if (level > above.depth) indent += ' '.repeat(markerOf(blockInfo(doc.line(above.first).text)).length + 1);
+    if (level > above.depth) indent += ' '.repeat(markerOf(itemInfo(doc.line(above.first).text)).length + 1);
   }
   return { before, indent, level };
 }

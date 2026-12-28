@@ -80,6 +80,11 @@ import { blockSelectExtension } from './block-select.js';
 import { blockGutterExtension } from './block-gutter.js';
 import { pageTableExtension, tableContext } from './table-view.js';
 import { openLines, restoreOpen } from './toggles.js';
+import { paneEditors, paneExtension, paneLineAt, paneLineTop, paneStats, paneTarget, place, setTab, slotAt } from './panes.js';
+import { paneAt } from './containers.js';
+import { fragmentFacet } from './fragment.js';
+import { dragHost } from './block-gutter.js';
+import { dropPlan } from './drop.js';
 import { pageBackspace, pageEnter, pageInput } from './page-mode.js';
 import { latexCompletion } from './latex-complete.js';
 import { startCollab } from './collab.js';
@@ -289,6 +294,9 @@ export function create(container, options = {}) {
   container.innerHTML = '';
   container.appendChild(hostEl);
 
+  // The co-editing session, once there is one; the editors of columns and tabs ask for it.
+  let collab = null;
+
   const langCompartment = new Compartment();
   const themeCompartment = new Compartment();
   const wrapCompartment = new Compartment();
@@ -302,7 +310,9 @@ export function create(container, options = {}) {
   function buildPageExtension() {
     if (!pageActive()) return [];
     // Picked blocks come first: they take the arrows, Enter and Backspace over.
-    return [blockSelectExtension, blockGutterExtension, pageFormatKeymap,
+    return [paneExtension({ extensions: paneExtensions, presence: () => collab?.presence ?? null }),
+      dragHost.of({ note: () => view, drop: dropPlan }),
+      blockSelectExtension, blockGutterExtension, pageFormatKeymap,
       pageTableExtension,
       tableContext.of(cellContext),
       createSelectionBubbleExtension(() => currentMode, pageToolbar), pageExtension({
@@ -336,13 +346,50 @@ export function create(container, options = {}) {
     },
     queryLinks: callbacks.onQueryLinks,
   });
-  const pageSources = [wikilinkSource, createPageSlashSource(pageContext), createMentionSource(pageContext), emojiSource];
+  const menuSources = [wikilinkSource, createPageSlashSource(pageContext), createMentionSource(pageContext), emojiSource];
+  // The note sees what is typed in a column or tab too; only the pane's editor offers its menus.
+  const pageSources = menuSources.map((source) => (c) => (
+    !c.state.facet(fragmentFacet) && paneAt(c.state.doc, c.pos) ? null : source(c)));
   /** What the editor of a table cell shares with the page. */
   const cellContext = () => ({
     baseUrl: () => baseUrl,
     openLink: callbacks.onOpenLink,
     sources: [wikilinkSource, createMentionSource(pageContext), emojiSource],
     extensions: (main) => [pageFormatKeymap, createSelectionBubbleExtension(() => currentMode, pageToolbar, main)],
+  });
+
+  /** What the editor of a column or tab is made of: the page's editor, without title and front
+   *  matter. `main` is the note's. */
+  const paneExtensions = (main) => [
+    dragHost.of({ note: () => main, drop: dropPlan }),
+    paneEvents,
+    drawSelection(),
+    highlightSelectionMatches(),
+    closeBrackets(),
+    EditorView.lineWrapping,
+    buildThemeExtension(currentTheme),
+    markdown({ extensions: [GFM] }),
+    autocompletion({ override: menuSources, activateOnTyping: true, closeOnBlur: true, ...pageCompletionConfig }),
+    blockSelectExtension,
+    blockGutterExtension,
+    pageFormatKeymap,
+    pageTableExtension,
+    tableContext.of(cellContext),
+    createSelectionBubbleExtension(() => currentMode, pageToolbar, main),
+    pageExtension(),
+    createLivePreviewExtension(true, previewContext),
+    createWikilinkClickExtension(() => callbacks.onOpenLink, () => currentMode),
+    keymap.of([...formatKeymap(isMarkdown), ...closeBracketsKeymap, ...defaultKeymap, ...completionKeymap]),
+  ];
+
+  const previewContext = () => ({
+    onStageHtml: callbacks.onStageHtml,
+    onReleaseHtml: callbacks.onReleaseHtml,
+    onStageDiagram: callbacks.onStageDiagram,
+    onDiagram: callbacks.onDiagram,
+    onEmbed: callbacks.onEmbed,
+    baseUrl,
+    crumbs,
   });
 
   function buildAutocompleteExtension(mode) {
@@ -436,7 +483,8 @@ export function create(container, options = {}) {
         callbacks.onChange(update.state.doc.toString());
       }
     }
-    if (options.collab && (update.selectionSet || update.focusChanged) && update.view.hasFocus) {
+    if (options.collab && (update.selectionSet || update.focusChanged)
+      && (update.view.hasFocus || (pageActive() && paneTarget(update.state)))) {
       // Tell the presence bar where this cursor is, so others can jump to it.
       if (cursorTimer) clearTimeout(cursorTimer);
       cursorTimer = setTimeout(() => {
@@ -517,13 +565,48 @@ export function create(container, options = {}) {
   let scrollFrame = null;
   /** Line at the top of the editor, with the part of it that is scrolled away. */
   function topLine() {
-    const y = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
+    const top = view.scrollDOM.getBoundingClientRect().top;
+    const y = top - view.documentTop;
     if (y <= 0) return 1;
     const block = view.lineBlockAtHeight(y);
+    // In columns and tabs, by the lines of the pane that is there.
+    const inside = pageActive() && paneLineAt(view, block.from, top);
+    if (inside) return inside;
     const first = view.state.doc.lineAt(block.from).number;
     const last = view.state.doc.lineAt(block.to).number;
     return first + Math.min(0.99, Math.max(0, (y - block.top) / (block.height || 1))) * (last - first + 1);
   }
+
+  /** A paste in `editor`; pictures are put in through the note, `main`, which saves them. */
+  function paste(e, editor, main) {
+    if (!isMarkdown() || editor.state.readOnly || !e.clipboardData) return false;
+    const files = [...e.clipboardData.files].filter((f) => /^image\/(png|jpeg|gif|webp|bmp|svg\+xml)$/.test(f.type));
+    const text = e.clipboardData.getData('text/plain');
+    if (files.length && !text && typeof callbacks.onPasteImage === 'function') {
+      e.preventDefault();
+      pasteImages(main, files);
+      return true;
+    }
+    // An address pasted over selected text makes that text a link.
+    const sel = editor.state.selection.main;
+    if (!sel.empty && /^https?:\/\/\S+$/i.test(text.trim())) {
+      const label = editor.state.sliceDoc(sel.from, sel.to);
+      if (!/[\n[\]]|^https?:/.test(label)) {
+        e.preventDefault();
+        editor.dispatch({ ...editor.state.replaceSelection(`[${label}](${text.trim()})`), userEvent: 'input.paste' });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const paneEvents = EditorView.domEventHandlers({
+    dragstart(e) {
+      e.preventDefault();
+      return true;
+    },
+    paste: (e, editor) => paste(e, editor, view),
+  });
 
   const domEvents = EditorView.domEventHandlers({
     // Disable HTML5 drag-and-drop inside the editor content.
@@ -531,27 +614,7 @@ export function create(container, options = {}) {
       e.preventDefault();
       return true;
     },
-    paste(e, view) {
-      if (!isMarkdown() || view.state.readOnly || !e.clipboardData) return false;
-      const files = [...e.clipboardData.files].filter((f) => /^image\/(png|jpeg|gif|webp|bmp|svg\+xml)$/.test(f.type));
-      const text = e.clipboardData.getData('text/plain');
-      if (files.length && !text && typeof callbacks.onPasteImage === 'function') {
-        e.preventDefault();
-        pasteImages(view, files);
-        return true;
-      }
-      // An address pasted over selected text makes that text a link.
-      const sel = view.state.selection.main;
-      if (!sel.empty && /^https?:\/\/\S+$/i.test(text.trim())) {
-        const label = view.state.sliceDoc(sel.from, sel.to);
-        if (!/[\n[\]]|^https?:/.test(label)) {
-          e.preventDefault();
-          view.dispatch(view.state.replaceSelection(`[${label}](${text.trim()})`));
-          return true;
-        }
-      }
-      return false;
-    },
+    paste: (e, editor) => paste(e, editor, editor),
     dblclick(e, view) {
       if (typeof callbacks.onLineClick !== 'function') return false;
       const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -596,15 +659,7 @@ export function create(container, options = {}) {
       autocompleteCompartment.of(buildAutocompleteExtension(currentMode)),
       // After the completion keys, which take Enter and the arrows while the menu is open.
       pageCompartment.of([]),
-      createLivePreviewExtension(currentMode === 'live', () => ({
-        onStageHtml: callbacks.onStageHtml,
-        onReleaseHtml: callbacks.onReleaseHtml,
-        onStageDiagram: callbacks.onStageDiagram,
-        onDiagram: callbacks.onDiagram,
-        onEmbed: callbacks.onEmbed,
-        baseUrl,
-        crumbs,
-      })),
+      createLivePreviewExtension(currentMode === 'live', previewContext),
       createSelectionBubbleExtension(() => currentMode),
       createWikilinkClickExtension(() => callbacks.onOpenLink, () => currentMode),
       revealLineField,
@@ -638,7 +693,6 @@ export function create(container, options = {}) {
   }, { passive: true });
 
   // Files of SSH libraries are edited together with everyone who has them open.
-  let collab = null;
   if (options.collab && !options.readOnly) {
     try {
       collab = startCollab(view, {
@@ -655,6 +709,11 @@ export function create(container, options = {}) {
   }
 
   const handle = {
+    /** The editors of the columns and tabs on screen, and counters, for tests. */
+    paneEditors: () => paneEditors(view),
+    paneStats,
+    view,
+
     getValue() {
       return view.state.doc.toString();
     },
@@ -742,6 +801,10 @@ export function create(container, options = {}) {
     beginInsert(x, y) {
       const box = view.dom.getBoundingClientRect();
       const inside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      // Over a column or tab: the place in its text.
+      const slot = inside && pageActive() ? slotAt(view, x, y) : null;
+      const pane = slot && place(view, slot)?.pane;
+      if (pane) return beginInsert(pane.from + slot.mount().posAtCoords({ x, y }, false));
       return beginInsert(inside ? view.posAtCoords({ x, y }, false) : view.state.selection.main.head);
     },
 
@@ -818,6 +881,23 @@ export function create(container, options = {}) {
       const pos = view.state.doc.line(n).from;
       if (line <= 1) {
         view.scrollDOM.scrollTop = 0;
+        return;
+      }
+      // In a column or tab: the block first, then the line inside it once it is drawn.
+      const inside = pageActive() && paneAt(view.state.doc, pos);
+      if (inside) {
+        view.dispatch({
+          effects: [EditorView.scrollIntoView(pos, { y: 'start', yMargin: 0 }),
+            ...(inside.block.type === 'tabs' ? [setTab.of({ pos: inside.block.from, index: inside.index })] : [])],
+        });
+        const settle = (tries) => requestAnimationFrame(() => {
+          if (destroyed) return;
+          const top = paneLineTop(view, n);
+          if (top !== null) view.scrollDOM.scrollTop += top - view.scrollDOM.getBoundingClientRect().top;
+          quietScroll = performance.now() + 150;
+          if (tries) settle(tries - 1);
+        });
+        settle(2);
         return;
       }
       view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 0 }) });

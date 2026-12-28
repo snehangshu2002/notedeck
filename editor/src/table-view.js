@@ -85,7 +85,7 @@ function change(view, table, command, cell) {
 function leave(view, table, dir) {
   const { doc } = view.state;
   if (dir < 0) {
-    const m = prevText(doc, table.first - 1);
+    const m = prevText(view.state, table.first - 1);
     if (!m) return;
     const other = tableAround(doc, m);
     const pos = other ? cellPos(doc, other, other.last - other.first - 1, 0, true) : doc.line(m).to;
@@ -598,10 +598,10 @@ function drawCell(td, view) {
 }
 
 /** A small menu looking like the app's context menu. */
-function popup(view, anchor, items) {
+export function popup(view, anchor, items, label = 'Table') {
   const menu = element('div', 'ctx-menu nd-table-menu');
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'Table');
+  menu.setAttribute('aria-label', label);
   const close = () => {
     window.removeEventListener('pointerdown', outside, true);
     window.removeEventListener('blur', close);

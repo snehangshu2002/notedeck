@@ -15,6 +15,7 @@ import * as decoding from 'lib0/decoding';
 import { EditorState, Prec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { undoBoundary } from './block-commands.js';
+import { paneRefresh } from './panes.js';
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -297,7 +298,42 @@ export function startCollab(view, opts) {
     }
   })();
 
+  /** For the editors of columns and tabs, which are not the editor this binds. */
+  const presence = {
+    /** The others' cursors, as places of the text. */
+    cursors() {
+      const out = [];
+      if (!attached || destroyed) return out;
+      for (const [id, st] of awareness.getStates()) {
+        if (id === ydoc.clientID || !st?.cursor?.anchor || !st.cursor.head) continue;
+        const anchor = Y.createAbsolutePositionFromRelativePosition(st.cursor.anchor, ydoc);
+        const head = Y.createAbsolutePositionFromRelativePosition(st.cursor.head, ydoc);
+        if (!anchor || !head || anchor.type !== ytext || head.type !== ytext) continue;
+        out.push({ anchor: anchor.index, head: head.index, color: st.user?.color ?? COLORS[0], name: st.user?.name ?? '' });
+      }
+      return out;
+    },
+    setCursor(anchor, head) {
+      if (!attached || destroyed || anchor > ytext.length || head > ytext.length) return;
+      awareness.setLocalStateField('cursor', {
+        anchor: Y.createRelativePositionFromTypeIndex(ytext, anchor),
+        head: Y.createRelativePositionFromTypeIndex(ytext, head),
+      });
+    },
+  };
+  // The panes draw the others' cursors again when they move.
+  let queued = false;
+  awareness.on('change', ({ added, updated, removed }) => {
+    if (queued || !added.concat(updated, removed).some((id) => id !== ydoc.clientID)) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (!destroyed) view.dispatch({ effects: paneRefresh.of(null) });
+    });
+  });
+
   return {
+    presence,
     destroy() {
       if (destroyed) return;
       awarenessProtocol.removeAwarenessStates(awareness, [ydoc.clientID], 'local');

@@ -22,6 +22,7 @@ import {
 import { blockEdit } from './block-commands.js';
 import { analyze } from './inline.js';
 import { tableBackspace, tableDelete, tableStep } from './table-nav.js';
+import { fragmentFacet } from './fragment.js';
 
 export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
 
@@ -47,9 +48,10 @@ const SPAN_MARKS = {
 // What is where
 // ---------------------------------------------------------------------------
 
-/** The front matter of `doc`: `to` is the end of its closing line, `bodyFrom` where text starts. */
-export function frontMatter(doc) {
-  if (!/^\uFEFF?---\s*$/.test(doc.line(1).text)) return null;
+/** The front matter of a note: `to` is the end of its closing line, `bodyFrom` where text starts. */
+export function frontMatter(state) {
+  const { doc } = state;
+  if (state.facet(fragmentFacet) || !/^\uFEFF?---\s*$/.test(doc.line(1).text)) return null;
   for (let n = 2; n <= Math.min(doc.lines, 200); n++) {
     const line = doc.line(n);
     if (!/^(---|\.\.\.)\s*$/.test(line.text)) continue;
@@ -60,7 +62,7 @@ export function frontMatter(doc) {
   return null;
 }
 
-const bodyStart = (doc) => frontMatter(doc)?.bodyFrom ?? 0;
+const bodyStart = (state) => frontMatter(state)?.bodyFrom ?? 0;
 
 /** The block a line is: its kind and where its text starts (`contentFrom`, within the line). */
 export function blockInfo(text) {
@@ -85,6 +87,24 @@ export function blockInfo(text) {
     };
   }
   return { type: quote ? 'quote' : 'paragraph', quote, contentFrom: quote.length };
+}
+
+/**
+ * The marker of a line that the syntax tree has as a list item. Markdown also takes a marker with
+ * nothing after it (`*`, `1.`), which `blockInfo` leaves as text while it is being typed. Always
+ * answers with an item, so that commands on blocks never meet one without a marker.
+ */
+export function itemInfo(text) {
+  const info = blockInfo(text);
+  if (LIST_TYPES.has(info.type)) return info;
+  const quote = QUOTE_RE.exec(text)?.[0] ?? '';
+  const [all, indent, marker = '', number, delimiter] = /^([ \t]*)([-*+]|(\d{1,9})([.)]))?[ \t]*/.exec(text.slice(quote.length));
+  return {
+    type: number === undefined ? 'bullet' : 'ordered', quote, indent,
+    marker: number === undefined ? marker || '-' : undefined,
+    number: number === undefined ? undefined : Number(number), delimiter,
+    contentFrom: quote.length + all.length,
+  };
 }
 
 const treeTo = (state, pos) => ensureSyntaxTree(state, pos, 100) ?? syntaxTree(state);
@@ -116,8 +136,10 @@ export function isCalloutLine(doc, lineNo) {
 }
 
 /** The number of the title line: the first text of the page, when it is a level 1 heading. */
-export function titleLineNumber(doc) {
-  const fm = frontMatter(doc);
+export function titleLineNumber(state) {
+  if (state.facet(fragmentFacet)) return 0;
+  const { doc } = state;
+  const fm = frontMatter(state);
   for (let n = fm ? fm.last + 1 : 1; n <= doc.lines; n++) {
     const text = doc.line(n).text;
     if (!text.trim()) continue;
@@ -126,17 +148,18 @@ export function titleLineNumber(doc) {
   return 0;
 }
 
-export function titleText(doc) {
-  const n = titleLineNumber(doc);
-  return n ? doc.line(n).text.slice(1).replace(/[ \t]+#+[ \t]*$/, '').trim() : '';
+export function titleText(state) {
+  const n = titleLineNumber(state);
+  return n ? state.doc.line(n).text.slice(1).replace(/[ \t]+#+[ \t]*$/, '').trim() : '';
 }
 
 /** A blank line that only keeps two blocks apart. Of a longer run, the ones between the first
  *  and the last are empty paragraphs. Lines of code are the caller's to leave out. */
-export function isGapLine(doc, n) {
+export function isGapLine(state, n) {
+  const { doc } = state;
   const blank = (m) => !doc.line(m).text.trim();
   if (!blank(n)) return false;
-  const fm = frontMatter(doc);
+  const fm = frontMatter(state);
   const low = fm ? fm.last + 1 : 1;
   if (n < low) return false;
   if (n === low) return fm !== null && n < doc.lines;
@@ -146,9 +169,9 @@ export function isGapLine(doc, n) {
 /** Where the cursor goes when a page is opened. */
 export function initialCursor(state) {
   const { doc } = state;
-  const title = titleLineNumber(doc);
+  const title = titleLineNumber(state);
   if (title) return doc.line(title).to;
-  let n = doc.lineAt(bodyStart(doc)).number;
+  let n = doc.lineAt(bodyStart(state)).number;
   while (n < doc.lines && !doc.line(n).text.trim()) n++;
   const line = doc.line(n);
   return line.from + blockInfo(line.text).contentFrom;
@@ -297,7 +320,7 @@ export function isPictureLine(state, lineNo) {
 function neighbour(state, n, dir) {
   const { doc } = state;
   for (let m = n + dir, i = 0; i < 2 && m >= 1 && m <= doc.lines; m += dir, i++) {
-    if (doc.line(m).from < bodyStart(doc)) return null;
+    if (doc.line(m).from < bodyStart(state)) return null;
     if (doc.line(m).text.trim()) return doc.line(m);
   }
   return null;
@@ -311,7 +334,7 @@ function removePicture(state, line, picture, forward) {
   if (!isPictureLine(state, line.number)) {
     return edit(change(picture.from, picture.to), picture.from, forward ? 'delete.forward' : 'delete');
   }
-  const body = bodyStart(doc);
+  const body = bodyStart(state);
   let above = line.number - 1;
   if (above >= 2 && !doc.line(above).text.trim()) above--;
   if (above >= 1 && doc.line(above).from >= body) {
@@ -390,7 +413,7 @@ function isPlainText(state, lineNo) {
 /** Whether a paragraph right after this line would become part of it. */
 function takesLazyText(state, lineNo) {
   const line = state.doc.line(lineNo);
-  if (line.from < bodyStart(state.doc) || isBlank(line)) return false;
+  if (line.from < bodyStart(state) || isBlank(line)) return false;
   const { type } = blockInfo(line.text);
   return type !== 'heading' && type !== 'hr' && !isRawLine(state, lineNo);
 }
@@ -469,7 +492,9 @@ function deleteChar(state, spans, a, b, cursorAfter) {
       }
     }
   }
-  return text ? edit(change(a, b), cursorAfter ?? a, 'delete') : null;
+  // The cursor keeps its place in what is left, also where marks before it go too.
+  const at = cursorAfter ?? a;
+  return text ? edit(change(a, b), at <= a ? at : Math.max(a, at - (b - a)), 'delete') : null;
 }
 
 /** `from`..`to` as deletions that keep half-selected pairs of marks whole. */
@@ -519,7 +544,7 @@ export function cleanDelete(state, from, to) {
 
 function deleteSelection(state) {
   const { from, to } = state.selection.main;
-  if (from < bodyStart(state.doc)) return NOTHING;
+  if (from < bodyStart(state)) return NOTHING;
   const clean = cleanDelete(state, from, to);
   if (clean.changes.length === 1 && clean.changes[0].from === from && clean.changes[0].to === to) return null;
   return edit(clean.changes, clean.from, 'delete.selection');
@@ -532,7 +557,7 @@ export function pageBackspace(state) {
   const special = toggleBackspace(state) ?? tableBackspace(state);
   if (special) return special;
   const { doc } = state;
-  const body = bodyStart(doc);
+  const body = bodyStart(state);
   const line = doc.lineAt(sel.head);
   if (sel.head <= body) return NOTHING;
   const pictures = pictureRanges(state, line.number);
@@ -557,7 +582,7 @@ export function pageBackspace(state) {
   if (info.contentFrom && pos === contentFrom && !isRawLine(state, line.number)) {
     if (isCalloutLine(doc, line.number)) return null;
     // The title is the page's name, not a block to turn into text.
-    if (line.number === titleLineNumber(doc)) return NOTHING;
+    if (line.number === titleLineNumber(state)) return NOTHING;
     return unmark(state, line, info);
   }
   const wrapper = wrapperAt(doc, line.number);
@@ -600,7 +625,7 @@ export function pageDelete(state) {
   if (special) return special;
   const { doc } = state;
   const line = doc.lineAt(sel.head);
-  if (sel.head < bodyStart(doc)) return NOTHING;
+  if (sel.head < bodyStart(state)) return NOTHING;
   const ahead = pictureRanges(state, line.number).find((p) => p.from === sel.head);
   if (ahead) return removePicture(state, line, ahead, true);
   if (!line.text.slice(sel.head - line.from).trim() && line.text.trim()) {
@@ -673,7 +698,7 @@ export function pageEnter(state) {
   const { doc } = state;
   let pos = sel.head;
   const line = doc.lineAt(pos);
-  if (pos < bodyStart(doc)) return NOTHING;
+  if (pos < bodyStart(state)) return NOTHING;
   if (NAV_LINE.test(line.text)) {
     return pos === line.from ? edit(change(pos, pos, '\n\n'), pos, 'input') : blockAfter(state, line);
   }
@@ -852,7 +877,7 @@ function listTab(state, dir) {
 export function pageInput(state, from, to, text) {
   if (state.readOnly) return null;
   const { doc } = state;
-  if (from < bodyStart(doc)) return NOTHING;
+  if (from < bodyStart(state)) return NOTHING;
   if (from !== to) {
     const clean = cleanDelete(state, from, to);
     if (clean.changes.length === 1 && clean.changes[0].from === from && clean.changes[0].to === to) return null;
@@ -937,7 +962,7 @@ export function pageMove(state, dir, extend = false) {
     target = dir < 0 ? picture.from : picture.to;
   } else if (dir < 0 && info.contentFrom && info.type !== 'hr' && head === contentFrom
     && !isRawLine(state, line.number) && !isCalloutLine(doc, line.number)) {
-    target = line.number > 1 && line.from - 1 >= bodyStart(doc) ? line.from - 1 : head;
+    target = line.number > 1 && line.from - 1 >= bodyStart(state) ? line.from - 1 : head;
   } else {
     const marks = marksOf(inlineSpans(state, head));
     const past = skipMarks(marks, head, dir);
@@ -945,7 +970,7 @@ export function pageMove(state, dir, extend = false) {
     const stop = dir < 0 ? (past === contentFrom) : past === doc.length;
     target = stop ? past : cluster(state, past, dir);
   }
-  if (target < bodyStart(doc)) target = head;
+  if (target < bodyStart(state)) target = head;
   return {
     selection: extend ? EditorSelection.range(sel.anchor, target) : EditorSelection.cursor(target),
     scrollIntoView: true,
@@ -979,7 +1004,7 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
       };
     }
   }
-  const oldBody = frontMatter(tr.startState.doc);
+  const oldBody = frontMatter(tr.startState);
   // Only what is typed or deleted here: reloads, undo and co-editing may change anything.
   if (tr.docChanged && oldBody && (tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move'))) {
     const allowed = [];
@@ -1016,7 +1041,7 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
       return [tr, { changes: shown.changes, selection: { anchor: shown.anchor }, sequential: true, annotations: fromFilter.of(true) }];
     }
   }
-  const body = bodyStart(newDoc);
+  const body = bodyStart({ doc: newDoc, facet: (f) => tr.startState.facet(f) });
   const next = selection ?? tr.newSelection;
   const clamp = (pos) => Math.max(pos, body);
   let changed = false;
@@ -1096,9 +1121,9 @@ const vertical = (forward, extend) => (view) => {
   const gap = (pos) => {
     const line = state.doc.lineAt(pos);
     if (isTagLine(state.doc, line.number) && !isSourced(state, line.from, line.to)) return true;
-    if (!isGapLine(state.doc, line.number) || isRawLine(state, line.number)) return false;
+    if (!isGapLine(state, line.number) || isRawLine(state, line.number)) return false;
     // The last lines of a note stay reachable: there is nothing to step over to.
-    return forward ? state.sliceDoc(line.to).trim() !== '' : line.from > bodyStart(state.doc);
+    return forward ? state.sliceDoc(line.to).trim() !== '' : line.from > bodyStart(state);
   };
   let next = view.moveVertically(range, forward);
   if (!gap(next.head)) return false;
@@ -1126,7 +1151,7 @@ const run = (command) => (view) => {
 /** Tells the app when the cursor or the focus leaves the title, which may name the file. */
 function titleWatcher(onTitleLeave) {
   const onTitle = (state) => {
-    const n = titleLineNumber(state.doc);
+    const n = titleLineNumber(state);
     return n > 0 && state.doc.lineAt(state.selection.main.head).number === n;
   };
   return ViewPlugin.fromClass(class {
@@ -1154,7 +1179,7 @@ function titleWatcher(onTitleLeave) {
 
     leave() {
       setTimeout(() => {
-        const title = !this.gone && titleText(this.view.state.doc);
+        const title = !this.gone && titleText(this.view.state);
         if (title) onTitleLeave(title);
       }, 0);
     }
@@ -1184,7 +1209,7 @@ export function pageExtension({ onTitleLeave } = {}) {
         // Saving also counts as leaving the title; the key itself goes on to the app.
         key: 'Mod-s',
         run: (view) => {
-          const title = titleText(view.state.doc);
+          const title = titleText(view.state);
           if (title && onTitleLeave) onTitleLeave(title);
           return false;
         },

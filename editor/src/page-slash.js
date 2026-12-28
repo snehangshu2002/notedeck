@@ -13,6 +13,8 @@ import { setBlockColor } from './format-commands.js';
 import { BREADCRUMB, COLORS, TOC, codeRanges } from './formats.js';
 import { daysFromNow, insertDate, insertEmoji, openDatePicker, openEmojiPicker, stored, store } from './pickers.js';
 import { findEmoji } from './emoji.js';
+import { columnsSource, tabsSource } from './containers.js';
+import { fragmentFacet } from './fragment.js';
 
 const LIST_TYPES = new Set(['bullet', 'ordered', 'task']);
 const RECENT = 'nd.slash.recent';
@@ -65,7 +67,7 @@ export function slashBlock(state, from, to, template) {
   const lines = (text) => text.split('\n').map((l) => (l ? quote + indent + l : (quote + indent).trimEnd())).join('\n');
   /** Whether the line beside the new block needs a blank one in between. */
   const apart = (n, above) => {
-    if (n < 1 || n > doc.lines || (frontMatter(doc)?.last ?? 0) >= n) return false;
+    if (n < 1 || n > doc.lines || (frontMatter(state)?.last ?? 0) >= n) return false;
     const { text } = doc.line(n);
     if (quote && !/^\s*>/.test(text)) return false;
     const other = blockInfo(quote ? text.replace(/^\s*(>[ \t]?)+/, '') : text);
@@ -73,7 +75,7 @@ export function slashBlock(state, from, to, template) {
     if (above && other.type === 'heading') return false;
     return !(listed && LIST_TYPES.has(other.type));
   };
-  const isTitle = line.number === titleLineNumber(doc);
+  const isTitle = line.number === titleLineNumber(state);
 
   if (!isTitle && !kept.slice(info.contentFrom).trim()) {
     let body = template;
@@ -188,6 +190,17 @@ const ITEMS = [
   item('Media', 'file', 'File', '\u{1f4ce}', 'Attach a file', 'attachment upload', app('file'), true),
   item('Media', 'code', 'Code', '</>', 'A block of code', 'snippet fence pre', block('```\n\u2038\n```')),
 
+  // Offered at the left margin of the page only: they don't go inside one another.
+  ...[2, 3, 4, 5].map((count) => ({
+    ...item('Advanced', `columns-${count}`, `${count} columns`, '\u25eb', 'Blocks side by side', 'columns layout side',
+      block(columnsSource(['\u2038', ...Array(count - 1).fill('')]))),
+    outermost: true,
+  })),
+  {
+    ...item('Advanced', 'tabs', 'Tabs', '\u2397', 'Pages of blocks, one shown at a time', 'tab tabbed',
+      block(tabsSource([{ name: 'Tab 1', text: '\u2038' }, { name: 'Tab 2' }]))),
+    outermost: true,
+  },
   item('Advanced', 'toc', 'Table of contents', '\u2630', 'Links to the headings', 'toc outline contents', block(`${TOC}\n\n\u2038`)),
   item('Advanced', 'breadcrumb', 'Breadcrumb', '\u2023', 'Where this page is', 'path folder location', block(`${BREADCRUMB}\n\n\u2038`)),
   item('Advanced', 'equation', 'Equation block', '\u2211', 'A formula on its own line', 'math latex katex', block('$$\n\u2038\n$$')),
@@ -237,6 +250,7 @@ export function slashEntries(query, where, files, recent = []) {
   const q = query.toLowerCase();
   const allowed = ITEMS.filter((entry) => {
     if (entry.needsFiles && !files) return false;
+    if (entry.outermost && !where.outermost) return false;
     if (where.table) return entry.group === 'Inline';
     if (entry.group === 'Turn into' || entry.group === 'Actions') return where.hasText && !where.title;
     if (entry.group === 'Colours') return !where.title;
@@ -253,7 +267,7 @@ export function slashEntries(query, where, files, recent = []) {
 /** Whether "/", "@" or ":" at `pos` is ordinary text there: in code or in the front matter. */
 function inCode(state, pos) {
   const line = state.doc.lineAt(pos);
-  if ((frontMatter(state.doc)?.last ?? 0) >= line.number) return true;
+  if ((frontMatter(state)?.last ?? 0) >= line.number) return true;
   if (codeRanges(line.text).some(([a, b]) => pos - line.from > a && pos - line.from < b)) return true;
   if ((line.text.slice(0, pos - line.from).match(/`/g)?.length ?? 0) % 2) return true;
   return isVerbatim(state, line.number);
@@ -272,8 +286,9 @@ export function createPageSlashSource(context) {
     const rest = line.text.slice(0, from - line.from) + line.text.slice(completion.pos - line.from);
     const where = {
       hasText: Boolean(rest.slice(blockInfo(rest).contentFrom).trim()),
-      title: line.number === titleLineNumber(state.doc),
+      title: line.number === titleLineNumber(state),
       table: /^\s*\|/.test(line.text),
+      outermost: !state.facet(fragmentFacet) && !/^[\s>]|^(?:[-*+]|\d+[.)])\s/.test(rest),
     };
     const ctx = context();
     const options = slashEntries(query, where, ctx.files, stored(RECENT, [])).map(({ entry, group }) => ({

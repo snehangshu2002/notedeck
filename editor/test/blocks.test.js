@@ -12,7 +12,7 @@ import { isGapLine, pageBackspace, pageDelete, pageExtension, pageInput, pageMov
 import { blockAt, blockOfLine, blockSelection, setBlockSelection, selectedLines, wholeBlocks } from '../src/blocks.js';
 import {
   deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertBlocks, insertEmpty, moveBlocks,
-  moveStep, turnInto, turnKinds, undoBoundary,
+  moveStep, turnInto, turnKinds, undoBoundary, insertAtEnd,
 } from '../src/block-commands.js';
 
 const make = (doc, extra = []) => EditorState.create({
@@ -87,8 +87,8 @@ test('blank lines: separators are no block, an extra one is an empty paragraph',
   const doc = 'a\n\nb\n\n\n\nc\n';
   assert.deepEqual(blocks(doc), ['paragraph 1-1', 'paragraph 3-3', 'empty 5-5', 'paragraph 7-7']);
   const state = make(doc);
-  assert.deepEqual([2, 4, 5, 6, 8].map((n) => isGapLine(state.doc, n)), [true, true, false, true, true]);
-  assert.equal(isGapLine(make(`${FM}\n# T`).doc, 4), true);
+  assert.deepEqual([2, 4, 5, 6, 8].map((n) => isGapLine(state, n)), [true, true, false, true, true]);
+  assert.equal(isGapLine(make(`${FM}\n# T`), 4), true);
 });
 
 test('text the tree joins to maths or a toggle stays its own block', () => {
@@ -578,4 +578,21 @@ test('a numbered item nested under a bullet starts at 1', () => {
   const moved = text(doc, (s) => moveBlocks(s, 7, 8, { before: 3, indent: '    ' }));
   assert.equal(moved, '- a\n  - b\n    1. second\n       1. inner\n- c\n\nx\n\nend');
   assert.equal(blocks(moved).filter((b) => b.startsWith('item')).length, 5);
+});
+
+test('a click below a last block that is no text starts a paragraph after it', () => {
+  const columns = '<div class="nd-columns">\n\n<div class="nd-column">\n\na\n\n</div>\n\n<div class="nd-column">\n\nb\n\n</div>\n\n</div>';
+  for (const last of ['| a |\n| - |\n| 1 |', '```js\nx\n```', '---', '![](a.png)', '<details>\n<summary>S</summary>\n\nx\n\n</details>', columns]) {
+    for (const end of ['', '\n']) {
+      const state = make(`x\n\n${last}${end}`);
+      const spec = insertAtEnd(state);
+      assert.ok(spec, last);
+      const next = state.update(spec).state;
+      const at = next.selection.main.head;
+      assert.ok(next.doc.toString().startsWith(`x\n\n${last}\n`), last);
+      assert.equal(blockAt(next, at).type, 'empty', JSON.stringify(next.doc.toString()));
+      assert.ok(at > last.length + 3 && next.doc.sliceString(at).trim() === '', last);
+    }
+  }
+  for (const text of ['x', '- a', '> q', '## h', '']) assert.equal(insertAtEnd(make(text)), null, text);
 });

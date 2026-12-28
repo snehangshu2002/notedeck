@@ -5,7 +5,7 @@
  * Dragging uses pointer events: the app blocks HTML drag and drop on Windows.
  */
 
-import { Transaction } from '@codemirror/state';
+import { Facet, Transaction } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { completionStatus, startCompletion } from '@codemirror/autocomplete';
@@ -21,10 +21,16 @@ import { LAST_COLOR } from './page-slash.js';
 import { stored, store } from './pickers.js';
 import { colorName } from './page-toolbar.js';
 import {
-  TURN_KINDS, blockEdit, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertEmpty, moveBlocks,
-  moveStep, turnInto, turnKinds,
+  TURN_KINDS, blockEdit, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertAtEnd, insertEmpty,
+  moveBlocks, moveStep, turnInto, turnKinds,
 } from './block-commands.js';
 import { runBlocks, selectBlocks } from './block-select.js';
+
+/**
+ * Where blocks can be dragged out of their editor (columns and tabs): `{note(), drop(note,
+ * drag)}` answers for every editor of the page, so there is one drop line.
+ */
+export const dragHost = Facet.define({ combine: (values) => values[0] ?? null });
 
 const GRIP = '<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.4"/><circle cx="8" cy="3" r="1.4"/><circle cx="2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="2" cy="13" r="1.4"/><circle cx="8" cy="13" r="1.4"/></svg>';
 const PLUS = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
@@ -370,7 +376,8 @@ class BlockHandles {
     const y = e.clientY - view.documentTop;
     if (y < 0 || y > view.contentHeight) return this.hide();
     const block = blockAt(view.state, view.lineBlockAtHeight(y).from);
-    if (!block) return this.hide();
+    // Columns and tabs have handles of their own: these would lie on the first column's.
+    if (!block || block.type === 'columns' || block.type === 'tabs') return this.hide();
     if (!this.dom.hidden && this.block === block.from) return;
     this.block = block.from;
     this.grip.hidden = block.title;
@@ -437,7 +444,7 @@ class BlockHandles {
     const range = this.target();
     if (!range || this.view.state.readOnly) return;
     selectBlocks(this.view, range.first, blockOfLine(this.view.state, range.first).last >= range.last
-      ? range.first : prevText(this.view.state.doc, range.last));
+      ? range.first : prevText(this.view.state, range.last));
     this.menu = openMenu(this.view, this.grip, () => {
       this.menu = null;
       this.hide();
@@ -517,37 +524,52 @@ class BlockHandles {
     const toggle = toggleOpening(state.doc, range.first);
     const text = state.doc.line(range.first).text;
     const words = toggle ? state.sliceDoc(toggle.titleFrom, toggle.titleTo)
-      : head.type === 'table' || head.type === 'details' ? '' : text.slice(blockInfo(text).contentFrom);
+      : ['table', 'details', 'columns', 'tabs'].includes(head.type) ? '' : text.slice(blockInfo(text).contentFrom);
     const label = words.replace(/<[^>]*>/g, '').replace(/[*_`~=<>[\]!]/g, '').trim()
-      || { table: 'Table', code: 'Code', math: 'Equation', divider: 'Divider', details: 'Toggle', picture: 'Picture' }[head.type]
+      || { columns: 'Columns', tabs: 'Tabs', table: 'Table', code: 'Code', math: 'Equation', divider: 'Divider', details: 'Toggle', picture: 'Picture' }[head.type]
       || 'Block';
     const lines = range.last - range.first + 1;
     const ghost = element('div', 'nd-block-ghost', label.length > 60 ? `${label.slice(0, 60)}\u2026` : label);
     if (lines > 1) ghost.appendChild(element('span', 'nd-block-count', `${lines} lines`));
     const line = element('div', 'nd-block-dropline');
+    const host = this.view.state.facet(dragHost);
+    const note = host?.note() ?? this.view;
     this.view.dom.closest('.nd-editor-host').appendChild(ghost);
-    this.view.scrollDOM.appendChild(line);
+    note.scrollDOM.appendChild(line);
     this.drag = {
       from: state.doc.line(range.first).from,
       to: state.doc.line(range.last).from,
       level: head.depth,
       ghost,
       line,
+      host,
+      note,
     };
     this.dom.classList.add('is-dragging');
     window.addEventListener('keydown', this.onEscape, true);
     const scroll = () => {
       if (!this.drag) return;
-      const box = this.view.scrollDOM.getBoundingClientRect();
+      const box = this.drag.note.scrollDOM.getBoundingClientRect();
       const { y } = this.pointer;
       const speed = y < box.top + 40 ? y - (box.top + 40) : y > box.bottom - 40 ? y - (box.bottom - 40) : 0;
       if (speed) {
-        this.view.scrollDOM.scrollTop += Math.max(-20, Math.min(20, speed / 2));
+        this.drag.note.scrollDOM.scrollTop += Math.max(-20, Math.min(20, speed / 2));
         this.showDrop();
       }
       this.drag.frame = requestAnimationFrame(scroll);
     };
     this.drag.frame = requestAnimationFrame(scroll);
+  }
+
+  /** With columns: where the pointer of this drag puts the blocks, in whichever editor. */
+  across() {
+    const { view, drag, pointer } = this;
+    const { state } = view;
+    const range = {
+      first: state.doc.lineAt(drag.from).number,
+      last: blockOfLine(state, state.doc.lineAt(drag.to).number)?.last ?? state.doc.lineAt(drag.to).number,
+    };
+    return drag.host.drop(drag.note, { view, range, pointer, press: this.press, dropAt: () => this.dropAt() });
   }
 
   /** The place under the pointer, from the note as it is now. */
@@ -561,7 +583,7 @@ class BlockHandles {
     const y = pointer.y - view.documentTop;
     const row = view.lineBlockAtHeight(Math.max(0, Math.min(view.contentHeight - 1, y)));
     // Over the hidden front matter is over the first line under it.
-    let n = Math.min(state.doc.lines, Math.max(firstBodyLine(state.doc), state.doc.lineAt(row.from).number));
+    let n = Math.min(state.doc.lines, Math.max(firstBodyLine(state), state.doc.lineAt(row.from).number));
     let block = blockOfLine(state, n);
     if (!block) {
       n = nextText(state.doc, n);
@@ -622,6 +644,21 @@ class BlockHandles {
     const host = view.dom.closest('.nd-editor-host').getBoundingClientRect();
     drag.ghost.style.left = `${pointer.x - host.left + 12}px`;
     drag.ghost.style.top = `${pointer.y - host.top + 8}px`;
+    if (drag.host) {
+      const found = this.across();
+      drag.line.hidden = !found;
+      if (!found) return;
+      const box = drag.note.scrollDOM.getBoundingClientRect();
+      const { rect } = found;
+      drag.line.classList.toggle('is-vertical', found.vertical);
+      Object.assign(drag.line.style, {
+        left: `${rect.left - box.left + drag.note.scrollDOM.scrollLeft}px`,
+        top: `${rect.top - box.top + drag.note.scrollDOM.scrollTop}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+      });
+      return;
+    }
     const place = this.dropAt();
     if (!place) return;
     const { state } = view;
@@ -630,7 +667,7 @@ class BlockHandles {
       // Before a toggle's closing tag is under its last line.
       y = view.lineBlockAt(state.doc.line(place.before).from).top;
     } else {
-      y = view.lineBlockAt(state.doc.line(prevText(state.doc, state.doc.lines) ?? 1).to).bottom;
+      y = view.lineBlockAt(state.doc.line(prevText(state, state.doc.lines) ?? 1).to).bottom;
     }
     const box = view.scrollDOM.getBoundingClientRect();
     const col = column(view);
@@ -652,9 +689,15 @@ class BlockHandles {
       if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) this.showMenu();
       return;
     }
-    const box = view.scrollDOM.getBoundingClientRect();
+    const box = (drag.note ?? view).scrollDOM.getBoundingClientRect();
     // Let go outside the note: nothing moves.
     const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+    if (drag.host) {
+      const found = outside || view.state.readOnly ? null : this.across();
+      this.cancelDrag();
+      found?.run();
+      return;
+    }
     const place = outside || view.state.readOnly ? null : this.dropAt();
     const picked = Boolean(view.state.field(blockSelection, false));
     this.cancelDrag();
@@ -703,4 +746,19 @@ class BlockHandles {
   }
 }
 
-export const blockGutterExtension = [ViewPlugin.fromClass(BlockHandles), EditorView.editorAttributes.of({ class: 'nd-has-handles' })];
+/** A click under a last block that is no text starts a paragraph there. */
+const clickBelow = EditorView.domEventHandlers({
+  mousedown(e, view) {
+    if (e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const last = view.lineBlockAt(view.state.doc.length);
+    if (e.clientY <= view.documentTop + last.bottom) return false;
+    const spec = insertAtEnd(view.state);
+    if (!spec) return false;
+    e.preventDefault();
+    dispatchBlock(view, spec);
+    view.focus();
+    return true;
+  },
+});
+
+export const blockGutterExtension = [ViewPlugin.fromClass(BlockHandles), clickBelow, EditorView.editorAttributes.of({ class: 'nd-has-handles' })];

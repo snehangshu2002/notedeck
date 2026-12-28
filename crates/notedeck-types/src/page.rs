@@ -98,6 +98,17 @@ fn color_classes(value: &str) -> bool {
     }
 }
 
+/// `<div class="nd-columns">`, `<div class="nd-tabs">` and `<div class="nd-column">`, the last
+/// also with a width, `nd-column nd-w-40`: 10 to 95 in steps of five.
+fn layout_classes(value: &str) -> bool {
+    if matches!(value, "nd-columns" | "nd-column" | "nd-tabs") {
+        return true;
+    }
+    value.strip_prefix("nd-column nd-w-").is_some_and(|n| {
+        n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| (10..=95).contains(&n) && n % 5 == 0)
+    })
+}
+
 /// Whether `tag` is one of the tags pages are saved with, written exactly: no other attribute,
 /// class, spelling or space. Nothing else counts as harmless.
 pub fn is_format_tag(tag: &str) -> bool {
@@ -109,9 +120,8 @@ pub fn is_format_tag(tag: &str) -> bool {
     ) {
         return true;
     }
-    ["<span class=\"", "<div class=\""]
-        .iter()
-        .any(|open| tag.strip_prefix(open).and_then(|rest| rest.strip_suffix("\">")).is_some_and(color_classes))
+    let class = |open: &str| tag.strip_prefix(open).and_then(|rest| rest.strip_suffix("\">"));
+    class("<span class=\"").is_some_and(color_classes) || class("<div class=\"").is_some_and(|c| color_classes(c) || layout_classes(c))
 }
 
 /// Whether a piece of HTML holds no tag, comment or declaration other than the ones above.
@@ -142,6 +152,8 @@ pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
     let mut out = String::with_capacity(text.len());
     // For each open `<span>`, `<div>`, `<nav>`, `<details>`: whether it was taken out.
     let mut open: Vec<(&str, bool)> = Vec::new();
+    // Where in `open` the tabs blocks are.
+    let mut tabs: Vec<usize> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for line in text.split_inclusive('\n') {
         let start = line.trim_start_matches([' ', '\t', '>']);
@@ -204,11 +216,20 @@ pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
                 "span" | "div" | "nav" | "details" => {
                     if closes {
                         match open.iter().rposition(|(n, _)| *n == name) {
-                            Some(i) => open.remove(i).1 && is_format_tag(tag),
+                            Some(i) => {
+                                if name == "div" {
+                                    tabs.truncate(tabs.iter().filter(|&&at| at < i).count());
+                                }
+                                open.remove(i).1 && is_format_tag(tag)
+                            }
                             None => false,
                         }
                     } else {
-                        let ours = if name == "details" { heading_toggle && tag == "<details>" } else { is_format_tag(tag) };
+                        if tag == "<div class=\"nd-tabs\">" {
+                            tabs.push(open.len());
+                        }
+                        // The tags of a tab go; its name stays, as words.
+                        let ours = if name == "details" { (heading_toggle || !tabs.is_empty()) && tag == "<details>" } else { is_format_tag(tag) };
                         let name = match name {
                             "span" => "span",
                             "div" => "div",
@@ -219,7 +240,8 @@ pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
                         ours
                     }
                 }
-                "summary" | "h1" | "h2" | "h3" => heading_toggle && is_format_tag(tag),
+                "summary" => (heading_toggle || !tabs.is_empty()) && is_format_tag(tag),
+                "h1" | "h2" | "h3" => heading_toggle && is_format_tag(tag),
                 _ => false,
             };
             if !remove {
@@ -324,6 +346,27 @@ mod tests {
         for no in ["<<u>script>", "<u><img src=x onerror=y>", "<!-- c -->", "<u", "<div class=\"nd-c-red\"><iframe>"] {
             assert!(!only_format_tags(no), "{no}");
         }
+    }
+
+    #[test]
+    fn the_tags_of_columns_and_tabs_are_exact() {
+        for yes in ["<div class=\"nd-columns\">", "<div class=\"nd-tabs\">", "<div class=\"nd-column\">", "<div class=\"nd-column nd-w-10\">", "<div class=\"nd-column nd-w-55\">", "<div class=\"nd-column nd-w-95\">"] {
+            assert!(is_format_tag(yes), "{yes}");
+        }
+        for no in [
+            "<div class=\"nd-column nd-w-5\">", "<div class=\"nd-column nd-w-05\">", "<div class=\"nd-column nd-w-100\">", "<div class=\"nd-column nd-w-42\">", "<div class=\"nd-column nd-w-+5\">",
+            "<div class=\"nd-column nd-w-40 x\">", "<div class=\"nd-column  nd-w-40\">", "<div class=\"nd-w-40\">", "<div class=\"nd-columns nd-w-40\">", "<div class=\"nd-columns\" style=\"x\">",
+            "<div class=\"nd-column\" onclick=\"x()\">", "<div class='nd-tabs'>", "<span class=\"nd-columns\">", "<div class=\"nd-tabs nd-c-red\">",
+        ] {
+            assert!(!is_format_tag(no), "{no}");
+        }
+        let s = |t: &str| strip_format_tags(t).into_owned();
+        assert_eq!(s("<div class=\"nd-columns\">\n\n<div class=\"nd-column nd-w-40\">\n\nleft\n\n</div>\n\n</div>\n"), "\n\n\n\nleft\n\n\n\n\n");
+        // A tab's name is kept as words; a toggle outside tabs stays as it is.
+        assert_eq!(
+            s("<div class=\"nd-tabs\">\n\n<details>\n<summary>Name</summary>\n\nx\n\n</details>\n\n</div>\n\n<details>\n<summary>S</summary>\n\ny\n\n</details>\n"),
+            "\n\n\nName\n\nx\n\n\n\n\n\n<details>\n<summary>S</summary>\n\ny\n\n</details>\n"
+        );
     }
 
     #[test]

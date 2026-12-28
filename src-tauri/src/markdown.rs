@@ -1009,15 +1009,57 @@ summary { cursor: pointer; }
 .nd-media video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
 .nd-media audio { display: block; width: 420px; max-width: 100%; }
 .nd-file-info { display: block; padding: .5em .8em; font-size: .9em; color: var(--muted); cursor: pointer; }
+/* Columns stand side by side, and one below another where the page is narrow. */
+div.nd-columns { display: flex; align-items: flex-start; gap: 2em; margin: 1em 0; }
+div.nd-column { flex: 1 1 0; min-width: 0; }
+div.nd-column.nd-w-10 { flex: 0 1 10%; }
+div.nd-column.nd-w-15 { flex: 0 1 15%; }
+div.nd-column.nd-w-20 { flex: 0 1 20%; }
+div.nd-column.nd-w-25 { flex: 0 1 25%; }
+div.nd-column.nd-w-30 { flex: 0 1 30%; }
+div.nd-column.nd-w-35 { flex: 0 1 35%; }
+div.nd-column.nd-w-40 { flex: 0 1 40%; }
+div.nd-column.nd-w-45 { flex: 0 1 45%; }
+div.nd-column.nd-w-50 { flex: 0 1 50%; }
+div.nd-column.nd-w-55 { flex: 0 1 55%; }
+div.nd-column.nd-w-60 { flex: 0 1 60%; }
+div.nd-column.nd-w-65 { flex: 0 1 65%; }
+div.nd-column.nd-w-70 { flex: 0 1 70%; }
+div.nd-column.nd-w-75 { flex: 0 1 75%; }
+div.nd-column.nd-w-80 { flex: 0 1 80%; }
+div.nd-column.nd-w-85 { flex: 0 1 85%; }
+div.nd-column.nd-w-90 { flex: 0 1 90%; }
+div.nd-column.nd-w-95 { flex: 0 1 95%; }
+div.nd-column > :first-child { margin-top: 0; }
+div.nd-column > :last-child { margin-bottom: 0; }
+@media screen and (max-width: 679px) {
+  div.nd-columns { flex-direction: column; align-items: stretch; gap: .8em; }
+  div.nd-column.nd-column { flex: 0 0 auto; }
+}
+/* Tabs are toggles without the script of the preview; with it, one is shown under a strip. */
+div.nd-tabs { margin: 1em 0; }
+div.nd-tabs > details { margin: .4em 0; }
+div.nd-tabs > details > summary { font-weight: 600; }
+.nd-tablist { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: .6em; }
+.nd-tablist button { font: inherit; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: .25em .8em; cursor: pointer; }
+.nd-tablist button[aria-selected=true] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.nd-tablist button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media screen {
+  .nd-tabs-on > details > summary { display: none; }
+  .nd-tabs-on > details:not(.nd-tab-on) { display: none; }
+}
+@media print {
+  .nd-tabs-on > .nd-tablist { display: none; }
+}
 "#;
 
 pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
     let base_tag = base.map(|b| format!("<base href=\"{b}\">")).unwrap_or_default();
     let theme = if theme == "dark" { "dark" } else { "light" };
     let css = page_css();
-    // The bridge (without a token) only typesets math and draws diagrams; it loads KaTeX and
-    // Mermaid from /__nd/vendor/.
-    let math = if body_html.contains("data-math-style") || body_html.contains("class=\"nd-mermaid\"") { "<script src=\"/__nd/frame-bridge.js\"></script>" } else { "" };
+    // The bridge (without a token) only typesets math, draws diagrams and makes tabs work; it
+    // loads KaTeX and Mermaid from /__nd/vendor/.
+    let math = if body_html.contains("data-math-style") || body_html.contains("class=\"nd-mermaid\"") || body_html.contains("class=\"nd-tabs\"") { "<script src=\"/__nd/frame-bridge.js\"></script>" } else { "" };
     format!(
         "<!DOCTYPE html><html data-theme=\"{theme}\"><head><meta charset=\"utf-8\">{base_tag}<style>{css}</style></head><body>{body_html}{math}</body></html>"
     )
@@ -1026,6 +1068,57 @@ pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn column(class: &str, text: &str) -> String {
+        format!("<div class=\"{class}\">\n\n{text}\n\n</div>")
+    }
+
+    /// The saved form of columns and tabs (`editor/src/containers.js`): the blank lines inside the
+    /// tags make the reading view draw each pane's text as Markdown.
+    #[test]
+    fn columns_and_tabs_are_read_as_markdown_in_each_pane() {
+        let md = format!(
+            "<div class=\"nd-columns\">\n\n{}\n\n{}\n\n{}\n\n</div>\n\n<div class=\"nd-tabs\">\n\n<details>\n<summary>A &lt;b&gt;</summary>\n\n## In a tab\n\n- [ ] task\n\n</details>\n\n</div>\n\nAfter **all**.\n",
+            column("nd-column nd-w-40", "## Head\n\n- one\n- two"),
+            column("nd-column", "```js\n</div>\n```\n\n| a |\n| - |\n| 1 |"),
+            column("nd-column", ""),
+        );
+        let r = render_full(&md);
+        for part in ["<div class=\"nd-columns\">", "<div class=\"nd-column nd-w-40\">", "<h2", "<ul", "<pre", "<table", "<strong", "<div class=\"nd-tabs\">", "<summary>A &lt;b&gt;</summary>", "class=\"nd-task\""] {
+            assert!(r.html.contains(part), "{part} in {}", r.html);
+        }
+        // The `</div>` in the code is text, so the tags still pair up.
+        assert_eq!(r.html.matches("<div class=\"nd-column").count(), 4, "{}", r.html);
+        assert_eq!(r.html.matches("</div>").count(), 5, "{}", r.html);
+        // Headings in columns and tabs are in the outline.
+        assert_eq!(r.outline.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["Head", "In a tab"]);
+        // The page has the script that makes tabs work, and nothing inline.
+        let page = page(&r.html, "light", None);
+        assert!(page.contains("/__nd/frame-bridge.js") && !page.contains("onclick"), "{page}");
+        // The tags are harmless: they are tags in the app's own page too, and ask nothing.
+        assert!(render_inert(&md).contains("<div class=\"nd-column nd-w-40\">"));
+        assert!(!adds_active_content("", &md));
+    }
+
+    #[test]
+    fn nothing_hides_in_the_tags_of_columns_and_tabs() {
+        for md in [
+            "<div class=\"nd-columns\" onclick=\"x()\">\n\na\n\n</div>\n",
+            "<div class=\"nd-column nd-w-40 other\">\n\na\n\n</div>\n",
+            "<div class=\"nd-column nd-w-7\">\n\na\n\n</div>\n",
+            "<div class=\"nd-column nd-w-100\">\n\na\n\n</div>\n",
+            "<div class=\"nd-column\" style=\"background:url(http://a.b)\">\n\na\n\n</div>\n",
+            "<div class=\"nd-tabs\">\n<img src=x onerror=y>\n</div>\n",
+            "<details>\n<summary><img src=http://a.b></summary>\n\nx\n\n</details>\n",
+            "<div class=\"nd-tabs\">\n\n<details>\n<summary>n</summary><script>x()</script>\n\n</details>\n\n</div>\n",
+        ] {
+            assert!(adds_active_content("", md), "{md}");
+            let inert = render_inert(md);
+            for tag in ["<img", "<script", "onclick=\"x", "style=\"background", "<div class=\"nd-column nd-w-7", "<div class=\"nd-column nd-w-100", "nd-w-40 other\">"] {
+                assert!(!inert.contains(tag), "{tag} from {md}: {inert}");
+            }
+        }
+    }
 
     /// The marks that stand for tags while a page is drawn can't be written by the text itself.
     #[test]

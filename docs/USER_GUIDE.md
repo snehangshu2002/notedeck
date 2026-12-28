@@ -436,6 +436,28 @@ its row: click it to insert, duplicate, clear, delete, move or align, or drag it
 row is always the header. Cells copied from a spreadsheet paste as cells, and the table grows to fit.
 Changing a cell rewrites only that part of the file; a `|` is saved as `\|` and a new line as `<br>`.
 
+**Columns** put blocks side by side. Type `/2 columns` to `/5 columns` on an empty line, or drag a
+block by **⋮⋮** to just inside the left or right edge of another block's text: a vertical line shows
+that letting go puts the two side by side. Dropped just inside the edge of a column, it makes a new
+column there (five at most).
+
+- Write in a column as on the page: `/` menu, lists, toggles, tables, pictures, the toolbar.
+- Drag the line between two columns to set their widths (with it focused, the arrow keys do the same);
+  double-click it for equal columns.
+- Point at a column for its **⋯** menu: add a column left or right, move, duplicate, delete, equal
+  widths, or **Turn columns into plain blocks**, which keeps all the content. The button at the top
+  right of the block has the menu of the whole block.
+- `Escape` picks the block you are in; `Escape` again picks all the columns, to move, copy,
+  duplicate or delete them. `Backspace` in an empty column removes it.
+- Where the window is narrow, the columns stand one below another.
+
+**Tabs** hold several pages of blocks, of which one shows at a time. Type `/tabs`. **+** adds a tab;
+click a tab to see it, double-click it (or press `F2`) to rename it, and drag it to move it. A tab's
+menu (right-click) also duplicates and deletes tabs and has **Turn tabs into plain blocks**, which
+keeps the content and makes the names headings. With a tab focused, `Left` and `Right` go to the next
+one and `Enter` or `Down` into its text. Which tab is shown is not saved. Find, the headings list and
+undo open the tab they need. Columns and tabs can't be put inside one another.
+
 | Keys | What they do |
 |---|---|
 | `Escape` | Selects the block the cursor is in; press it again to go back |
@@ -489,11 +511,15 @@ programs show or ignore:
 | A whole block in colour | `<div class="nd-c-red">`, a blank line, the block, a blank line, `</div>`. A list item is coloured with a `span` |
 | Toggle heading | `<details><summary><h2>Title</h2></summary>`, a blank line, the content, a blank line, `</details>` |
 | Table of contents, breadcrumb | `<nav class="nd-toc"></nav>`, `<nav class="nd-breadcrumb"></nav>` |
+| Columns | `<div class="nd-columns">` holding a `<div class="nd-column">` for each, with blank lines inside; a set width is `class="nd-column nd-w-40"` (10 to 95 in fives) |
+| Tabs | `<div class="nd-tabs">` holding a `<details>` with a `<summary>Name</summary>` for each; other programs show them as toggles |
 | Video, sound, file | `![[folder/assets/clip.mp4]]` |
 
 Colours are gray, brown, orange, yellow, green, blue, purple, pink and red; **Default** removes them.
 Search looks at the words and not at these tags. **Export**: HTML and print keep them; video and sound
-become links to the files; Word keeps underline but not colours.
+become links to the files; Word keeps underline but not colours. The reading view shows columns side
+by side and tabs that work; in an exported HTML file and on paper the tabs come one below another,
+with their names. Word files have columns and tabs one below another.
 
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
 normal note** switches it back. Only the line in the front matter changes. This is not offered for a file

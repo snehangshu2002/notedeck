@@ -103,7 +103,7 @@ export function toggleBackspace(state) {
     const next = nextText(doc, n + 1);
     return edit({ from: line.from, to: doc.line(next).from }, box.titleTo);
   }
-  const above = prevText(doc, n - 1);
+  const above = prevText(state, n - 1);
   const before = above && toggleAt(doc, above);
   if (!before || before.close !== above || before.open >= n) return null;
   let outer = before;

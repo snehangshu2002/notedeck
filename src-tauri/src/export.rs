@@ -482,6 +482,69 @@ pub fn notebook_body(nb: &Value, problems: &mut Vec<String>) -> String {
     html
 }
 
+// ------------------------------------------------------------------ tabs
+
+/// Calls `tag` for each `<details>` that is a tab of a `div.nd-tabs` (not a toggle inside one),
+/// with its place and whether it closes. The HTML is comrak's or ammonia's, so tags are whole.
+fn tab_tags(html: &str) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
+    // For each open `<div>`: whether it holds tabs, and how deep in `<details>` it was opened.
+    let mut divs: Vec<(bool, usize)> = Vec::new();
+    let mut details = 0usize;
+    for (at, _) in html.match_indices('<') {
+        let rest = &html[at..];
+        if rest.starts_with("<div") {
+            divs.push((rest.starts_with("<div class=\"nd-tabs\""), details));
+        } else if rest.starts_with("</div>") {
+            divs.pop();
+        } else if rest.starts_with("<details") {
+            if divs.last().is_some_and(|&(tabs, depth)| tabs && depth == details) {
+                found.push((at, false));
+            }
+            details += 1;
+        } else if rest.starts_with("</details>") {
+            details = details.saturating_sub(1);
+            if divs.last().is_some_and(|&(tabs, depth)| tabs && depth == details) {
+                found.push((at, true));
+            }
+        }
+    }
+    found
+}
+
+/// Every tab of `html` open.
+fn open_tabs(html: &str) -> Cow<'_, str> {
+    let tags = tab_tags(html);
+    if tags.is_empty() {
+        return Cow::Borrowed(html);
+    }
+    let mut out = html.to_string();
+    for (at, closes) in tags.into_iter().rev() {
+        if !closes && !out[at..].starts_with("<details open") {
+            out.insert_str(at + "<details".len(), " open");
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Each tab of `html` as a heading with its name and what it holds, for Word, which has no tabs.
+fn tabs_as_headings(html: &str) -> String {
+    let mut out = html.to_string();
+    for (at, closes) in tab_tags(html).into_iter().rev() {
+        if closes {
+            out.replace_range(at..at + "</details>".len(), "");
+            continue;
+        }
+        let Some(open) = out[at..].find('>').map(|e| at + e + 1) else { continue };
+        let lead = out[open..].len() - out[open..].trim_start().len();
+        let Some(name) = out[open + lead..].strip_prefix("<summary>") else { continue };
+        let Some(end) = name.find("</summary>") else { continue };
+        let heading = format!("<h3>{}</h3>", &name[..end]);
+        out.replace_range(at..open + lead + "<summary>".len() + end + "</summary>".len(), &heading);
+    }
+    out
+}
+
 // ------------------------------------------------------------------ the document
 
 /// One self-contained page, always light. `for_print` leaves the policy to the app's own frame
@@ -493,7 +556,8 @@ pub fn document(title: &str, body: &str, for_print: bool) -> String {
         format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{EXPORT_CSP}\">\n")
     };
     let page_css = if for_print { PRINT_PAGE_CSS } else { FILE_PAGE_CSS };
-    let body = if for_print { Cow::Owned(body.replace("<details", "<details open")) } else { Cow::Borrowed(body) };
+    // A saved file has no script: its tabs are all open, one below another, their names above.
+    let body = if for_print { Cow::Owned(body.replace("<details", "<details open")) } else { open_tabs(body) };
     let katex = if body.contains("class=\"katex") { KATEX_CSS } else { "" };
     format!(
         "<!DOCTYPE html>\n<html data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n{csp}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>{}</style>\n<style>{EXPORT_CSS}{page_css}</style>\n<style>{katex}</style>\n</head>\n<body>\n{body}\n</body>\n</html>\n",
@@ -751,6 +815,11 @@ pub async fn export_clean(state: State<'_, AppState>, root: u32, path: String, h
         }
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
         let (html, mut problems) = clean(&filled, root, dir, read);
+        let mut html = html;
+        if word && (html.contains("class=\"nd-columns\"") || html.contains("class=\"nd-tabs\"")) {
+            html = tabs_as_headings(&html);
+            problems.push("Columns and tabs are put one below another in Word files".into());
+        }
         if word && (html.contains("class=\"nd-c-") || html.contains("class=\"nd-bg-")) {
             problems.push("Text and background colours are not kept in Word files".into());
         }

@@ -240,12 +240,12 @@ test('reading blocks, titles and where the cursor starts', () => {
   assert.deepEqual(blockInfo('  - [x] a').contentFrom, 8);
   assert.equal(blockInfo('- - -').type, 'hr');
   assert.equal(blockInfo('#tag').type, 'paragraph');
-  assert.equal(frontMatter(make('---\nno end').doc), null);
+  assert.equal(frontMatter(make('---\nno end')), null);
   const empty = make(`${FM}\n# \n\n`);
   assert.equal(initialCursor(empty), FM.length + 3);
-  assert.equal(titleText(empty.doc), '');
-  assert.equal(titleText(make(`${FM}\n# My **page** ##\n`).doc), 'My **page**');
-  assert.equal(titleText(make('text\n# later').doc), '');
+  assert.equal(titleText(empty), '');
+  assert.equal(titleText(make(`${FM}\n# My **page** ##\n`)), 'My **page**');
+  assert.equal(titleText(make('text\n# later')), '');
 });
 
 test('a read-only page is left alone', () => {

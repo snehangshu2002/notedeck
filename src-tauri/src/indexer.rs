@@ -1524,6 +1524,34 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 mod tests {
     use super::*;
 
+    /// Columns and tabs are tags around ordinary Markdown: what is in them is found as anywhere.
+    #[test]
+    fn what_is_in_columns_and_tabs_is_indexed() {
+        let root = std::env::temp_dir().join(format!("nd-idx-panes-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("target.md"), "# Target\n").unwrap();
+        fs::write(
+            root.join("page.md"),
+            "---\neditor: page\n---\n\n<div class=\"nd-columns\">\n\n<div class=\"nd-column nd-w-40\">\n\n- [ ] column task\n\n#column-tag [[target]]\n\n</div>\n\n<div class=\"nd-column\">\n\nzebra\n\n</div>\n\n</div>\n\n<div class=\"nd-tabs\">\n\n<details>\n<summary>Quokka</summary>\n\n- [ ] tab task\n\n#tab-tag okapi\n\n</details>\n\n</div>\n",
+        )
+        .unwrap();
+        let db: Db = std::sync::Arc::new(std::sync::Mutex::new(db::open(&root).unwrap()));
+        index_root(&root, &db, false);
+        let conn = db.lock().unwrap();
+        for word in ["zebra", "okapi", "Quokka", "column task"] {
+            assert_eq!(db::search(&conn, 0, word, 10).unwrap().len(), 1, "{word}");
+        }
+        assert!(db::search(&conn, 0, "nd-column", 10).unwrap().is_empty());
+        assert!(db::search(&conn, 0, "details", 10).unwrap().is_empty());
+        assert_eq!(db::get_tags(&conn, "page.md").unwrap(), ["column-tag", "tab-tag"]);
+        assert_eq!(db::get_backlinks(&conn, "target.md").unwrap().len(), 1);
+        let text = fs::read_to_string(root.join("page.md")).unwrap();
+        let tasks: Vec<_> = crate::tasks::parse("page.md", &text).into_iter().map(|(t, _)| crate::tasks::text_of(&t).to_string()).collect();
+        assert_eq!(tasks, ["column task", "tab task"]);
+        drop(conn);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn jobs_behind_a_closed_gate_wait_and_keep_their_order() {
         let gate = std::sync::Arc::new(Gate::closed_for(Duration::from_secs(60)));

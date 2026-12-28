@@ -12,6 +12,10 @@ What changed in each version of NoteDeck, newest first.
 - **Blocks can be handled like blocks:** **+** and **⋮⋮** beside each one, a menu to turn it into something else, duplicate, move or delete it, and dragging to move it or nest a list item.
 - **Tables are edited in their cells:** `Tab`, `Enter` and the arrows move between them, rows and columns are added, moved, aligned and deleted with the mouse, and cells pasted from a spreadsheet fill the table. Untouched rows of the file stay as they were.
 - **Toggles are edited where they stand,** with blocks inside that can be typed, dragged in and out and nested. Open or closed is never written into the file.
+- **Columns:** `/2 columns` to `/5 columns`, or drag a block beside another. Widths are dragged, a narrow window stacks them, and each column is written in like the page.
+- **Tabs:** `/tabs`, with adding, renaming, reordering and deleting; in other programs they are toggles.
+- Columns and tabs in the reading view, print and HTML export; Word puts them one below another.
+- Fixed: errors when turning a lone `*` into another block, moving an empty numbered item up, and pressing `Delete` inside some half-typed formatting.
 - **Colour** in a block's menu, and **Edit source** for tables, toggles, math and diagrams.
 - What you type right after **New Page**, before the page is there, is no longer lost.
 - **Select whole blocks** with `Escape`, then move, copy, duplicate or delete them. `Alt+Shift+Up` / `Down` moves the block you are in.

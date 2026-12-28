@@ -9,8 +9,10 @@
 
 import { StateEffect, StateField } from '@codemirror/state';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import { blockInfo, frontMatter, isGapLine, isPictureLine, titleLineNumber } from './page-mode.js';
+import { frontMatter, isGapLine, itemInfo, pageModeFacet, isPictureLine, titleLineNumber } from './page-mode.js';
 import { colorWrappers } from './formats.js';
+import { containerAtLine } from './containers.js';
+import { fragmentFacet } from './fragment.js';
 import { pageTableEnd } from './tables.js';
 import { boxOf, isFolded, toggleAt, toggleOpening, toggles } from './toggles.js';
 
@@ -63,11 +65,12 @@ export function tableEnd(doc, n) {
 const regionCache = new WeakMap();
 
 /** The maths, toggles and tables outside code, in order. */
-function regions(doc) {
+function regions(state) {
+  const { doc } = state;
   let found = regionCache.get(doc);
   if (found) return found;
   found = [];
-  const fm = frontMatter(doc);
+  const fm = frontMatter(state);
   let fence = null;
   const colored = new Map(colorWrappers(doc).map((w) => [w.open, w.close]));
   for (let n = fm ? fm.last + 1 : 1; n <= doc.lines; n++) {
@@ -108,8 +111,8 @@ function regions(doc) {
   return found;
 }
 
-function regionAt(doc, n) {
-  const list = regions(doc);
+function regionAt(state, n) {
+  const list = regions(state);
   let lo = 0;
   let hi = list.length - 1;
   while (lo <= hi) {
@@ -123,7 +126,7 @@ function regionAt(doc, n) {
 
 /** A line of code or maths, whose text only looks like Markdown. */
 export function isVerbatim(state, n) {
-  if (regionAt(state.doc, n)?.type === 'math') return true;
+  if (regionAt(state, n)?.type === 'math') return true;
   const line = state.doc.line(n);
   for (let node = treeFor(state, line.to).resolveInner(line.to, -1); node; node = node.parent) {
     if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
@@ -140,8 +143,8 @@ function treeFor(state, pos) {
   return ensureSyntaxTree(state, upTo, 200) ?? syntaxTree(state);
 }
 
-export const firstBodyLine = (doc) => {
-  const fm = frontMatter(doc);
+export const firstBodyLine = (state) => {
+  const fm = frontMatter(state);
   return fm ? fm.last + 1 : 1;
 };
 
@@ -152,8 +155,9 @@ export function nextText(doc, n) {
   return n <= doc.lines ? n : null;
 }
 
-export function prevText(doc, n) {
-  const first = firstBodyLine(doc);
+export function prevText(state, n) {
+  const { doc } = state;
+  const first = firstBodyLine(state);
   while (n >= first && isBlankLine(doc, n)) n--;
   return n >= first ? n : null;
 }
@@ -215,7 +219,7 @@ function textBlock(state, n) {
     if (t.open > n && t.open <= last) last = t.open - 1;
   }
 
-  const region = regionAt(doc, n);
+  const region = regionAt(state, n);
   if (region && !quote) {
     if (type === 'item' && first < region.first) {
       last = Math.max(last, region.last);
@@ -224,7 +228,7 @@ function textBlock(state, n) {
     }
   } else if (!quote) {
     // Text the tree joins to maths or a toggle next to it is still a block of its own.
-    for (const r of regions(doc)) {
+    for (const r of regions(state)) {
       if (r.last < n && r.last >= first && type !== 'item') first = r.last + 1;
       if (r.first > n && r.first <= last && type !== 'item') last = r.first - 1;
       if (r.first > n) break;
@@ -241,9 +245,9 @@ function textBlock(state, n) {
     from: doc.line(first).from, to: doc.line(last).to, box: box?.open ?? null,
   };
   if (type === 'item') {
-    const info = blockInfo(head);
+    const info = itemInfo(head);
     block.list = info.type === 'ordered' ? 'number' : info.type === 'task' ? 'todo' : 'bullet';
-    block.indent = info.indent ?? /^\s*/.exec(head)[0];
+    block.indent = info.indent;
     block.depth = items.length - 1;
     block.parent = items[1] ? doc.lineAt(items[1].from).number : null;
   }
@@ -262,7 +266,15 @@ function toggleBlock(doc, t) {
 export function blockAt(state, pos) {
   const { doc } = state;
   const n = doc.lineAt(pos).number;
-  if (n < firstBodyLine(doc)) return null;
+  if (n < firstBodyLine(state)) return null;
+  // Columns and tabs are one block; what is in them belongs to the editors of their panes.
+  const whole = state.facet(pageModeFacet) && !state.facet(fragmentFacet) && containerAtLine(doc, n);
+  if (whole) {
+    return {
+      type: whole.type, first: whole.open, last: whole.close, level: 0, depth: 0, parent: null, indent: '', list: null,
+      from: whole.from, to: whole.to, box: boxOf(doc, whole.open)?.open ?? null, title: false,
+    };
+  }
   const toggle = toggleAt(doc, n);
   const box = boxOf(doc, n);
   // A toggle's title and tags stand for all of it, unless a colour around it does.
@@ -273,10 +285,10 @@ export function blockAt(state, pos) {
     if (n !== toggle.sum && isBlankLine(doc, n)) return null;
     block = toggleBlock(doc, toggle);
   } else if (isBlankLine(doc, n)) {
-    const prev = prevText(doc, n);
+    const prev = prevText(state, n);
     const around = prev && (!box || prev >= box.first) && textBlock(state, prev);
     if (around && around.last >= n) block = around;
-    else if (isGapLine(doc, n)) return null;
+    else if (isGapLine(state, n)) return null;
     else {
       const line = doc.line(n);
       block = { type: 'empty', first: n, last: n, level: 0, depth: 0, parent: null, indent: '', list: null, from: line.from, to: line.to, box: box?.open ?? null };
@@ -284,7 +296,7 @@ export function blockAt(state, pos) {
   } else {
     block = textBlock(state, n);
   }
-  block.title = block.first === titleLineNumber(doc);
+  block.title = block.first === titleLineNumber(state);
   return block;
 }
 
@@ -301,7 +313,7 @@ export function blockAfterLine(state, n) {
 
 /** The last block that starts before line `n`, or null. */
 export function blockBeforeLine(state, n) {
-  for (let m = n - 1; m >= firstBodyLine(state.doc); m--) {
+  for (let m = n - 1; m >= firstBodyLine(state); m--) {
     const block = blockOfLine(state, m);
     if (block && block.first === m && !isFolded(state, m)) return block;
   }
@@ -317,7 +329,7 @@ export function sibling(state, block, dir) {
     const next = n && blockOfLine(state, n);
     return next && next.first > block.last && same(next) ? next : null;
   }
-  const n = prevText(doc, block.first - 1);
+  const n = prevText(state, block.first - 1);
   let prev = n && blockOfLine(state, n);
   while (prev && prev.depth > block.depth) prev = blockOfLine(state, prev.parent);
   while (prev && prev.box !== block.box && prev.box !== null) prev = blockOfLine(state, prev.box);

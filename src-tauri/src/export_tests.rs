@@ -239,3 +239,21 @@ fn page_blocks_are_kept_and_players_become_links() {
     assert_eq!(relative("a/b", "a/c.mp3"), "../c.mp3");
 }
 
+
+#[test]
+fn columns_stay_and_tabs_open_one_below_another() {
+    let md = "<div class=\"nd-columns\">\n\n<div class=\"nd-column nd-w-40\">\n\nleft\n\n</div>\n\n<div class=\"nd-column\">\n\nright\n\n</div>\n\n</div>\n\n<div class=\"nd-tabs\">\n\n<details>\n<summary>One</summary>\n\n<details>\n<summary>inner</summary>\n\nx\n\n</details>\n\n</details>\n\n<details>\n<summary>Two</summary>\n\ny\n\n</details>\n\n</div>\n";
+    let (clean, problems) = clean(&markdown::render(md), 1, "", reader(&[]));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(clean.contains("<div class=\"nd-column nd-w-40\">") && clean.contains("<div class=\"nd-tabs\">"), "{clean}");
+    let saved = document("t", &clean, false);
+    // The two tabs are open; the toggle inside the first is as it was.
+    assert_eq!(saved.matches("<details open>").count(), 2, "{saved}");
+    assert!(saved.contains("div.nd-columns {") && !saved.contains("<script"), "{saved}");
+    assert_eq!(document("t", &clean, true).matches("<details open").count(), 3);
+    let word = tabs_as_headings(&clean);
+    assert!(word.contains("<h3>One</h3>") && word.contains("<h3>Two</h3>"), "{word}");
+    assert!(word.contains("<summary>inner</summary>"), "{word}");
+    assert_eq!(word.matches("<details").count(), 1, "{word}");
+    assert_eq!(word.matches("</details>").count(), 1, "{word}");
+}

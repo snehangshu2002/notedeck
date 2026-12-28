@@ -17,6 +17,10 @@ import { pageTableEnd } from './tables.js';
 import { boxDepth, flip, isOpen, setToggle, showSource, sourceState, toggles } from './toggles.js';
 import { insertChild } from './toggle-commands.js';
 import { PageTableWidget } from './table-view.js';
+import { containerWidget } from './container-view.js';
+import { containers } from './containers.js';
+import { setTab } from './panes.js';
+import { fragmentFacet, paneIdle, setPaneFocus } from './fragment.js';
 import { analyze } from './inline.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
@@ -51,6 +55,8 @@ const INLINE_MATH_RE = /(?<!\\)\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$/g;
 function selectionTouches(state, from, to) {
   // While whole blocks are picked they all stay drawn; no Markdown shows.
   if (state.field(blockSelection, false)) return false;
+  // A column or tab that is not written in has its cursor nowhere.
+  if (state.field(paneIdle, false)) return false;
   for (const range of state.selection.ranges) {
     if (range.from <= to && range.to >= from) {
       return true;
@@ -1054,8 +1060,8 @@ const plainWords = (text) => text
 function headings(state, page) {
   const { doc } = state;
   const found = [];
-  const title = page ? titleLineNumber(doc) : 0;
-  const fm = frontMatter(doc);
+  const title = page ? titleLineNumber(state) : 0;
+  const fm = frontMatter(state);
   let fence = null;
   let n = 0;
   let pos = 0;
@@ -1253,13 +1259,13 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
   let lineNo = 1;
 
   // Front matter: shown as a quiet block, never as a rule and a heading. A page hides it.
-  const fm = page ? frontMatter(doc) : null;
+  const fm = page ? frontMatter(state) : null;
   if (fm) {
     for (let i = 1; i <= fm.last; i++) codeBlockLines.add(i);
     hide(0, fm.to, { block: true });
     blockReplaced.push({ from: 0, to: fm.to });
     lineNo = fm.last + 1;
-  } else if (/^---\s*$/.test(doc.line(1).text)) {
+  } else if (!state.facet(fragmentFacet) && /^---\s*$/.test(doc.line(1).text)) {
     for (let n = 2; n <= Math.min(doc.lines, 200); n++) {
       if (!/^(---|\.\.\.)\s*$/.test(doc.line(n).text)) continue;
       for (let i = 1; i <= n; i++) {
@@ -1295,9 +1301,24 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
   }
 
+  // Columns and tabs: one widget for the whole block, with editors for its panes.
+  const panes = page && !state.facet(fragmentFacet)
+    ? new Map(containers(doc).map((b) => [b.open, b])) : null;
+
   while (lineNo <= doc.lines) {
     const line = doc.line(lineNo);
     const text = line.text;
+
+    const block = !inFence && panes?.get(lineNo);
+    if (block && !inSource(block.from, block.to)) {
+      const widget = containerWidget(state, block);
+      const deco = Decoration.replace({ widget, block: true }).range(block.from, block.to);
+      decos.push(deco);
+      atomic.push(deco);
+      blockReplaced.push({ from: block.from, to: block.to });
+      lineNo = block.close + 1;
+      continue;
+    }
 
     const ending = closing.get(lineNo);
     if (ending) {
@@ -1944,7 +1965,7 @@ function placeInToggles(state, decos, atomic) {
 /** Placeholders, and less room for the blank lines that only separate blocks. */
 function decoratePage(state, codeBlockLines, blockReplaced, decos) {
   const doc = state.doc;
-  const title = titleLineNumber(doc);
+  const title = titleLineNumber(state);
   const head = state.selection.main.head;
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n);
@@ -1953,7 +1974,7 @@ function decoratePage(state, codeBlockLines, blockReplaced, decos) {
     let words = '';
     if (!line.text) {
       if (cursor) words = 'Write, or press / for commands';
-      else if (isGapLine(doc, n)) decos.push(Decoration.line({ class: 'nd-page-gap' }).range(line.from));
+      else if (isGapLine(state, n)) decos.push(Decoration.line({ class: 'nd-page-gap' }).range(line.from));
     } else {
       const info = blockInfo(line.text);
       if (info.contentFrom === line.text.length) {
@@ -1991,9 +2012,11 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
       const enabled = tr.state.field(modeField);
       if (!enabled) return off;
       const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect) || e.is(setBlockSelection)
-        || e.is(setToggle) || e.is(showSource))
+        || e.is(setToggle) || e.is(showSource) || e.is(setTab) || e.is(setPaneFocus))
         || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet)
-        || tr.startState.readOnly !== tr.state.readOnly;
+        || tr.startState.readOnly !== tr.state.readOnly
+        // Panes are editors with a theme of their own.
+        || (tr.state.facet(pageModeFacet) && tr.startState.facet(EditorView.darkTheme) !== tr.state.facet(EditorView.darkTheme));
       // Long notes are parsed in steps; links and marks appear when their part is done.
       const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState);
       if (tr.docChanged || tr.selection || modeChanged || parsed) {

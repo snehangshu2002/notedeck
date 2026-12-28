@@ -1038,3 +1038,55 @@
 .ctx-menu.nd-color-flyout { min-width: 220px; max-height: min(420px, 70vh); overflow-y: auto; }
 .nd-color-flyout .ctx-item { flex: none; justify-content: flex-start; gap: 8px; }
 .nd-color-flyout .ctx-item .nd-sample { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; overflow: visible; border: 1px solid var(--border, #8884); border-radius: 4px; font-weight: 700; }
+
+/* ---------------------------------------------------------------- Columns and tabs of a page */
+.nd-editor-host .nd-panes { position: relative; padding: 2px 0; }
+.nd-editor-host .nd-pane { min-width: 0; }
+.nd-editor-host .nd-pane > .cm-editor { height: auto; background: transparent; outline: 0; }
+.nd-editor-host .nd-pane > .cm-editor > .cm-scroller { overflow: visible; font: inherit; line-height: inherit; padding-left: 46px; margin-left: -46px; }
+.nd-editor-host[data-page] .nd-pane > .cm-editor > .cm-scroller > .cm-content { max-width: none; min-width: 0; margin: 0; padding: 0; min-height: 1.6em; }
+.nd-editor-host[data-page] .nd-pane .cm-line { padding-left: 0; padding-right: 0; }
+/* Stands in for an editor while the page is scrolled. */
+.nd-editor-host .nd-pane-wait { white-space: pre-wrap; overflow: hidden; opacity: 0.55; line-height: 1.6; }
+/* Only the pane being written in says where typing goes. */
+.nd-editor-host .nd-pane > .cm-editor:not(.cm-focused) .nd-placeholder { visibility: hidden; }
+
+/* Columns stand side by side, and one below another where the page is narrow. */
+.nd-editor-host .nd-cols { container-type: inline-size; }
+.nd-editor-host .nd-row { display: flex; align-items: stretch; }
+.nd-editor-host .nd-column2 { position: relative; flex-basis: 0; flex-shrink: 1; min-width: 0; cursor: text; }
+.nd-editor-host .nd-col-resize { flex: 0 0 8px; margin-right: 48px; align-self: stretch; cursor: col-resize; border-radius: 3px; touch-action: none; }
+.nd-editor-host .nd-col-resize::after { content: ''; display: block; width: 2px; height: 100%; margin: 0 3px; border-radius: 1px; background: var(--nd-accent); opacity: 0; }
+.nd-editor-host .nd-col-resize:hover::after, .nd-editor-host .nd-col-resize:focus-visible::after, .nd-editor-host .nd-col-resize.is-dragging::after { opacity: 0.6; }
+@container (max-width: 599px) {
+  .nd-editor-host .nd-row { flex-direction: column; }
+  .nd-editor-host .nd-col-resize { display: none; }
+  .nd-editor-host .nd-column2 { flex-basis: auto; }
+}
+
+/* The handles: of one column or tab, and of the whole block. */
+.nd-editor-host .nd-pane-handle { border: 1px solid var(--nd-border, #8884); background: var(--nd-bg, #fff); color: var(--nd-muted, #888); border-radius: 5px; font: 600 12px/1 system-ui, sans-serif; padding: 2px 6px; cursor: pointer; }
+.nd-editor-host .nd-col-handle { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); z-index: 3; opacity: 0; }
+.nd-editor-host .nd-container-handle { position: absolute; top: -12px; right: 0; z-index: 3; opacity: 0; letter-spacing: -2px; }
+.nd-editor-host .nd-column2:hover > .nd-col-handle, .nd-editor-host .nd-panes:hover > .nd-container-handle, .nd-editor-host .nd-pane-handle:focus-visible { opacity: 1; }
+
+/* Tabs. */
+.nd-editor-host .nd-tabbar { position: relative; display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--nd-border, #8884); margin-bottom: 6px; padding-right: 40px; }
+.nd-editor-host .nd-tablist { display: flex; flex-wrap: wrap; min-width: 0; }
+.nd-editor-host .nd-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--nd-muted, #888); font: inherit; font-size: 0.93em; padding: 4px 12px; cursor: pointer; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; touch-action: none; }
+.nd-editor-host .nd-tab[aria-selected="true"] { color: var(--nd-fg); border-bottom-color: var(--nd-accent); font-weight: 600; }
+.nd-editor-host .nd-tab:focus-visible { outline: 2px solid var(--nd-accent); outline-offset: -2px; }
+.nd-editor-host .nd-tab-name { font: inherit; font-size: 0.93em; padding: 2px 8px; margin: 2px 4px; border: 1px solid var(--nd-accent); border-radius: 5px; background: var(--nd-bg, #fff); color: var(--nd-fg); }
+.nd-editor-host .nd-tab-add { opacity: 0; }
+.nd-editor-host .nd-tabs2:hover .nd-tab-add { opacity: 1; }
+.nd-editor-host .nd-tabs2 > .nd-container-handle { top: 6px; }
+.nd-editor-host .nd-tab-dropline { position: absolute; top: 3px; bottom: 3px; width: 2px; background: var(--nd-accent); }
+.nd-editor-host .nd-tabpanel { cursor: text; }
+
+.nd-editor-host .nd-panes.is-selected { background: color-mix(in srgb, var(--nd-accent) 18%, transparent); }
+.nd-editor-host .cm-editor.nd-in-pane > .cm-scroller > .cm-selectionLayer,
+.nd-editor-host .cm-editor.nd-in-pane > .cm-scroller > .cm-cursorLayer { display: none; }
+.nd-editor-host .nd-block-dropline.is-vertical { height: auto; }
+/* A narrow column cuts the placeholder short, not into its neighbour. */
+.nd-editor-host .nd-pane .cm-line { position: relative; }
+.nd-editor-host .nd-pane .nd-placeholder { position: absolute; left: 0; right: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

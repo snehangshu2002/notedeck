@@ -7,6 +7,7 @@
  */
 
 import { Annotation, EditorSelection, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { tabTagLines } from './containers.js';
 
 const OPEN = /^<details(?:\s[^<>]*)?>[ \t]*$/i;
 const OPEN_ONE = /^<details(?:\s[^<>]*)?>[ \t]*<summary(?:\s[^<>]*)?>.*<\/summary>[ \t]*$/i;
@@ -45,7 +46,10 @@ export function toggles(doc) {
   const stack = [];
   let fence = null;
   let math = false;
+  // The `<details>` of a tab is no toggle.
+  const tags = tabTagLines(doc);
   for (let n = 1; n < lines.length; n++) {
+    if (tags.has(n)) continue;
     const text = lines[n];
     const mark = FENCE.exec(text);
     if (fence) {

@@ -13,6 +13,7 @@ import {
   blockAfterLine, blockBeforeLine, blockOfLine, blockSelection, nextText, prevText, selectedLines,
   setBlockSelection, wholeBlocks,
 } from './blocks.js';
+import { containerAtLine } from './containers.js';
 import {
   deleteBlocks, dispatchBlock, duplicateBlocks, insertBlocks, moveStep,
 } from './block-commands.js';
@@ -52,12 +53,14 @@ export function leaveBlocks(view, edit = false) {
   if (!range) return false;
   const { state } = view;
   const { doc } = state;
-  const last = prevText(doc, range.last) ?? range.last;
+  const last = prevText(state, range.last) ?? range.last;
   const block = blockOfLine(state, last);
   let pos = doc.line(last).to;
+  // Columns and tabs: Enter goes into a pane, never onto a tag.
+  if (block?.type === 'columns' || block?.type === 'tabs') pos = containerAtLine(doc, last).panes[0].from;
   if (!edit && block && WIDGETS.has(block.type)) {
     const next = nextText(doc, block.last + 1);
-    const prev = prevText(doc, block.first - 1);
+    const prev = prevText(state, block.first - 1);
     if (next) pos = doc.line(next).from + blockInfo(doc.line(next).text).contentFrom;
     else if (prev) pos = doc.line(prev).to;
   }
@@ -95,7 +98,7 @@ function escape(view) {
   let n = state.doc.lineAt(state.selection.main.head).number;
   let block = blockOfLine(state, n);
   if (!block) {
-    n = prevText(state.doc, n) ?? nextText(state.doc, n);
+    n = prevText(state, n) ?? nextText(state.doc, n);
     block = n && blockOfLine(state, n);
   }
   if (!block) return false;
@@ -179,7 +182,7 @@ const events = Prec.highest(EditorView.domEventHandlers({
     event.preventDefault();
     const text = event.clipboardData?.getData('text/plain');
     // Pasted blocks go under the picked ones.
-    if (text) runBlocks(view, insertBlocks(view.state, prevText(view.state.doc, range.last) ?? range.last, text));
+    if (text) runBlocks(view, insertBlocks(view.state, prevText(view.state, range.last) ?? range.last, text));
     return true;
   },
   mousedown(_event, view) {

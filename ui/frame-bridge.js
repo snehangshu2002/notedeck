@@ -68,6 +68,71 @@
   }
   renderMath();
 
+  // ---- Tabs: `div.nd-tabs` holds a <details> for each tab. Without a script they stay toggles;
+  // here one is shown at a time, picked from a tab strip. Printing shows all of them (the sheet
+  // does that), with their names as headings.
+  var tabsSeq = 0;
+  var shownTabs = [];
+  function tabPanes(group) {
+    return Array.prototype.filter.call(group.children, function(c) { return c.tagName === "DETAILS"; });
+  }
+  function selectTab(group, index) {
+    var panes = tabPanes(group), list = group.querySelector(":scope > .nd-tablist");
+    for (var i = 0; i < panes.length; i++) {
+      panes[i].classList.toggle("nd-tab-on", i === index);
+      var tab = list.children[i];
+      tab.setAttribute("aria-selected", String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+    }
+    shownTabs[Number(group.getAttribute("data-nd-tabs"))] = index;
+  }
+  function wireTabs() {
+    // Notes only: an HTML note may use the class for something of its own.
+    if (TOKEN && !document.documentElement.hasAttribute("data-nd-md")) return;
+    var groups = document.querySelectorAll("div.nd-tabs");
+    for (var g = 0; g < groups.length; g++) (function(group, at) {
+      var panes = tabPanes(group);
+      if (!panes.length || group.classList.contains("nd-tabs-on")) return;
+      var list = document.createElement("div");
+      list.className = "nd-tablist";
+      list.setAttribute("role", "tablist");
+      panes.forEach(function(pane, i) {
+        var summary = pane.querySelector(":scope > summary");
+        var tab = document.createElement("button");
+        tab.type = "button";
+        tab.setAttribute("role", "tab");
+        tab.id = "nd-tab-" + (++tabsSeq);
+        tab.textContent = (summary && summary.textContent.trim()) || "Untitled";
+        pane.id = pane.id || tab.id + "-panel";
+        pane.setAttribute("role", "tabpanel");
+        pane.setAttribute("aria-labelledby", tab.id);
+        tab.setAttribute("aria-controls", pane.id);
+        pane.open = true;
+        tab.addEventListener("click", function() { selectTab(group, i); postSize(); });
+        tab.addEventListener("keydown", function(e) {
+          var to = { ArrowLeft: (i + panes.length - 1) % panes.length, ArrowRight: (i + 1) % panes.length, Home: 0, End: panes.length - 1 }[e.key];
+          if (to === undefined) return;
+          e.preventDefault();
+          selectTab(group, to);
+          list.children[to].focus();
+          postSize();
+        });
+        list.appendChild(tab);
+      });
+      group.insertBefore(list, group.firstChild);
+      group.setAttribute("data-nd-tabs", String(at));
+      group.classList.add("nd-tabs-on");
+      selectTab(group, Math.min(shownTabs[at] || 0, panes.length - 1));
+    })(groups[g], g);
+  }
+  // Show the tabs that hold `el`, before it is scrolled to.
+  function revealTabs(el) {
+    for (var pane = el && el.closest && el.closest(".nd-tabs-on > details"); pane;
+         pane = pane.parentElement.closest(".nd-tabs-on > details")) {
+      selectTab(pane.parentElement, tabPanes(pane.parentElement).indexOf(pane));
+    }
+  }
+
   // ---- Diagrams: ```mermaid blocks arrive as div.nd-mermaid holding their source. Mermaid
   // (vendored next to this script) is loaded only when a page has one. The source is untrusted:
   // strict mode, and keys that a diagram's own %%{init}%% or front matter may not change.
@@ -227,7 +292,7 @@
     return mmdQueue;
   }
   // A page opened by `?render=md` has no token and no app to talk to: only draw.
-  if (!TOKEN) { renderMermaid(); return; }
+  if (!TOKEN) { wireTabs(); renderMermaid(); return; }
   var suppressScroll = false;
   var suppressTimer = null;
   var scrollRaf = null;
@@ -269,6 +334,7 @@
     activeIdx = ((idx % hits.length) + hits.length) % hits.length;
     var el = hits[activeIdx];
     el.classList.add("nd-find-active");
+    if (doScroll) revealTabs(el);
     if (doScroll) {
       try { el.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) {}
     }
@@ -298,6 +364,8 @@
         if (!p) return NodeFilter.FILTER_REJECT;
         // A <mark> inside a drawing would break it.
         if (p.closest && p.closest("svg, .nd-mermaid-menu")) return NodeFilter.FILTER_REJECT;
+        // A tab's name is found on its tab, not in the heading that only paper shows.
+        if (p.tagName === "SUMMARY" && p.parentElement && p.parentElement.parentElement && p.parentElement.parentElement.classList.contains("nd-tabs-on")) return NodeFilter.FILTER_REJECT;
         var tag = p.tagName;
         if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEXTAREA" || tag === "INPUT") return NodeFilter.FILTER_REJECT;
         // KaTeX keeps a hidden MathML copy of each formula; search only the visible one.
@@ -362,6 +430,7 @@
       var head = d.querySelector(":scope > summary");
       if (!head || !head.contains(target)) d.open = true;
     }
+    revealTabs(target);
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function wireNote() {
@@ -459,6 +528,7 @@
       if (!hit || s[1] >= line || s[0] >= span[0]) { hit = els[i]; span = s; }
     }
     if (!hit || line <= 1) { window.scrollTo(0, 0); return; }
+    revealTabs(hit);
     var r = hit.getBoundingClientRect();
     window.scrollTo(0, window.scrollY + r.top + r.height * Math.min(1, (line - span[0]) / (span[1] - span[0] + 1)));
   }
@@ -514,6 +584,7 @@
       var prevY = window.scrollY;
       hits = [];
       document.body.innerHTML = d.html;
+      wireTabs();
       wireNote();
       var restore = function() {
         if (d.scrollRatio != null) {
@@ -591,6 +662,7 @@
       // comrak puts the id on an empty <a class="anchor"> inside the heading.
       if (target && target.closest) target = target.closest("h1, h2, h3, h4, h5, h6") || target;
       if (target) {
+        revealTabs(target);
         setSuppress();
         target.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -609,6 +681,7 @@
       postCount();
     }
   });
+  wireTabs();
   wireNote();
   renderMermaid();
 })();

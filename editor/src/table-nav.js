@@ -37,8 +37,8 @@ export function tableStep(state, forward) {
   const { doc } = state;
   const n = doc.lineAt(state.selection.main.head).number;
   // Past the tags of toggles and what closed ones hold.
-  let m = forward ? nextText(doc, n + 1) : prevText(doc, n - 1);
-  while (m && (isTagLine(doc, m) || isFolded(state, m))) m = forward ? nextText(doc, m + 1) : prevText(doc, m - 1);
+  let m = forward ? nextText(doc, n + 1) : prevText(state, n - 1);
+  while (m && (isTagLine(doc, m) || isFolded(state, m))) m = forward ? nextText(doc, m + 1) : prevText(state, m - 1);
   if (!m) return null;
   const table = tableAround(doc, m);
   if (!table || tableAround(doc, n)) return null;
@@ -59,7 +59,7 @@ export function tableBackspace(state) {
   const head = state.selection.main.head;
   const line = doc.lineAt(head);
   if (head !== line.from + blockInfo(line.text).contentFrom || blockInfo(line.text).contentFrom || line.number < 2) return null;
-  const m = prevText(doc, line.number - 1);
+  const m = prevText(state, line.number - 1);
   const table = m && tableAround(doc, m);
   if (!table || table.last !== m || tableAround(doc, line.number)) return null;
   const end = lastCell(doc, table);

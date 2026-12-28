@@ -28,7 +28,7 @@ function nodeNames(state, pos) {
 /** The parts of line `n` that may be formatted, as columns. */
 function lineParts(state, n) {
   const { doc } = state;
-  const fm = frontMatter(doc);
+  const fm = frontMatter(state);
   const { text } = doc.line(n);
   if (fm && n <= fm.last) return [];
   if (!text.trim() || NAV_LINE.test(text) || /^\s*(`{3,}|~{3,}|\$\$)/.test(text) || isVerbatim(state, n)) return [];
