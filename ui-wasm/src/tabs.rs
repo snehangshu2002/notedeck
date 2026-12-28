@@ -286,7 +286,18 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
         });
     }));
 
-    context_menu(ev.client_x() as f64, ev.client_y() as f64, items);
+    let (x, y) = (ev.client_x() as f64, ev.client_y() as f64);
+    if t.is_dir || t.kind != "markdown" {
+        return context_menu(x, y, items);
+    }
+    spawn(async move {
+        // Which of the two it offers takes reading the file.
+        if let Some(item) = store.page_item(t.root, &t.path).await {
+            let at = items.iter().position(|i| i.label == "Copy relative path").unwrap_or(items.len());
+            items.insert(at, item);
+        }
+        context_menu(x, y, items);
+    });
 }
 
 fn reopen_item(store: Store) -> CtxItem {

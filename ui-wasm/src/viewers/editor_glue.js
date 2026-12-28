@@ -74,6 +74,10 @@ export class EditorCore {
     this.handle?.setMode(mode);
   }
 
+  setPage(page) {
+    this.handle?.setPage(!!page);
+  }
+
   setWrap(wrap) {
     this.handle?.setWrap(!!wrap);
   }

@@ -34,6 +34,7 @@ pub mod names {
     }
     names! {
         NEW_FILE NEW_FILE_DOTS "New File";
+        NEW_PAGE NEW_PAGE_DOTS "New Page";
         NEW_FOLDER NEW_FOLDER_DOTS "New Folder";
         OPEN_FILE OPEN_FILE_DOTS "Open File";
         OPEN_FOLDER OPEN_FOLDER_DOTS "Open Folder";
@@ -104,6 +105,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("toggle-paper-dim", MORE, "Dim document pages in the dark theme", Free, &[]),
     cmd("collapse-all", MORE, "Collapse all folders", Free, &[]),
     cmd("new-folder", MORE, names::NEW_FOLDER, Free, &[]),
+    cmd("new-page", MORE, names::NEW_PAGE, Free, &[]),
     cmd("capture", MORE, "Quick capture", Free, &[]),
     cmd("insert-template", MORE, "Insert template", Free, &[]),
     cmd("toggle-favorite", MORE, "Add or remove the open file from favorites", Free, &[]),

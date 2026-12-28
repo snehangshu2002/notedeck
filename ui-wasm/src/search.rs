@@ -40,6 +40,7 @@ struct CmdDef {
 const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search" },
     CmdDef { id: "bulk-tag", label: "Rename or merge a tag\u{2026}", icon: "list" },
+    CmdDef { id: "new-page", label: names::NEW_PAGE, icon: "plus" },
     CmdDef { id: "new-note", label: names::NEW_FILE_DOTS, icon: "filePlus" },
     CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock" },
     CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note" },
@@ -165,6 +166,7 @@ fn current_folder(store: Store) -> Option<(u32, String)> {
 
 pub(crate) fn run_command(store: Store, id: &str) {
     match id {
+        "new-page" => store.new_page_here(),
         "new-note" => store.new_file_here(),
         "today" | "capture" | "insert-template" => crate::daily::run_command(store, id),
         "bulk-replace" => store.open_bulk(false),

@@ -5,7 +5,8 @@
   "type": "module",
   "description": "CodeMirror 6 live-preview Markdown, LaTeX, and code editor bundle for NoteDeck",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.0",

@@ -385,14 +385,15 @@ pub fn FolderView() -> impl IntoView {
         Some(n) => {
             let (root, path, entries) = (n.root, n.path.clone(), n.entries.clone());
             if entries.is_empty() {
-                let p3 = path;
+                let (p2, p3) = (path.clone(), path);
                 view! {
                     <div class="empty-state">
                         <div class="big-icon">{icon_view("folderOpen", "")}</div>
                         <h2>{format!("{} is empty", n.name)}</h2>
                         <p class="muted">"Create a file here, or drag files in from your file manager."</p>
                         <div class="row-btns">
-                            <button class="btn primary" on:click=move |_| { let p = p3.clone(); spawn(async move { store.new_note(root, &p).await }) }>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
+                            <button class="btn primary" on:click=move |_| { let p = p2.clone(); spawn(async move { store.new_page(root, &p).await }) }>{icon_view("plus", "")}{names::NEW_PAGE}</button>
+                            <button class="btn" on:click=move |_| { let p = p3.clone(); spawn(async move { store.new_note(root, &p).await }) }>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
                         </div>
                     </div>
                 }
@@ -492,7 +493,8 @@ pub fn Home() -> impl IntoView {
         view! {
             <div class="home">
                 <div class="home-actions">
-                    <button class="btn primary" on:click=move |_| store.new_file_here()>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
+                    <button class="btn primary" on:click=move |_| store.new_page_here()>{icon_view("plus", "")}{names::NEW_PAGE}</button>
+                    <button class="btn" on:click=move |_| store.new_file_here()>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
                     <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"{move || store.key_of("search").map(|k| view! { <kbd>{k.replace('+', " ")}</kbd> })}</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}{dots(names::OPEN_FILE)}</button>
                     <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}{dots(names::OPEN_FOLDER)}</button>

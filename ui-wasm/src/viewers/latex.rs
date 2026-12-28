@@ -516,6 +516,7 @@ impl Ed {
             wrap: self.wrap_on.get_untracked(),
             read_only: !self.disk.editable(),
             theme: self.ctx.theme.get_untracked(),
+            page: false,
             collab: (self.ctx.remote && self.disk.editable()).then(|| (self.ctx.root, self.doc.path())),
         };
         let (me_chg, me_save, me_line) = (self.clone(), self.clone(), self.clone());

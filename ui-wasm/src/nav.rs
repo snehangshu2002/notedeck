@@ -590,7 +590,7 @@ impl Store {
         }
     }
 
-    fn pin_current(self) {
+    pub(crate) fn pin_current(self) {
         if let Some(t) = self.current_target() {
             self.pin_tab(t.root, &t.path);
         }

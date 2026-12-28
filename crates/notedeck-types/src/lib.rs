@@ -9,6 +9,7 @@
 pub mod calendar;
 pub mod daily;
 pub mod google;
+pub mod page;
 pub mod shortcuts;
 pub mod updates;
 

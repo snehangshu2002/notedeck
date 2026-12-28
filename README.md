@@ -187,6 +187,7 @@ Tectonic engine, which downloads the packages of your first document; an install
 
 | | |
 |---|---|
+| **Pages** | **New Page** makes an ordinary `.md` file with `editor: page` in its front matter, and puts the cursor in the title. In a page the Markdown signs stay hidden while you write, empty blocks say what to type, and `[]`, `---` and three backticks make a to-do, a divider and a code block. The file takes the name of its title. Any Markdown note can be opened as a page and switched back; its text is not changed. |
 | **Folders** | Open one or more folders (`Ctrl+Shift+O`). Subfolders are your categories. *Open File* (`Ctrl+O`) opens a single file on its own, without adding its folder. |
 | **Markdown** | CodeMirror 6 editor with Live, Split and Source modes, a `/` menu for blocks, `[[` link completion, callouts, toggles, tables, task lists, `$math$` and Mermaid diagrams, a toolbar on selected text, outline and word count. The reading view is rendered in Rust (comrak + syntect), with footnotes and highlighted code. |
 | **Diagrams** | A ```` ```mermaid ```` block is drawn in the reading view, Live, Split, notebook Markdown cells and exports, in the light or dark theme. A diagram with a mistake shows a short message and its source. The `/` menu has starters. "Copy or save" on a diagram copies it as SVG or saves it as PNG. Diagrams run in the sandboxed note frames in Mermaid's strict mode; very large ones (over 20,000 characters or 300 edges) are not drawn. |

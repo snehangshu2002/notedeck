@@ -312,6 +312,8 @@ pub fn note_template(kind: &str, title: &str) -> (&'static str, String) {
                 "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<style>\n  body {{ font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }}\n</style>\n</head>\n<body>\n<h1>{title}</h1>\n<p></p>\n</body>\n</html>\n"
             ),
         ),
+        // A Markdown note that opens as a page, with an empty title to type into.
+        "page" => ("md", "---\neditor: page\n---\n\n# \n\n".to_string()),
         "txt" => ("txt", String::new()),
         "ipynb" => (
             "ipynb",
@@ -531,6 +533,15 @@ mod tests {
             assert!(body.contains("\\begin{document}") && body.contains("\\end{document}"), "{kind}");
             assert!(body.contains("A \\& B"), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_new_page_is_markdown_that_opens_as_one() {
+        let (ext, body) = note_template("page", "Untitled");
+        assert_eq!(ext, "md");
+        assert_eq!(body, "---\neditor: page\n---\n\n# \n\n");
+        assert!(notedeck_types::page::is_page(&body));
+        assert!(!notedeck_types::page::is_page(&note_template("md", "Untitled").1));
     }
 
     #[test]

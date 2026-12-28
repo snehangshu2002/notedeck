@@ -69,6 +69,7 @@ import {
 } from './live-preview.js';
 import { formatKeymap, runFormat } from './format.js';
 import { slashCommandSource } from './slash-menu.js';
+import { initialCursor, pageExtension } from './page-mode.js';
 import { latexCompletion } from './latex-complete.js';
 import { startCollab } from './collab.js';
 import {
@@ -241,6 +242,9 @@ export function create(container, options = {}) {
     options.lineNumbers !== undefined
       ? Boolean(options.lineNumbers)
       : currentMode === 'latex' || currentMode === 'code';
+  // A page (`editor: page` in the note): only the Live view looks and behaves like one.
+  let currentPage = Boolean(options.page);
+  const pageActive = () => currentPage && currentMode === 'live';
 
   const callbacks = {
     onChange: options.onChange || null,
@@ -258,6 +262,7 @@ export function create(container, options = {}) {
     onScroll: options.onScroll || null,
     onEmbed: options.onEmbed || null,
     onPasteImage: options.onPasteImage || null,
+    onTitleLeave: options.onTitleLeave || null,
   };
   let baseUrl = options.baseUrl || null;
   const isMarkdown = () => currentMode === 'live' || currentMode === 'raw';
@@ -266,6 +271,7 @@ export function create(container, options = {}) {
   hostEl.className = 'nd-editor-host';
   hostEl.setAttribute('data-theme', currentTheme);
   hostEl.setAttribute('data-mode', currentMode);
+  if (pageActive()) hostEl.setAttribute('data-page', '');
   container.innerHTML = '';
   container.appendChild(hostEl);
 
@@ -277,6 +283,25 @@ export function create(container, options = {}) {
   const collabCompartment = new Compartment();
   const historyCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
+  const pageCompartment = new Compartment();
+
+  function buildPageExtension() {
+    if (!pageActive()) return [];
+    return pageExtension({
+      onTitleLeave: (title) => {
+        if (typeof callbacks.onTitleLeave === 'function' && !view.state.readOnly) callbacks.onTitleLeave(title);
+      },
+    });
+  }
+
+  /** Put page mode on or off as the mode and the note ask; the text stays as it is. */
+  function applyPage(effects) {
+    const active = pageActive();
+    hostEl.toggleAttribute('data-page', active);
+    view.dispatch({ effects: [...effects, pageCompartment.reconfigure(buildPageExtension())] });
+    // The cursor may not stay where a page hides the text.
+    if (active) view.dispatch({ selection: view.state.selection });
+  }
 
   const wikilinkSource = createWikilinkSource(() => callbacks.onQueryLinks);
 
@@ -521,6 +546,8 @@ export function create(container, options = {}) {
       themeCompartment.of(buildThemeExtension(currentTheme)),
       langCompartment.of(resolveLanguageExtension(currentMode, currentLang)),
       autocompleteCompartment.of(buildAutocompleteExtension(currentMode)),
+      // After the completion keys, which take Enter and the arrows while the menu is open.
+      pageCompartment.of([]),
       createLivePreviewExtension(currentMode === 'live', () => ({
         onStageHtml: callbacks.onStageHtml,
         onReleaseHtml: callbacks.onReleaseHtml,
@@ -548,6 +575,10 @@ export function create(container, options = {}) {
   });
 
   const view = new EditorView({ state, parent: hostEl });
+  if (pageActive()) {
+    view.dispatch({ effects: pageCompartment.reconfigure(buildPageExtension()) });
+    view.dispatch({ selection: { anchor: initialCursor(view.state) } });
+  }
 
   view.scrollDOM.addEventListener('scroll', () => {
     if (typeof callbacks.onScroll !== 'function' || scrollFrame) return;
@@ -618,14 +649,18 @@ export function create(container, options = {}) {
           : currentMode === 'latex' || currentMode === 'code';
       currentLineNumbers = defaultLines;
 
-      view.dispatch({
-        effects: [
-          langCompartment.reconfigure(resolveLanguageExtension(currentMode, currentLang)),
-          gutterCompartment.reconfigure(buildGutterExtension(currentLineNumbers)),
-          autocompleteCompartment.reconfigure(buildAutocompleteExtension(currentMode)),
-          setLivePreviewModeEffect.of(currentMode === 'live'),
-        ],
-      });
+      applyPage([
+        langCompartment.reconfigure(resolveLanguageExtension(currentMode, currentLang)),
+        gutterCompartment.reconfigure(buildGutterExtension(currentLineNumbers)),
+        autocompleteCompartment.reconfigure(buildAutocompleteExtension(currentMode)),
+        setLivePreviewModeEffect.of(currentMode === 'live'),
+      ]);
+    },
+
+    setPage(page) {
+      if (Boolean(page) === currentPage) return;
+      currentPage = Boolean(page);
+      applyPage([]);
     },
 
     setLineNumbers(enabled) {

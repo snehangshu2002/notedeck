@@ -30,6 +30,8 @@ extern "C" {
     fn set_value(this: &EditorCore, v: &str, preserve_cursor: bool);
     #[wasm_bindgen(method, js_name = setMode)]
     fn set_mode(this: &EditorCore, mode: &str);
+    #[wasm_bindgen(method, js_name = setPage)]
+    fn set_page(this: &EditorCore, page: bool);
     #[wasm_bindgen(method, js_name = setWrap)]
     fn set_wrap(this: &EditorCore, wrap: bool);
     #[wasm_bindgen(method, js_name = setTheme)]
@@ -103,6 +105,8 @@ pub struct EditorCallbacks {
     pub on_embed: Option<Rc<dyn Fn(String) -> LocalFuture<String>>>,
     /// Save a pasted picture (extension, bytes); resolves to its path relative to the note.
     pub on_paste_image: Option<Rc<dyn Fn(String, js_sys::Uint8Array) -> LocalFuture<String>>>,
+    /// Page mode: the cursor or the focus left the title, which reads like this.
+    pub on_title_leave: Option<Rc<dyn Fn(String)>>,
 }
 
 pub struct EditorConfig {
@@ -113,6 +117,8 @@ pub struct EditorConfig {
     pub wrap: bool,
     pub read_only: bool,
     pub theme: String,
+    /// A page (`editor: page`): Live mode hides the Markdown marks.
+    pub page: bool,
     /// (library, path): edit live together with others who have the file open.
     pub collab: Option<(u32, String)>,
 }
@@ -127,6 +133,7 @@ impl Default for EditorConfig {
             wrap: true,
             read_only: false,
             theme: "dark".into(),
+            page: false,
             collab: None,
         }
     }
@@ -169,6 +176,7 @@ impl EditorHandle {
         set("wrap", JsValue::from_bool(cfg.wrap));
         set("readOnly", JsValue::from_bool(cfg.read_only));
         set("theme", JsValue::from_str(&cfg.theme));
+        set("page", JsValue::from_bool(cfg.page));
         if let Some((root, path)) = cfg.collab {
             let c = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&c, &JsValue::from_str("root"), &JsValue::from_f64(root as f64));
@@ -275,6 +283,12 @@ impl EditorHandle {
             keep.push(Box::new(cb));
         }
 
+        if let Some(f) = cbs.on_title_leave {
+            let cb = Closure::<dyn FnMut(String)>::new(move |title: String| f(title));
+            set("onTitleLeave", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+
         let core = EditorCore::new(container, &opts.into())
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
 
@@ -298,6 +312,13 @@ impl EditorHandle {
     pub fn set_mode(&self, mode: &str) {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.set_mode(mode);
+        }
+    }
+
+    /// Page mode on or off; the text is not touched.
+    pub fn set_page(&self, page: bool) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.set_page(page);
         }
     }
 

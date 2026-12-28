@@ -50,6 +50,7 @@ async fn only_window() -> bool {
 pub fn file_menu(store: Store, x: f64, y: f64) {
     let hint = |id: &str| store.key_of_untracked(id).unwrap_or_default();
     let mut items = vec![
+        CtxItem::new(names::NEW_PAGE, "plus", move || store.new_page_here()).hint(hint("new-page")),
         CtxItem::new(&dots(names::NEW_FILE), "filePlus", move || store.new_file_here()).hint(hint("new-note")),
         CtxItem::new(&dots(names::NEW_FOLDER), "folderPlus", move || store.new_folder_here()).hint(hint("new-folder")),
         CtxItem::sep(),

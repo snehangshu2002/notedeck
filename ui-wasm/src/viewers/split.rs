@@ -260,6 +260,7 @@ async fn mount(st: Rc<Split>, el: Element) {
         wrap: true,
         read_only: !st.disk.editable(),
         theme: ctx.theme.get_untracked(),
+        page: false,
         collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, path.clone())),
     };
     if !st.disk.editable() {

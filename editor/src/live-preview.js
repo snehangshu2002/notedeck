@@ -10,6 +10,7 @@ import { StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { cycleHeading, insertLink, toggleInlineWrap } from './format.js';
+import { blockInfo, frontMatter, pageModeFacet, titleLineNumber } from './page-mode.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
@@ -156,6 +157,30 @@ class TextWidget extends WidgetType {
 }
 
 const BULLET = new TextWidget('nd-bullet', '\u2022');
+
+/** Faint words in an empty block of a page. */
+class PlaceholderWidget extends WidgetType {
+  constructor(text) {
+    super();
+    this.text = text;
+  }
+
+  eq(other) {
+    return other.text === this.text;
+  }
+
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = 'nd-placeholder';
+    el.setAttribute('aria-hidden', 'true');
+    el.textContent = this.text;
+    return el;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
 
 /** A picture of the note: `![alt](file.png)`. */
 class ImageWidget extends WidgetType {
@@ -921,6 +946,14 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
   const blockReplaced = []; // { from, to } for multi-line replaced widgets
   const codeBlockLines = new Set(); // 1-based line numbers inside fenced code blocks
   const inlineReplaced = []; // { from, to } for inline replaced widgets/marks
+  // In a page the marks stay hidden on the cursor's line too, and the cursor steps over them.
+  const page = state.facet(pageModeFacet);
+  const atomic = [];
+  const hide = (from, to, spec = {}) => {
+    const deco = Decoration.replace(spec).range(from, to);
+    decos.push(deco);
+    if (page && from < to) atomic.push(deco);
+  };
 
   // Pass 1: Identify fenced code blocks, $$...$$ math blocks, <details> blocks, and GFM tables.
   let inFence = false;
@@ -930,8 +963,14 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
   let lineNo = 1;
 
-  // Front matter: shown as a quiet block, never as a rule and a heading.
-  if (/^---\s*$/.test(doc.line(1).text)) {
+  // Front matter: shown as a quiet block, never as a rule and a heading. A page hides it.
+  const fm = page ? frontMatter(doc) : null;
+  if (fm) {
+    for (let i = 1; i <= fm.last; i++) codeBlockLines.add(i);
+    hide(0, fm.to, { block: true });
+    blockReplaced.push({ from: 0, to: fm.to });
+    lineNo = fm.last + 1;
+  } else if (/^---\s*$/.test(doc.line(1).text)) {
     for (let n = 2; n <= Math.min(doc.lines, 200); n++) {
       if (!/^(---|\.\.\.)\s*$/.test(doc.line(n).text)) continue;
       for (let i = 1; i <= n; i++) {
@@ -1166,6 +1205,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
     const text = line.text;
     const isActiveLine = selectionTouches(state, line.from, line.to);
+    const shown = isActiveLine && !page; // the line shows its Markdown signs
 
     // Callout header
     const calloutMatch = CALLOUT_HEAD_RE.exec(text);
@@ -1202,9 +1242,10 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
         decos.push(Decoration.line({ class: 'nd-blockquote-line' }).range(line.from));
       }
       const mark = QUOTE_RE.exec(text);
-      if (mark && !isActiveLine) {
+      // Callouts show their source on the cursor's line in a page too.
+      if (mark && !(activeCallout ? isActiveLine : shown)) {
         const to = line.from + mark[0].length;
-        decos.push(Decoration.replace({}).range(line.from, to));
+        hide(line.from, to);
         inlineReplaced.push({ from: line.from, to });
       }
     } else {
@@ -1216,9 +1257,9 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     if (hMatch) {
       const level = hMatch[1].length;
       decos.push(Decoration.line({ class: `nd-heading nd-h${level}` }).range(line.from));
-      if (!isActiveLine) {
+      if (!shown) {
         const markerEnd = line.from + hMatch[0].length;
-        decos.push(Decoration.replace({}).range(line.from, markerEnd));
+        hide(line.from, markerEnd);
         inlineReplaced.push({ from: line.from, to: markerEnd });
       }
       continue;
@@ -1238,32 +1279,31 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       const cursorInBracket = state.selection.ranges.some(
         (r) => r.from >= bracketFrom && r.to <= bracketTo && r.empty
       );
-      if (!cursorInBracket) {
+      if (page || !cursorInBracket) {
         // The list marker is hidden too, unless the cursor is on the line.
-        const from = isActiveLine ? bracketFrom : markerFrom;
-        decos.push(
-          Decoration.replace({
-            widget: new TaskCheckboxWidget(checked, bracketFrom),
-          }).range(from, bracketTo)
-        );
+        const from = shown ? bracketFrom : markerFrom;
+        hide(from, bracketTo, { widget: new TaskCheckboxWidget(checked, bracketFrom) });
         inlineReplaced.push({ from, to: bracketTo });
       }
-    } else if (!isActiveLine && !HR_RE.test(text)) {
+    } else if (!shown && !HR_RE.test(text)) {
       const bullet = BULLET_RE.exec(text);
       if (bullet) {
         const from = line.from + bullet[1].length;
-        decos.push(Decoration.replace({ widget: BULLET }).range(from, from + 1));
+        hide(from, from + 1, { widget: BULLET });
         inlineReplaced.push({ from, to: from + 1 });
       }
     }
+    // A page shows the number of an item upright.
+    const numbered = page ? blockInfo(text) : null;
+    if (numbered?.type === 'ordered') {
+      const from = line.from + numbered.quote.length + numbered.indent.length;
+      const to = from + String(numbered.number).length + 1;
+      decos.push(Decoration.mark({ class: 'nd-ol-mark' }).range(from, to));
+    }
 
     // Horizontal rule
-    if (HR_RE.test(text) && !isActiveLine) {
-      decos.push(
-        Decoration.replace({
-          widget: new HorizontalRuleWidget(),
-        }).range(line.from, line.to)
-      );
+    if (HR_RE.test(text) && !shown) {
+      hide(line.from, line.to, { widget: new HorizontalRuleWidget() });
       inlineReplaced.push({ from: line.from, to: line.to });
       continue;
     }
@@ -1295,7 +1335,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
         decos.push(Decoration.mark({ class: cls }).range(node.from, node.to));
 
-        if (!selectionTouches(state, node.from, node.to)) {
+        if (page || !selectionTouches(state, node.from, node.to)) {
           const markName =
             node.name === 'InlineCode'
               ? 'CodeMark'
@@ -1305,7 +1345,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
           let child = node.node.firstChild;
           while (child) {
             if (child.name === markName && !overlapsRange(inlineReplaced, child.from, child.to)) {
-              decos.push(Decoration.replace({}).range(child.from, child.to));
+              hide(child.from, child.to);
               inlineReplaced.push({ from: child.from, to: child.to });
             }
             child = child.nextSibling;
@@ -1330,10 +1370,15 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
           }
           return undefined;
         }
-        if (touched) return undefined;
+        // A page shows the address only while it is being typed (a link that was just made).
+        const editing = page
+          ? marks[0].to >= marks[1].from
+            || state.selection.ranges.some((r) => r.from > marks[1].from && r.to < node.to)
+          : touched;
+        if (editing) return undefined;
         try { href = decodeURIComponent(href); } catch (_err) { /* not encoded */ }
-        decos.push(Decoration.replace({}).range(marks[0].from, marks[0].to));
-        decos.push(Decoration.replace({}).range(marks[1].from, node.to));
+        hide(marks[0].from, marks[0].to);
+        hide(marks[1].from, node.to);
         inlineReplaced.push({ from: marks[0].from, to: marks[0].to }, { from: marks[1].from, to: node.to });
         if (marks[0].to < marks[1].from) {
           decos.push(
@@ -1385,10 +1430,10 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       const to = from + m[0].length;
       if (((text.slice(0, m.index).match(/`/g) || []).length) % 2 === 1) continue;
       decos.push(Decoration.mark({ class: 'nd-highlight' }).range(from, to));
-      if (selectionTouches(state, from, to)) continue;
+      if (!page && selectionTouches(state, from, to)) continue;
       for (const [a, b] of [[from, from + 2], [to - 2, to]]) {
         if (overlapsRange(inlineReplaced, a, b)) continue;
-        decos.push(Decoration.replace({}).range(a, b));
+        hide(a, b);
         inlineReplaced.push({ from: a, to: b });
       }
     }
@@ -1428,7 +1473,41 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
   }
 
-  return Decoration.set(decos, true);
+  if (page) decoratePage(state, codeBlockLines, blockReplaced, decos);
+
+  return { decos: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
+}
+
+/** Placeholders, and less room for the blank lines that only separate blocks. */
+function decoratePage(state, codeBlockLines, blockReplaced, decos) {
+  const doc = state.doc;
+  const title = titleLineNumber(doc);
+  const head = state.selection.main.head;
+  let prevBlank = true;
+  for (let n = 1; n <= doc.lines; n++) {
+    const line = doc.line(n);
+    if (codeBlockLines.has(n) || overlapsRange(blockReplaced, line.from, line.to)) {
+      prevBlank = true;
+      continue;
+    }
+    const blank = !line.text.trim();
+    const cursor = head >= line.from && head <= line.to;
+    let words = '';
+    if (!line.text) {
+      if (cursor) words = 'Write, or press / for commands';
+      else if (!prevBlank) decos.push(Decoration.line({ class: 'nd-page-gap' }).range(line.from));
+    } else {
+      const info = blockInfo(line.text);
+      if (info.contentFrom === line.text.length) {
+        if (info.type === 'heading') words = n === title ? 'Untitled' : `Heading ${info.level}`;
+        else if (info.type === 'task') words = 'To-do';
+        else if (info.type === 'bullet' || info.type === 'ordered') words = 'List';
+      }
+    }
+    if (words) decos.push(Decoration.widget({ widget: new PlaceholderWidget(words), side: 1 }).range(line.to));
+    if (n === title) decos.push(Decoration.line({ class: 'nd-page-title' }).range(line.from));
+    prevBlank = blank;
+  }
 }
 
 /**
@@ -1445,16 +1524,17 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
     },
   });
 
+  const off = { decos: Decoration.none, atomic: Decoration.none };
+
   const decoField = StateField.define({
     create(state) {
-      return state.field(modeField)
-        ? buildLiveDecorations(state, getHtmlLiveCallbacks)
-        : Decoration.none;
+      return state.field(modeField) ? buildLiveDecorations(state, getHtmlLiveCallbacks) : off;
     },
     update(value, tr) {
       const enabled = tr.state.field(modeField);
-      if (!enabled) return Decoration.none;
-      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect));
+      if (!enabled) return off;
+      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect))
+        || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet);
       // Long notes are parsed in steps; links and marks appear when their part is done.
       const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState);
       if (tr.docChanged || tr.selection || modeChanged || parsed) {
@@ -1462,7 +1542,10 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
       }
       return value;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => [
+      EditorView.decorations.from(f, (value) => value.decos),
+      EditorView.atomicRanges.of((view) => view.state.field(f).atomic),
+    ],
   });
 
   return [modeField, decoField];

@@ -4,6 +4,12 @@ What changed in each version of NoteDeck, newest first.
 
 ## Unreleased
 
+### Pages
+
+- **New Page** (the button at the top right, the File menu, Home, folder pages, a folder's menu and `Ctrl+K`) makes an `Untitled.md` page and puts the cursor in its title. The file then takes the title as its name. **New File** (`Ctrl+N`) still makes every other kind of file.
+- **A page writes like a page:** the Markdown signs stay hidden, empty blocks show what to type, the front matter is out of the way, and Backspace and Enter work on blocks.
+- **Open as page** and **Open as normal note** in a Markdown file's menu. The only change to the file is the line `editor: page` in its front matter.
+
 ### Opening files and folders
 
 - **One File menu** at the top left: New File, New Folder, Open File, Open Folder, Open Recent, Connect over SSH, Join Shared Folder and Manage Folders. NoteDeck says "folder" where it said "library".

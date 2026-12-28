@@ -53,7 +53,7 @@ fn FileMenu() -> impl IntoView {
     }
 }
 
-/// The bar across the top of the window: File menu, history and location; new file, search and
+/// The bar across the top of the window: File menu, history and location; new page, search and
 /// people.
 #[component]
 pub fn TopBar() -> impl IntoView {
@@ -79,8 +79,8 @@ pub fn TopBar() -> impl IntoView {
             </div>
             <div class="top-right">
                 <crate::updates::NewsButton/>
-                <button class="pill-btn accent" id="top-new-note" title=move || store.tip(names::NEW_FILE, "new-note") aria-label=names::NEW_FILE
-                    on:click=move |_| store.new_file_here()>{icon_view("plus", "")}<span>{names::NEW_FILE}</span></button>
+                <button class="pill-btn accent" id="top-new-note" title=move || store.tip(names::NEW_PAGE, "new-page") aria-label=names::NEW_PAGE
+                    on:click=move |_| store.new_page_here()>{icon_view("plus", "")}<span>{names::NEW_PAGE}</span></button>
                 <button class="pill-btn" id="search-trigger" title=move || store.tip("Search files, notes and commands", "search") aria-label="Search" on:click=move |_| store.open_search()>
                     {icon_view("search", "")}<span>"Search"</span>{move || store.key_of("search").map(|k| view! { <kbd>{k}</kbd> })}
                 </button>
@@ -283,9 +283,10 @@ pub fn Toolbar() -> impl IntoView {
 #[component]
 fn FolderActions(root: u32, path: String) -> impl IntoView {
     let store = use_store();
-    let (p2, p4) = (path.clone(), path);
+    let (p1, p2, p4) = (path.clone(), path.clone(), path);
     view! {
         <div class="tb-actions">
+            <button class="pill-btn" id="fd-page" title=names::NEW_PAGE on:click=move |_| { let p = p1.clone(); spawn(async move { store.new_page(root, &p).await }) }>{icon_view("plus", "")}<span>{names::NEW_PAGE}</span></button>
             <button class="pill-btn" id="fd-folder" title=names::NEW_FOLDER on:click=move |_| { let p = p2.clone(); spawn(async move { store.new_folder(root, &p).await }) }>{icon_view("folderPlus", "")}<span>{names::NEW_FOLDER}</span></button>
             <button class="icon-btn" id="fd-more" title="More actions" aria-label="More actions" on:click=move |ev: web_sys::MouseEvent| {
                 let (x, y) = button_rect(&ev);

@@ -3,13 +3,13 @@
 
 use leptos::prelude::*;
 use notedeck_types::shortcuts::names;
-use notedeck_types::{Node, Root};
+use notedeck_types::{page, Node, Root, TextFile};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
 use crate::dialogs::{confirm_box, modal, modal_try, prompt_try, toast_action, Btn, CtxItem, Field, ModalSpec};
 use crate::files::{dots, ONLY_THIS_FILE};
-use crate::state::{key, Current, Hist, Store, Target};
+use crate::state::{key, Current, Hist, MainView, Store, Target};
 use crate::tauri::{invoke, invoke_unit};
 use crate::util::{base_name, parent_path, shown_path, spawn, storage_get, storage_set, toast, toast_err};
 use crate::viewers::EDITABLE;
@@ -194,9 +194,16 @@ impl Store {
             items.push(CtxItem::new("Version history\u{2026}", "clock", move || self.show_versions(tt.root, tt.path.clone(), false)));
             crate::export::menu_items(self, t.root, &t.path, &mut items);
         }
+        // Where "Open as page" goes; it takes reading the file to know which way it goes.
+        let page_at = (!t.is_dir && t.kind == "markdown").then_some(items.len());
         if t.is_dir {
             items.push(CtxItem::sep());
             let (r, p) = (t.root, t.path.clone());
+            items.push(CtxItem::new(names::NEW_PAGE, "plus", move || {
+                let p = p.clone();
+                spawn(async move { self.new_page(r, &p).await });
+            }));
+            let p = t.path.clone();
             items.push(CtxItem::new(&dots(names::NEW_FILE), "filePlus", move || {
                 let p = p.clone();
                 spawn(async move { self.new_note(r, &p).await });
@@ -312,7 +319,13 @@ impl Store {
                 spawn(async move { self.remove_root(r).await });
             }).danger());
         }
-        crate::util::context_menu(x, y, items);
+        let Some(at) = page_at else { return crate::util::context_menu(x, y, items) };
+        spawn(async move {
+            if let Some(item) = self.page_item(t.root, &t.path).await {
+                items.insert(at, item);
+            }
+            crate::util::context_menu(x, y, items);
+        });
     }
 
     fn is_remote_root(self, id: u32) -> bool {
@@ -728,49 +741,174 @@ impl Store {
         if res.as_ref().is_some_and(|r| r.path == path) {
             self.release_note().await;
         }
-        match res.filter(|r| r.path != path) {
-            Some(res) => {
-                let np = res.path;
-                self.warn_links_kept(root, &np);
-                self.remap_expanded(root, path, &np);
-                let moved = self.remap_paths(root, path, root, &np);
-                self.load_tree(root).await;
-                if moved {
-                    if let Some(Current::Entry { path: cp, is_dir, .. }) = self.current.get_untracked() {
-                        if let Some(n) = self.node_info(root, &cp) {
-                            self.current.update(|c| {
-                                if let Some(Current::Entry { kind, .. }) = c {
-                                    *kind = n.kind.clone();
-                                }
-                            });
-                            self.tabs.update(|tabs| {
-                                if let Some(t) = tabs.iter_mut().find(|t| t.root == root && t.path == cp) {
-                                    t.kind = n.kind.clone();
-                                }
-                            });
-                            if !is_dir && old_kind.as_deref().is_some_and(|k| k != n.kind) {
-                                if self.dirty.get_untracked() {
-                                    self.save(true).await;
-                                }
-                                if !crate::viewers::EDITABLE.contains(&n.kind.as_str()) {
-                                    self.edit.set(false);
-                                }
-                                self.viewer_class.set(format!("viewer kind-{}", n.kind));
-                                self.set_file_status();
-                                self.rerender_view();
-                            }
+        if let Some(res) = res.filter(|r| r.path != path) {
+            self.after_rename(root, path, res, old_kind).await;
+        }
+    }
+
+    /// Everything that follows a rename the backend made. The companion note is held
+    /// (`hold_note`) and released here. `old_kind`: the kind of the open file, if it was it.
+    async fn after_rename(self, root: u32, path: &str, res: notedeck_types::RenameResult, old_kind: Option<String>) {
+        let np = res.path;
+        self.warn_links_kept(root, &np);
+        self.remap_expanded(root, path, &np);
+        let moved = self.remap_paths(root, path, root, &np);
+        self.load_tree(root).await;
+        if moved {
+            if let Some(Current::Entry { path: cp, is_dir, .. }) = self.current.get_untracked() {
+                if let Some(n) = self.node_info(root, &cp) {
+                    self.current.update(|c| {
+                        if let Some(Current::Entry { kind, .. }) = c {
+                            *kind = n.kind.clone();
                         }
+                    });
+                    self.tabs.update(|tabs| {
+                        if let Some(t) = tabs.iter_mut().find(|t| t.root == root && t.path == cp) {
+                            t.kind = n.kind.clone();
+                        }
+                    });
+                    if !is_dir && old_kind.as_deref().is_some_and(|k| k != n.kind) {
+                        if self.dirty.get_untracked() {
+                            self.save(true).await;
+                        }
+                        if !crate::viewers::EDITABLE.contains(&n.kind.as_str()) {
+                            self.edit.set(false);
+                        }
+                        self.viewer_class.set(format!("viewer kind-{}", n.kind));
+                        self.set_file_status();
+                        self.rerender_view();
                     }
                 }
-                self.update_title();
-                self.release_note().await;
-                self.load_overview().await;
-                if res.updated_links > 0 {
-                    let s = if res.updated_links == 1 { "" } else { "s" };
-                    toast(format!("Renamed. Links updated in {} file{s}", res.updated_links), "info");
-                }
             }
-            None => {}
+        }
+        self.update_title();
+        self.release_note().await;
+        self.load_overview().await;
+        if res.updated_links > 0 {
+            let s = if res.updated_links == 1 { "" } else { "s" };
+            toast(format!("Renamed. Links updated in {} file{s}", res.updated_links), "info");
+        }
+    }
+
+    // ============================================================== pages
+
+    /// "New Page": an `Untitled.md` page in `parent`, ready for typing its title.
+    pub async fn new_page(self, root: u32, parent: &str) {
+        self.need_tree(root).await;
+        let name = free_name("Untitled", &self.names_in(root, parent));
+        let args = json!({"root": root, "parent": parent, "name": name, "kind": "page"});
+        match invoke::<_, String>("create_note", &args).await {
+            Ok(path) => {
+                // An earlier "Untitled" may have had this name: its cursor is not this one's.
+                crate::viewstate::forget(root, &path);
+                crate::viewers::text_util::forget_line(root, &path);
+                self.load_tree(root).await;
+                self.reveal_in_tree(root, &path);
+                self.pin_tab(root, &path);
+                self.open_entry(root, &path, Some(true)).await;
+            }
+            Err(e) => toast_err(e),
+        }
+    }
+
+    pub fn new_page_here(self) {
+        match self.drop_target() {
+            Some((root, dir)) => spawn(async move { self.new_page(root, &dir).await }),
+            None => spawn(async move { self.need_folder().await }),
+        }
+    }
+
+    /// Give a page that is still "Untitled" the name of its title, as a normal rename would.
+    /// The caller has saved it. Failing is told quietly: the user is typing.
+    pub async fn name_after_title(self, root: u32, path: &str, title: &str) {
+        if self.is_loose(root) || self.node_info(root, path).is_none() {
+            return;
+        }
+        let name = base_name(path);
+        let Some((stem, ext)) = name.rsplit_once('.') else { return };
+        let Some(want) = page::file_stem(title).filter(|want| want != stem && page::is_untitled(stem)) else { return };
+        let mut taken = self.names_in(root, parent_path(path));
+        if let Some(own) = taken.iter().position(|t| *t == stem.to_lowercase()) {
+            taken.remove(own);
+        }
+        let new_name = format!("{}.{ext}", free_name(&want, &taken));
+        if !self.hold_note().await {
+            return;
+        }
+        let old_kind = match self.current.get_untracked() {
+            Some(Current::Entry { root: r, path: p, kind, .. }) if r == root && p == path => Some(kind),
+            _ => None,
+        };
+        let args = json!({"root": root, "path": path, "newName": new_name});
+        match invoke::<_, notedeck_types::RenameResult>("rename_entry", &args).await {
+            Ok(res) => self.after_rename(root, path, res, old_kind).await,
+            Err(e) => {
+                self.release_note().await;
+                toast(format!("The file keeps its name: {e}"), "info");
+            }
+        }
+    }
+
+    /// "Open as page" / "Open as normal note" for a Markdown file, None for a single file.
+    pub async fn page_item(self, root: u32, path: &str) -> Option<CtxItem> {
+        if self.is_loose(root) {
+            return None;
+        }
+        let file = invoke::<_, TextFile>("read_text", &json!({"root": root, "path": path})).await.ok().filter(|f| f.editable)?;
+        let on = !page::is_page(&file.text);
+        let path = path.to_string();
+        let label = if on { "Open as page" } else { "Open as normal note" };
+        Some(CtxItem::new(label, if on { "note" } else { "file" }, move || {
+            let path = path.clone();
+            spawn(async move { self.set_page(root, &path, on).await });
+        }))
+    }
+
+    /// Put the `editor: page` property in a note, or take it out, and open the note with the
+    /// editor that goes with it. The text below the front matter stays as it is.
+    pub async fn set_page(self, root: u32, path: &str, on: bool) {
+        let open = |s: Store| s.is_current(root, path) && s.main.with_untracked(|m| matches!(m, MainView::File(_)));
+        // Unsaved text is saved, or asked about, before the file is changed.
+        if open(self) && !self.confirm_leave().await {
+            return;
+        }
+        // Counted as the editor counts: a line break is one.
+        let length = |f: TextFile| f.text.replace("\r\n", "\n").encode_utf16().count() as i64;
+        let read = || async { invoke::<_, TextFile>("read_text", &json!({"root": root, "path": path})).await };
+        let before = match read().await {
+            Ok(f) => length(f),
+            Err(e) => return toast_err(e),
+        };
+        if let Err(e) = crate::tauri::update_note_property(root, path, page::PROPERTY, if on { page::VALUE } else { "" }).await {
+            return toast_err(e);
+        }
+        match read().await {
+            Ok(f) if page::is_page(&f.text) == on => {
+                let delta = length(f) - before;
+                self.load_tree(root).await;
+                if !open(self) {
+                    self.pin_tab(root, path);
+                    self.open_entry(root, path, on.then_some(true)).await;
+                    return;
+                }
+                self.pin_current();
+                if let Some(n) = self.node_info(root, path) {
+                    self.modified.set_value(n.modified);
+                }
+                self.remember_view();
+                crate::viewstate::shift_cursor(root, path, delta);
+                // Already remembered: the viewer must not be asked a second time.
+                self.viewer.set_value(None);
+                if on {
+                    self.edit.set(true);
+                }
+                self.set_dirty(false);
+                self.set_file_status();
+                self.rerender_view();
+                self.load_meta(root, path);
+            }
+            Ok(_) => toast("The note has front matter that can't be changed. Look at its first lines in Source.", "error"),
+            Err(e) => toast_err(e),
         }
     }
 

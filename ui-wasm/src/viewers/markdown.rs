@@ -7,7 +7,7 @@ use std::rc::Rc;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::HeadingItem;
+use notedeck_types::{page, HeadingItem};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
@@ -25,7 +25,7 @@ use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::image_drop;
 use crate::state::{use_store, Store};
 use crate::tauri::list_link_targets;
-use crate::util::{icon, parent_path, storage_get, storage_set, toast_err};
+use crate::util::{base_name, icon, parent_path, sleep, spawn, storage_get, storage_set, toast_err};
 
 /// Message `type: "theme"` with the app theme and the custom-theme preview colours.
 pub fn theme_msg(theme: &str, vars: Option<serde_json::Value>) -> serde_json::Value {
@@ -38,7 +38,8 @@ fn wide_title(on: bool) -> &'static str {
 
 /// The rendered note, or a hint when there is nothing in it. `key` switches to editing.
 fn body_or_empty(text: &str, html: String, key: Option<String>) -> String {
-    if text.trim().is_empty() {
+    // A new page holds an empty heading only, which would look like a fault.
+    if text.trim().is_empty() || page::is_blank(text) {
         let how = key.map_or("Use the Edit button".to_string(), |k| format!("Press {}", crate::util::esc(&k)));
         format!(r#"<p style="color: var(--muted); text-align: center; margin-top: 20vh">This note is empty. {how} to write in it.</p>"#)
     } else {
@@ -429,6 +430,8 @@ struct MdEd {
     live_tokens: RefCell<HashSet<String>>,
     /// Registration for dropped pictures (`image_drop`).
     drop_target: Cell<Option<u64>>,
+    /// The note is a page (`editor: page`). It opens in Live, and its mode choice is its own.
+    page: Cell<bool>,
     store: Store,
 }
 
@@ -510,9 +513,14 @@ impl MdEd {
 
     fn set_mode(self: &Rc<Self>, m: MdMode) {
         self.mode.set(m);
-        storage_set("ndMdMode", m.as_str());
+        // The property may have been typed or removed since (in Source).
         if let Some(ed) = self.editor.borrow().as_ref() {
+            self.page.set(page::is_page(&ed.get_value()));
+            ed.set_page(self.page.get());
             ed.set_mode(m.cm_mode());
+        }
+        if !self.page.get() {
+            storage_set("ndMdMode", m.as_str());
         }
         if m == MdMode::Split {
             let me = self.clone();
@@ -538,6 +546,46 @@ impl MdEd {
         *self.original.borrow_mut() = content;
         (self.ctx.on_dirty)(ed.get_value() != *self.original.borrow());
         Ok(true)
+    }
+
+    /// The title of a page was left: a file that is still "Untitled" gets its name.
+    async fn name_after_title(self: Rc<Self>, title: String) {
+        // A save in progress goes first; those asked for meanwhile wait and use the new name.
+        let _turn = self.disk.turn().await;
+        let Some(ed) = self.editor.borrow().clone() else { return };
+        let path = self.path.borrow().clone();
+        if self.destroyed.get() || !self.disk.editable() || !is_untitled_file(&path) {
+            return;
+        }
+        let content = ed.get_value();
+        if content != *self.original.borrow() {
+            // Unsaved text is written first; if that fails the name stays (the next save says why).
+            if self.disk.write_text(&path, &content).await.is_err() {
+                return;
+            }
+            *self.original.borrow_mut() = content;
+            if !self.destroyed.get() {
+                (self.ctx.on_dirty)(ed.get_value() != *self.original.borrow());
+            }
+        }
+        self.store.name_after_title(self.ctx.root, &path, &title).await;
+    }
+
+    /// The page is closed with the cursor still in its title: name it after the saved one.
+    fn name_on_close(&self) {
+        let (store, root, path) = (self.store, self.ctx.root, self.path.borrow().clone());
+        if !self.page.get() || store.is_loose(root) || !is_untitled_file(&path) {
+            return;
+        }
+        spawn(async move {
+            // After whatever replaces this editor has read the file.
+            sleep(300).await;
+            let disk = Disk::new(root, String::new(), false);
+            let Ok(text) = disk.read_text(&path).await else { return };
+            if let Some(title) = page::title(&text).filter(|_| disk.editable() && page::is_page(&text)) {
+                store.name_after_title(root, &path, title).await;
+            }
+        });
     }
 
     /// Picture files dropped on the editor or its preview.
@@ -569,6 +617,7 @@ impl MdEd {
 
     fn destroy(&self) {
         self.destroyed.set(true);
+        self.name_on_close();
         if let Some(id) = self.drop_target.take() {
             image_drop::unregister(id);
         }
@@ -610,6 +659,11 @@ pub fn drag_gutter(wrap: &HtmlElement, g: &HtmlElement, e: web_sys::PointerEvent
     let _ = g.add_event_listener_with_callback_and_add_event_listener_options("pointerup", up.unchecked_ref(), &opts);
 }
 
+fn is_untitled_file(path: &str) -> bool {
+    let name = base_name(path);
+    page::is_untitled(name.rsplit_once('.').map_or(name, |(stem, _)| stem))
+}
+
 #[component]
 pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
     let wrap_ref = NodeRef::<html::Div>::new();
@@ -641,6 +695,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         guard: RefCell::new(None),
         live_tokens: RefCell::new(HashSet::new()),
         drop_target: Cell::new(None),
+        page: Cell::new(false),
         store,
     });
 
@@ -719,6 +774,10 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     return;
                 }
                 *st.original.borrow_mut() = text.clone();
+                st.page.set(page::is_page(&text));
+                if st.page.get() {
+                    st.mode.set(MdMode::Live);
+                }
 
                 let cfg = EditorConfig {
                     value: text.clone(),
@@ -728,6 +787,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     wrap: true,
                     read_only: !st.disk.editable(),
                     theme: ctx.theme.get_untracked(),
+                    page: st.page.get(),
                     collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, p.clone())),
                 };
                 if !st.disk.editable() {
@@ -791,6 +851,14 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                             list_link_targets(root, &query).await.unwrap_or_default()
                         })
                     })),
+                    on_title_leave: {
+                        let st = Rc::downgrade(&st);
+                        Some(Rc::new(move |title: String| {
+                            if let Some(st) = st.upgrade() {
+                                spawn_local(st.name_after_title(title));
+                            }
+                        }))
+                    },
                     on_stage_html: {
                         let st_stage = st.clone();
                         Some(Rc::new(move |html: String| {
@@ -928,7 +996,23 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 });
                 let ed_gt = ed.clone();
                 let goto_line: Rc<dyn Fn(u32)> = Rc::new(move |line| ed_gt.reveal_line(line));
+                let ed_page = ed.clone();
                 let mut disk = editor_disk_api(&ctx, st.disk.clone(), st.path.clone(), st.original.clone(), ed);
+                if let Some(reload) = disk.reload.take() {
+                    // What was loaded may have become a page, or stopped being one.
+                    let st = Rc::downgrade(&st);
+                    disk.reload = Some(Rc::new(move || {
+                        let (st, ed, loaded) = (st.clone(), ed_page.clone(), reload());
+                        Box::pin(async move {
+                            loaded.await?;
+                            if let Some(st) = st.upgrade() {
+                                st.page.set(page::is_page(&ed.get_value()));
+                                ed.set_page(st.page.get());
+                            }
+                            Ok(())
+                        })
+                    }));
+                }
                 if let Some(absorb) = disk.absorb.take() {
                     let st = st.clone();
                     disk.absorb = Some(Rc::new(move || {

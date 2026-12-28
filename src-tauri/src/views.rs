@@ -617,6 +617,30 @@ mod tests {
     }
 
     #[test]
+    fn switching_a_note_to_a_page_and_back_keeps_its_body() {
+        use notedeck_types::page::is_page;
+        for eol in ["\n", "\r\n"] {
+            let body = ["# Title", "", "**b**  ", "---", "- [ ] t", ""].join(eol);
+            let tagged = ["---", "tags: [a]", "status: todo", "---", ""].join(eol) + &body;
+            for before in [body, tagged] {
+                let page = edit_markdown_frontmatter(&before, "editor", "page");
+                assert!(is_page(&page), "{page:?}");
+                let (at, end) = (page.find("# Title").unwrap(), before.find("# Title").unwrap());
+                assert_eq!(&page[at..], &before[end..]);
+                assert_eq!(page.matches(eol).count(), page.matches('\n').count(), "mixed line ends");
+                let back = edit_markdown_frontmatter(&page, "editor", "");
+                assert!(!is_page(&back));
+                assert_eq!(back, before);
+            }
+            // A value of its own means a normal note, and is replaced, not repeated.
+            let other = ["---", "editor: vim", "---", "x"].join(eol);
+            assert!(!is_page(&other));
+            let page = edit_markdown_frontmatter(&other, "editor", "page");
+            assert_eq!(page, ["---", "editor: page", "---", "x"].join(eol));
+        }
+    }
+
+    #[test]
     fn query_folder_view_filters_sorts_and_includes_file_meta() {
         let conn = Connection::open_in_memory().unwrap();
         db::init_schema(&conn).unwrap();

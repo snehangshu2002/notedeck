@@ -59,6 +59,24 @@ pub fn last_mode(root: u32, path: &str) -> Option<bool> {
     FILES.with_borrow(|f| f.get(&key(root, path)).map(|s| s.edit))
 }
 
+/// A file just made: nothing remembered of an earlier one of the same name applies to it.
+pub fn forget(root: u32, path: &str) {
+    FILES.with_borrow_mut(|f| f.remove(&key(root, path)));
+}
+
+/// `delta` characters were added (or taken away) at the start of the file: move the remembered
+/// cursor of its editor along.
+pub fn shift_cursor(root: u32, path: &str, delta: i64) {
+    FILES.with_borrow_mut(|f| {
+        let Some(state) = f.get_mut(&key(root, path)).and_then(|s| s.state[1].as_mut()) else { return };
+        for field in ["anchor", "head", "line"] {
+            if let Some(n) = state.get(field).and_then(Value::as_i64) {
+                state[field] = json!((n + delta).max(0));
+            }
+        }
+    });
+}
+
 /// The next mount is the same file in the other mode: keep the place.
 pub fn keep_place() {
     PLACE.set(true);

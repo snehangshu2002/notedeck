@@ -18,6 +18,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 2. [The window](#2-the-window)
 3. [Files, folders and tabs](#3-files-folders-and-tabs)
 4. [Writing Markdown notes](#4-writing-markdown-notes)
+   - [Pages](#pages)
 5. [Links, backlinks and the graph](#5-links-backlinks-and-the-graph), with the step-by-step guide [Build your first knowledge graph](#build-your-first-knowledge-graph)
 6. [Working with each file type](#6-working-with-each-file-type)
 7. [Notes, tags and favorites on any file](#7-notes-tags-and-favorites-on-any-file)
@@ -155,7 +156,7 @@ lecture notes or a letter. Your own [templates](#templates) are listed too.
 
 | Part | What it does |
 |---|---|
-| **Top bar** | The **File** menu, **Back** and **Forward**, where you are, **New File** and **Search**. |
+| **Top bar** | The **File** menu, **Back** and **Forward**, where you are, **New Page** and **Search**. |
 | **Icon rail** (far left) | One button for each area of the app; see below. |
 | **Sidebar** | Recent files, the file tree of each open folder, and tags. |
 | **Tabs** | The open files. |
@@ -200,6 +201,7 @@ The **File** button at the top left has everything for making and opening:
 
 | Item | What it does |
 |---|---|
+| **New Page** | An empty [page](#pages) in the folder you are in. |
 | **New File…** (`Ctrl+N`), **New Folder…** | Made in the folder you are in. |
 | **Open File…** (`Ctrl+O`) | Opens one file, without its folder. |
 | **Open Folder…** (`Ctrl+Shift+O`) | Adds a folder to the sidebar. Folders already open stay. |
@@ -356,6 +358,44 @@ PNG, JPEG, GIF, WebP, AVIF, BMP and SVG.
 `Ctrl+F` finds text in the open document. `Enter` goes to the next match, `Shift+Enter` to the one before.
 
 ![Find in the document](screenshots/guide/find.png)
+
+### Pages
+
+A **page** is a note you write in without seeing Markdown signs. It is still an ordinary `.md` file that
+every Markdown program can read; the only difference is this at its top:
+
+```
+---
+editor: page
+---
+```
+
+**New Page** (top right, the **File** menu, **Home**, a folder's page or menu, or `Ctrl+K`) makes an
+`Untitled.md` file and puts the cursor in its title. When you leave the title (`Enter`, a click elsewhere
+or `Ctrl+S`), the file takes the title as its name. Characters that file names can't hold are left out,
+and a number is added if the name is taken. A file you named yourself is never renamed.
+
+| You type at the start of a line | You get |
+|---|---|
+| `#`, `##`, `###` or `####` and a space | a heading |
+| `-`, `*` or `+` and a space | a bulleted list |
+| `1.` and a space | a numbered list |
+| `[]` and a space | a to-do with a box |
+| `>` and a space | a quote |
+| `---` | a divider |
+| three backticks | a code block |
+
+- `Enter` goes on with a list; on an empty item it leaves the list. After a heading it starts a paragraph.
+- `Backspace` at the start of a heading, list item, to-do or quote makes it plain text.
+- `Ctrl+Z` takes an automatic change back.
+- `/` opens the block menu and selecting text shows the formatting buttons, as in any note.
+- Tables, toggles, math, code, diagrams and callouts show their Markdown while the cursor is in them.
+- To change a link's address, or anything else a page hides, switch to **Source** (`Ctrl+E`). A page
+  opens in **Live** again the next time.
+
+**Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
+normal note** switches it back. Only the line in the front matter changes. This is not offered for a file
+opened on its own, without its folder.
 
 ---
 

@@ -65,6 +65,7 @@ pub fn key_name(key: &str, code: &str, alt: bool) -> String {
 fn run_action(s: Store, id: &str) -> bool {
     match id {
         "search" => s.open_search(),
+        "new-page" => s.new_page_here(),
         "new-note" => s.new_file_here(),
         "open-file" => spawn(async move { s.open_file().await }),
         "open-folder" => spawn(async move { s.add_root().await }),

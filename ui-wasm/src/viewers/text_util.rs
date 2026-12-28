@@ -304,6 +304,10 @@ pub fn remember_line(root: u32, path: &str, line: f64) {
     }
 }
 
+pub fn forget_line(root: u32, path: &str) {
+    LINES.with(|l| l.borrow_mut().remove(&(root, path.to_string())));
+}
+
 pub fn recall_line(root: u32, path: &str) -> Option<f64> {
     LINES.with(|l| l.borrow().get(&(root, path.to_string())).copied())
 }

@@ -1,0 +1,759 @@
+/**
+ * Page mode: a note with `editor: page` is written like a page. Markdown marks stay hidden
+ * (`live-preview.js` draws that) and the keys below keep editing predictable without them.
+ *
+ * The commands are plain functions of an `EditorState` that return a transaction spec, or null
+ * to leave the key to the editor, so they can be tested without a browser. The text stays the
+ * only source of truth: turning page mode on or off never changes it.
+ */
+
+import { Annotation, EditorSelection, EditorState, Facet, Prec, Transaction, findClusterBreak } from '@codemirror/state';
+import { EditorView, ViewPlugin, keymap } from '@codemirror/view';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { isolateHistory } from '@codemirror/commands';
+import { completionStatus } from '@codemirror/autocomplete';
+
+export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
+
+const HR_RE = /^\s*(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/;
+const QUOTE_RE = /^ {0,3}(?:>[ \t]?)+/;
+const HEADING_RE = /^(#{1,6})[ \t]+/;
+const TASK_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\](?:[ \t]+|$)/;
+const BULLET_RE = /^([ \t]*)([-*+])[ \t]+/;
+const ORDERED_RE = /^([ \t]*)(\d{1,9})([.)])[ \t]+/;
+const CALLOUT_RE = /^\s*>\s*\[![A-Za-z0-9-]+\]/;
+const HIGHLIGHT_RE = /==(?![\s=])([^=\n]*[^\s=])==/g;
+const RAW_NODES = new Set(['FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock', 'Table']);
+const LIST_TYPES = new Set(['bullet', 'ordered', 'task']);
+/** Spans whose marks are taken off or moved; a link keeps its marks around its label. */
+const SPAN_MARKS = {
+  StrongEmphasis: 'EmphasisMark',
+  Emphasis: 'EmphasisMark',
+  Strikethrough: 'StrikethroughMark',
+  InlineCode: 'CodeMark',
+};
+
+// ---------------------------------------------------------------------------
+// What is where
+// ---------------------------------------------------------------------------
+
+/** The front matter of `doc`: `to` is the end of its closing line, `bodyFrom` where text starts. */
+export function frontMatter(doc) {
+  if (!/^\uFEFF?---\s*$/.test(doc.line(1).text)) return null;
+  for (let n = 2; n <= Math.min(doc.lines, 200); n++) {
+    const line = doc.line(n);
+    if (!/^(---|\.\.\.)\s*$/.test(line.text)) continue;
+    // `open`: nothing follows the closing line, not even a line break.
+    const open = n === doc.lines;
+    return { last: n, to: line.to, bodyFrom: open ? line.to : line.to + 1, open };
+  }
+  return null;
+}
+
+const bodyStart = (doc) => frontMatter(doc)?.bodyFrom ?? 0;
+
+/** The block a line is: its kind and where its text starts (`contentFrom`, within the line). */
+export function blockInfo(text) {
+  if (HR_RE.test(text)) return { type: 'hr', quote: '', contentFrom: text.length };
+  const quote = QUOTE_RE.exec(text)?.[0] ?? '';
+  const rest = text.slice(quote.length);
+  let m;
+  if (HR_RE.test(rest)) return { type: 'hr', quote, contentFrom: text.length };
+  if ((m = HEADING_RE.exec(rest))) {
+    return { type: 'heading', level: m[1].length, quote, contentFrom: quote.length + m[0].length };
+  }
+  if ((m = TASK_RE.exec(rest))) {
+    return { type: 'task', quote, indent: m[1], marker: m[2], contentFrom: quote.length + m[0].length };
+  }
+  if ((m = BULLET_RE.exec(rest))) {
+    return { type: 'bullet', quote, indent: m[1], marker: m[2], contentFrom: quote.length + m[0].length };
+  }
+  if ((m = ORDERED_RE.exec(rest))) {
+    return {
+      type: 'ordered', quote, indent: m[1], number: Number(m[2]), delimiter: m[3],
+      contentFrom: quote.length + m[0].length,
+    };
+  }
+  return { type: quote ? 'quote' : 'paragraph', quote, contentFrom: quote.length };
+}
+
+const treeTo = (state, pos) => ensureSyntaxTree(state, pos, 100) ?? syntaxTree(state);
+
+/** A line of code, maths, HTML or a table: its source is edited as it is. */
+export function isRawLine(state, lineNo) {
+  const line = state.doc.line(lineNo);
+  const tree = treeTo(state, line.to);
+  for (const [pos, side] of [[line.from, 1], [line.to, -1]]) {
+    for (let node = tree.resolveInner(pos, side); node; node = node.parent) {
+      if (RAW_NODES.has(node.name)) return true;
+    }
+  }
+  let inMath = false;
+  for (let n = 1; n < lineNo; n++) {
+    if (state.doc.line(n).text.trim() === '$$') inMath = !inMath;
+  }
+  return inMath || line.text.trimStart().startsWith('$$');
+}
+
+/** Callouts keep showing their source on the line being edited. */
+export function isCalloutLine(doc, lineNo) {
+  for (let n = lineNo; n >= 1; n--) {
+    const text = doc.line(n).text;
+    if (!/^\s*>/.test(text)) return false;
+    if (CALLOUT_RE.test(text)) return true;
+  }
+  return false;
+}
+
+/** The number of the title line: the first text of the page, when it is a level 1 heading. */
+export function titleLineNumber(doc) {
+  const fm = frontMatter(doc);
+  for (let n = fm ? fm.last + 1 : 1; n <= doc.lines; n++) {
+    const text = doc.line(n).text;
+    if (!text.trim()) continue;
+    return /^#([ \t]|$)/.test(text) ? n : 0;
+  }
+  return 0;
+}
+
+export function titleText(doc) {
+  const n = titleLineNumber(doc);
+  return n ? doc.line(n).text.slice(1).replace(/[ \t]+#+[ \t]*$/, '').trim() : '';
+}
+
+/** Where the cursor goes when a page is opened. */
+export function initialCursor(state) {
+  const { doc } = state;
+  const title = titleLineNumber(doc);
+  if (title) return doc.line(title).to;
+  let n = doc.lineAt(bodyStart(doc)).number;
+  while (n < doc.lines && !doc.line(n).text.trim()) n++;
+  const line = doc.line(n);
+  return line.from + blockInfo(line.text).contentFrom;
+}
+
+/** Formatting around the lines from `from` to `to`, as pairs of marks. */
+export function inlineSpans(state, from, to = from) {
+  const { doc } = state;
+  const first = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  const spans = [];
+  const code = [];
+  treeTo(state, last.to).iterate({
+    from: first.from,
+    to: last.to,
+    enter(node) {
+      const markName = SPAN_MARKS[node.name];
+      if (markName) {
+        const marks = node.node.getChildren(markName);
+        if (marks.length >= 2) {
+          const open = marks[0];
+          const close = marks[marks.length - 1];
+          spans.push({
+            type: node.name,
+            open: { from: open.from, to: open.to },
+            close: { from: close.from, to: close.to },
+          });
+        }
+        if (node.name === 'InlineCode') code.push(node);
+      } else if (node.name === 'Link') {
+        const marks = node.node.getChildren('LinkMark');
+        if (node.node.getChild('URL') && marks.length >= 2 && marks[0].to < marks[1].from) {
+          spans.push({
+            type: 'Link',
+            open: { from: marks[0].from, to: marks[0].to },
+            close: { from: marks[1].from, to: node.to },
+          });
+        }
+      }
+    },
+  });
+  for (let n = first.number; n <= last.number; n++) {
+    const line = doc.line(n);
+    for (const m of line.text.matchAll(HIGHLIGHT_RE)) {
+      const a = line.from + m.index;
+      const b = a + m[0].length;
+      if (code.some((c) => a >= c.from && a < c.to)) continue;
+      spans.push({ type: 'Highlight', open: { from: a, to: a + 2 }, close: { from: b - 2, to: b } });
+    }
+  }
+  return spans;
+}
+
+const marksOf = (spans) => spans.flatMap((s) => [s.open, s.close]);
+
+/** Past every hidden mark that ends (`dir` < 0) or starts (`dir` > 0) at `pos`. */
+function skipMarks(marks, pos, dir) {
+  for (;;) {
+    const mark = marks.find((m) => (dir < 0 ? m.to === pos : m.from === pos));
+    if (!mark) return pos;
+    pos = dir < 0 ? mark.from : mark.to;
+  }
+}
+
+function cluster(state, pos, dir) {
+  const line = state.doc.lineAt(pos);
+  if (dir < 0 ? pos === line.from : pos === line.to) return pos + dir;
+  return line.from + findClusterBreak(line.text, pos - line.from, dir > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Deleting
+// ---------------------------------------------------------------------------
+
+const change = (from, to, insert = '') => ({ from, to, insert });
+const edit = (changes, anchor, userEvent) => ({
+  changes,
+  selection: EditorSelection.cursor(anchor),
+  scrollIntoView: true,
+  userEvent,
+  annotations: isolateHistory.of('full'),
+});
+const NOTHING = {};
+
+const isBlank = (line) => !line.text.trim();
+
+/** A line of ordinary text, which Markdown would join with another one next to it. */
+function isPlainText(state, lineNo) {
+  const { text } = state.doc.line(lineNo);
+  if (!text.trim() || blockInfo(text).type !== 'paragraph') return false;
+  return !/^\s*(\||<|\$\$|```|~~~)/.test(text) && !isRawLine(state, lineNo);
+}
+
+/** Whether a paragraph right after this line would become part of it. */
+function takesLazyText(state, lineNo) {
+  const line = state.doc.line(lineNo);
+  if (line.from < bodyStart(state.doc) || isBlank(line)) return false;
+  const { type } = blockInfo(line.text);
+  return type !== 'heading' && type !== 'hr' && !isRawLine(state, lineNo);
+}
+
+/** How far a nested list item moves left: to the indent of the list around it. */
+function outerIndent(state, lineNo, indent) {
+  for (let n = lineNo - 1; n >= 1; n--) {
+    const info = blockInfo(state.doc.line(n).text);
+    if (!LIST_TYPES.has(info.type)) {
+      if (isBlank(state.doc.line(n))) continue;
+      break;
+    }
+    if (info.indent.length < indent.length) return info.indent;
+  }
+  return '';
+}
+
+/** Turn the block of `line` into the one around it: an outer list level, else plain text. */
+function unmark(state, line, info) {
+  const quoteEnd = line.from + info.quote.length;
+  const contentFrom = line.from + info.contentFrom;
+  if (LIST_TYPES.has(info.type) && info.indent) {
+    const to = quoteEnd + info.indent.length;
+    const indent = outerIndent(state, line.number, info.indent);
+    return edit(change(quoteEnd, to, indent), contentFrom - info.indent.length + indent.length, 'delete.dedent');
+  }
+  // Inside a quote the list or heading mark goes first, then one `>` at a time.
+  if (info.quote && info.type !== 'quote') {
+    return edit(change(quoteEnd, contentFrom), quoteEnd, 'delete.format');
+  }
+  if (info.type === 'quote') {
+    const rest = info.quote.replace(/>[ \t]?$/, '');
+    if (rest.trim()) return edit(change(line.from, contentFrom, rest), line.from + rest.length, 'delete.format');
+  }
+  // Plain text now: blank lines keep Markdown from joining it to its neighbours.
+  const before = line.number > 1 && takesLazyText(state, line.number - 1) ? '\n' : '';
+  const changes = [change(line.from, contentFrom, before)];
+  if (line.number < state.doc.lines && line.to > contentFrom && isPlainText(state, line.number + 1)) {
+    changes.push(change(line.to, line.to, '\n'));
+  }
+  return edit(changes, line.from + before.length, 'delete.format');
+}
+
+/** Delete the visible character from `a` to `b` without leaving a mark on its own behind. */
+function deleteChar(state, spans, a, b, cursorAfter) {
+  // The whole of a span's text: its marks go with it.
+  for (;;) {
+    const span = spans.find((s) => s.open.to === a && s.close.from === b);
+    if (!span) break;
+    a = span.open.from;
+    b = span.close.to;
+  }
+  const text = state.sliceDoc(a, b);
+  const space = (from, to) => from < to && /^[ \t]+$/.test(state.sliceDoc(from, to));
+  // Bold text can't begin or end with a space: the space moves outside the marks.
+  for (const s of spans) {
+    if (s.type === 'Link' || s.type === 'InlineCode') continue;
+    if (b === s.close.from && a > s.open.to) {
+      const kept = state.sliceDoc(s.open.to, a);
+      const tail = kept.length - kept.trimEnd().length;
+      if (tail && kept.trim()) {
+        const changes = [change(a - tail, b), change(s.close.to, s.close.to, kept.slice(-tail))];
+        // The cursor stays after the space, which is now outside.
+        return edit(changes, s.close.to - (b - (a - tail)) + tail, 'delete');
+      }
+    }
+    if (a === s.open.to && b < s.close.from) {
+      let n = 0;
+      while (space(b + n, b + n + 1)) n++;
+      if (n && b + n < s.close.from) {
+        const changes = [change(s.open.from, s.open.from, state.sliceDoc(b, b + n)), change(a, b + n)];
+        return edit(changes, a + n, 'delete');
+      }
+    }
+  }
+  return text ? edit(change(a, b), cursorAfter ?? a, 'delete') : null;
+}
+
+/** `from`..`to` as deletions that keep half-selected pairs of marks whole. */
+export function cleanDelete(state, from, to) {
+  const spans = inlineSpans(state, from, to);
+  const keep = [];
+  let start = from;
+  let end = to;
+  for (const s of spans) {
+    if (s.type === 'Link' && !(from <= s.open.from && to >= s.close.to) && from < s.close.to && to > s.open.from) {
+      if (to > s.close.from) keep.push(s.close);
+      if (from < s.open.to) keep.push(s.open);
+      continue;
+    }
+    const inside = from >= s.open.to && to <= s.close.from;
+    // All of the text of a span: the marks go too.
+    if (from <= s.open.to && to >= s.close.from && from < s.close.to && to > s.open.from) {
+      start = Math.min(start, s.open.from);
+      end = Math.max(end, s.close.to);
+      continue;
+    }
+    if (inside) continue;
+    for (const mark of [s.open, s.close]) {
+      if (from < mark.to && to > mark.from) keep.push(mark);
+    }
+  }
+  keep.sort((x, y) => x.from - y.from);
+  const changes = [];
+  let at = start;
+  for (const mark of keep) {
+    if (mark.from > at) changes.push(change(at, Math.min(mark.from, end)));
+    at = Math.max(at, mark.to);
+  }
+  if (at < end) changes.push(change(at, end));
+  return { changes, from: start };
+}
+
+function deleteSelection(state) {
+  const { from, to } = state.selection.main;
+  if (from < bodyStart(state.doc)) return NOTHING;
+  const clean = cleanDelete(state, from, to);
+  if (clean.changes.length === 1 && clean.changes[0].from === from && clean.changes[0].to === to) return null;
+  return edit(clean.changes, clean.from, 'delete.selection');
+}
+
+export function pageBackspace(state) {
+  if (state.readOnly) return null;
+  const sel = state.selection.main;
+  if (!sel.empty) return deleteSelection(state);
+  const { doc } = state;
+  const body = bodyStart(doc);
+  const line = doc.lineAt(sel.head);
+  if (sel.head <= body) return NOTHING;
+  const spans = inlineSpans(state, sel.head);
+  const marks = marksOf(spans);
+  const pos = skipMarks(marks, sel.head, -1);
+  const info = blockInfo(line.text);
+  const contentFrom = line.from + info.contentFrom;
+
+  if (info.type === 'hr' && sel.head === line.to) {
+    return edit(change(line.from, line.to), line.from, 'delete');
+  }
+  if (info.contentFrom && pos === contentFrom && !isRawLine(state, line.number)) {
+    if (isCalloutLine(doc, line.number)) return null;
+    // The title is the page's name, not a block to turn into text.
+    if (line.number === titleLineNumber(doc)) return NOTHING;
+    return unmark(state, line, info);
+  }
+  if (pos === line.from) {
+    if (line.number === 1 || line.from <= body) return NOTHING;
+    const prev = doc.line(line.number - 1);
+    if (prev.from >= body && blockInfo(prev.text).type === 'hr') {
+      return edit(change(prev.from, line.from), prev.from, 'delete');
+    }
+    // Over the blank line between two blocks: back to the end of the one above.
+    if (isBlank(prev) && prev.from > body && !isRawLine(state, line.number)) {
+      const above = doc.line(line.number - 2);
+      const joinable = above.from >= body && !isBlank(above) && blockInfo(above.text).type !== 'hr'
+        && !isRawLine(state, above.number) && !/^\s*(<|\$\$)/.test(above.text);
+      if (joinable) return edit(change(above.to, line.from), above.to, 'delete');
+    }
+    return pos === sel.head ? null : edit(change(line.from - 1, line.from), line.from - 1, 'delete');
+  }
+  const a = cluster(state, pos, -1);
+  const touched = pos !== sel.head || marks.some((m) => m.to === a || m.from === pos);
+  return touched ? deleteChar(state, spans, a, pos) : null;
+}
+
+export function pageDelete(state) {
+  if (state.readOnly) return null;
+  const sel = state.selection.main;
+  if (!sel.empty) return deleteSelection(state);
+  const { doc } = state;
+  const line = doc.lineAt(sel.head);
+  if (sel.head < bodyStart(doc)) return NOTHING;
+  const spans = inlineSpans(state, sel.head);
+  const marks = marksOf(spans);
+  const pos = skipMarks(marks, sel.head, 1);
+  if (pos === line.to) {
+    if (line.number === doc.lines) return pos === sel.head ? null : NOTHING;
+    const next = doc.line(line.number + 1);
+    const info = blockInfo(next.text);
+    if (info.type === 'hr') return edit(change(line.to, next.to), sel.head, 'delete.forward');
+    // The next block's mark is hidden: it joins as text.
+    if (info.contentFrom && !isRawLine(state, next.number) && !isCalloutLine(doc, next.number)) {
+      return edit(change(line.to, next.from + info.contentFrom), sel.head, 'delete.forward');
+    }
+    return pos === sel.head ? null : edit(change(pos, pos + 1), sel.head, 'delete.forward');
+  }
+  const b = cluster(state, pos, 1);
+  const touched = pos !== sel.head || marks.some((m) => m.from === b || m.to === pos);
+  return touched ? deleteChar(state, spans, pos, b, sel.head < pos ? sel.head : pos) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Enter
+// ---------------------------------------------------------------------------
+
+/** An empty block after `line`, with the blank lines Markdown needs around it. */
+function blockAfter(state, line) {
+  const { doc } = state;
+  const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+  if (!next) return edit(change(line.to, line.to, '\n\n'), line.to + 2, 'input');
+  if (!isBlank(next)) {
+    const insert = isPlainText(state, next.number) ? '\n\n\n' : '\n\n';
+    return edit(change(line.to, line.to, insert), line.to + 2, 'input');
+  }
+  if (next.number === doc.lines) return edit(change(next.from, next.from, '\n'), next.from + 1, 'input');
+  const second = doc.line(next.number + 1);
+  // There is an empty line waiting already.
+  if (isBlank(second)) return { selection: EditorSelection.cursor(second.from), scrollIntoView: true, userEvent: 'select' };
+  return edit(change(next.from, next.from, '\n\n'), next.from + 1, 'input');
+}
+
+/** The ordered items after `line` in the same list, numbered on from `number`. */
+function renumber(state, line, info, number) {
+  const changes = [];
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const next = state.doc.line(n);
+    const other = blockInfo(next.text);
+    if (other.quote !== info.quote) break;
+    if (other.indent !== undefined && other.indent.length > info.indent.length) continue;
+    if (other.type !== 'ordered' || other.indent !== info.indent) break;
+    const at = next.from + info.quote.length + info.indent.length;
+    changes.push(change(at, at + String(other.number).length, String(number++)));
+  }
+  return changes;
+}
+
+export function pageEnter(state) {
+  if (state.readOnly) return null;
+  const sel = state.selection.main;
+  if (!sel.empty) return null;
+  const { doc } = state;
+  let pos = sel.head;
+  const line = doc.lineAt(pos);
+  if (pos < bodyStart(doc)) return NOTHING;
+  if (isRawLine(state, line.number) || isCalloutLine(doc, line.number)) return null;
+  const info = blockInfo(line.text);
+  if (info.type === 'hr') {
+    return pos === line.from
+      ? edit(change(pos, pos, '\n'), pos + 1, 'input')
+      : edit(change(line.to, line.to, '\n'), line.to + 1, 'input');
+  }
+  const contentFrom = line.from + info.contentFrom;
+  pos = Math.max(pos, contentFrom);
+
+  // Outside the marks at either end of a span, so none of them ends up alone on a line.
+  const spans = inlineSpans(state, pos);
+  for (let again = true; again;) {
+    again = false;
+    for (const s of spans) {
+      if (pos === s.close.from) { pos = s.close.to; again = true; }
+      else if (pos === s.open.to) { pos = s.open.from; again = true; }
+    }
+  }
+  // In the middle of a span: close it here and open it again on the new line.
+  const around = spans.filter((s) => s.type !== 'Link' && pos > s.open.to && pos < s.close.from)
+    .sort((x, y) => x.open.from - y.open.from);
+  const closeMarks = [...around].reverse().map((s) => state.sliceDoc(s.close.from, s.close.to)).join('');
+  const openMarks = around.map((s) => state.sliceDoc(s.open.from, s.open.to)).join('');
+  const split = (between) => {
+    let from = pos;
+    let to = pos;
+    while (from > contentFrom && /[ \t]/.test(doc.sliceString(from - 1, from))) from--;
+    while (to < line.to && /[ \t]/.test(doc.sliceString(to, to + 1))) to++;
+    const insert = closeMarks + between + openMarks;
+    return { changes: change(from, to, insert), anchor: from + insert.length };
+  };
+
+  const empty = !line.text.slice(info.contentFrom).trim();
+  if (LIST_TYPES.has(info.type) || info.type === 'quote') {
+    if (empty) return unmark(state, line, info);
+    let marker = info.quote;
+    let after = [];
+    if (LIST_TYPES.has(info.type)) {
+      const number = info.type === 'ordered' ? info.number + 1 : null;
+      const ordered = /^(\d+)([.)])$/.exec(info.marker ?? '');
+      const bullet = number !== null ? `${number}${info.delimiter}`
+        : ordered ? `${Number(ordered[1]) + 1}${ordered[2]}` : info.marker;
+      marker += `${info.indent}${bullet} ${info.type === 'task' ? '[ ] ' : ''}`;
+      if (number !== null) after = renumber(state, line, info, number + 1);
+    }
+    const s = split(`\n${marker}`);
+    return edit([s.changes, ...after], s.anchor, 'input');
+  }
+
+  if (info.type === 'heading') {
+    if (pos === contentFrom && !empty) return edit(change(line.from, line.from, '\n'), pos + 1, 'input');
+    if (pos === line.to) return blockAfter(state, line);
+    const s = split('\n');
+    const changes = [s.changes];
+    if (line.number < doc.lines && isPlainText(state, line.number + 1)) changes.push(change(line.to, line.to, '\n'));
+    return edit(changes, s.anchor, 'input');
+  }
+
+  if (empty) return null;
+  if (pos === line.from) return edit(change(pos, pos, '\n\n'), pos + 2, 'input');
+  if (pos === line.to) return blockAfter(state, line);
+  const s = split('\n\n');
+  return edit(s.changes, s.anchor, 'input');
+}
+
+// ---------------------------------------------------------------------------
+// Typing
+// ---------------------------------------------------------------------------
+
+/** What typing `text` over `from`..`to` does besides inserting it; null when nothing. */
+export function pageInput(state, from, to, text) {
+  if (state.readOnly) return null;
+  const { doc } = state;
+  if (from < bodyStart(doc)) return NOTHING;
+  if (from !== to) {
+    const clean = cleanDelete(state, from, to);
+    if (clean.changes.length === 1 && clean.changes[0].from === from && clean.changes[0].to === to) return null;
+    const first = clean.changes[0]?.from ?? clean.from;
+    const changes = clean.changes.length
+      ? clean.changes.map((c, i) => (i ? c : change(c.from, c.to, text)))
+      : [change(first, first, text)];
+    return edit(changes, first + text.length, 'input.type');
+  }
+  const line = doc.lineAt(from);
+  const before = line.text.slice(0, from - line.from);
+  const after = line.text.slice(from - line.from);
+
+  if (text === ' ' && !after.trim()) {
+    const box = /^((?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?)([ \t]*)\[[ ]?\]$/.exec(before);
+    if (box && !isRawLine(state, line.number)) {
+      const at = line.from + box[1].length + box[2].length;
+      const mark = box[1] ? '[ ] ' : '- [ ] ';
+      return edit(change(at, line.to, mark), at + mark.length, 'input.format');
+    }
+  }
+  if (text === '-' && before === '--' && !after && !isRawLine(state, line.number)) {
+    const gap = line.number > 1 && takesLazyText(state, line.number - 1) ? '\n' : '';
+    const next = line.number < doc.lines ? doc.line(line.number + 1) : null;
+    // The cursor moves on to an empty line under the divider.
+    const room = next && isBlank(next) ? '' : '\n';
+    const insert = `${gap}---${room}`;
+    return edit(change(line.from, line.to, insert), line.from + gap.length + 4, 'input.format');
+  }
+  if (text === '`' && /^[ \t]*``$/.test(before) && !after && !isRawLine(state, line.number)) {
+    const indent = before.slice(0, -2);
+    const insert = `\`\n${indent}\n${indent}\`\`\``;
+    return edit(change(from, from, insert), from + 2 + indent.length, 'input.format');
+  }
+  if (blockInfo(line.text).type === 'hr' && !isRawLine(state, line.number)) {
+    return from === line.from
+      ? edit(change(from, from, `${text}\n`), from + text.length, 'input.type')
+      : edit(change(line.to, line.to, `\n${text}`), line.to + 1 + text.length, 'input.type');
+  }
+  if (/^[ \t]+$/.test(text)) {
+    // A space at the edge of bold text goes outside it, or the marks would stop working.
+    const spans = inlineSpans(state, from).filter((s) => s.type !== 'Link' && s.type !== 'InlineCode');
+    let pos = from;
+    for (let s; (s = spans.find((x) => x.close.from === pos && x.open.to < from));) pos = s.close.to;
+    if (pos === from) {
+      for (let s; (s = spans.find((x) => x.open.to === pos && x.close.from > from));) pos = s.open.from;
+    }
+    if (pos !== from) return edit(change(pos, pos, text), pos < from ? from + text.length : pos + text.length, 'input.type');
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Moving
+// ---------------------------------------------------------------------------
+
+/** Left and Right step over hidden marks as if they weren't there. */
+export function pageMove(state, dir, extend = false) {
+  const sel = state.selection.main;
+  if (!sel.empty && !extend) return null;
+  const { doc } = state;
+  const head = sel.head;
+  const line = doc.lineAt(head);
+  const info = blockInfo(line.text);
+  const contentFrom = line.from + info.contentFrom;
+  let target = null;
+  if (dir < 0 && info.contentFrom && info.type !== 'hr' && head === contentFrom
+    && !isRawLine(state, line.number) && !isCalloutLine(doc, line.number)) {
+    target = line.number > 1 && line.from - 1 >= bodyStart(doc) ? line.from - 1 : head;
+  } else {
+    const marks = marksOf(inlineSpans(state, head));
+    const past = skipMarks(marks, head, dir);
+    if (past === head) return null;
+    const stop = dir < 0 ? (past === contentFrom) : past === doc.length;
+    target = stop ? past : cluster(state, past, dir);
+  }
+  if (target < bodyStart(doc)) target = head;
+  return {
+    selection: extend ? EditorSelection.range(sel.anchor, target) : EditorSelection.cursor(target),
+    scrollIntoView: true,
+    userEvent: 'select',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Keeping the cursor and the keys out of the front matter and the marks
+// ---------------------------------------------------------------------------
+
+/** Marks a transaction of this filter's own. */
+const fromFilter = Annotation.define();
+
+export const pageFilter = EditorState.transactionFilter.of((tr) => {
+  if (tr.annotation(fromFilter)) return tr;
+  let { selection } = tr;
+  const oldBody = frontMatter(tr.startState.doc);
+  // Only what is typed or deleted here: reloads, undo and co-editing may change anything.
+  if (tr.docChanged && oldBody && (tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move'))) {
+    const allowed = [];
+    let blocked = false;
+    let glued = false;
+    tr.changes.iterChanges((from, to, _a, _b, inserted) => {
+      if (from < oldBody.bodyFrom) blocked = true;
+      else {
+        if (oldBody.open && from === oldBody.bodyFrom && inserted.length && inserted.line(1).length) glued = true;
+        allowed.push({ from, to, insert: inserted });
+      }
+    });
+    const keep = { annotations: [fromFilter.of(true), Transaction.userEvent.of(tr.annotation(Transaction.userEvent))] };
+    if (blocked) return tr.isUserEvent('input.replace.all') ? { changes: allowed, ...keep } : [];
+    // Nothing but the closing line so far: what is typed starts a line of its own.
+    if (glued) {
+      const at = oldBody.bodyFrom;
+      const insert = `\n${allowed[0].insert.toString()}`;
+      return { changes: { from: at, insert }, selection: { anchor: at + insert.length }, ...keep };
+    }
+  }
+  const { newDoc } = tr;
+  const body = bodyStart(newDoc);
+  const next = selection ?? tr.newSelection;
+  const clamp = (pos) => Math.max(pos, body);
+  let changed = false;
+  const ranges = next.ranges.map((range) => {
+    let anchor = clamp(range.anchor);
+    let head = clamp(range.head);
+    // A click or an arrow key never stops in front of a hidden block mark.
+    if (!tr.docChanged && selection && anchor === head) {
+      const line = newDoc.lineAt(head);
+      const info = blockInfo(line.text);
+      if (info.type !== 'hr' && head - line.from < info.contentFrom
+        && !isRawLine(tr.startState, line.number) && !isCalloutLine(newDoc, line.number)) {
+        anchor = head = line.from + info.contentFrom;
+      }
+    }
+    if (anchor === range.anchor && head === range.head) return range;
+    changed = true;
+    return EditorSelection.range(anchor, head);
+  });
+  if (!changed) return tr;
+  return [tr, { selection: EditorSelection.create(ranges, next.mainIndex), sequential: true }];
+});
+
+// ---------------------------------------------------------------------------
+// The extension
+// ---------------------------------------------------------------------------
+
+const run = (command) => (view) => {
+  if (view.composing || completionStatus(view.state) === 'active') return false;
+  const spec = command(view.state);
+  if (!spec) return false;
+  if (spec !== NOTHING) view.dispatch(spec);
+  return true;
+};
+
+/** Tells the app when the cursor or the focus leaves the title, which may name the file. */
+function titleWatcher(onTitleLeave) {
+  const onTitle = (state) => {
+    const n = titleLineNumber(state.doc);
+    return n > 0 && state.doc.lineAt(state.selection.main.head).number === n;
+  };
+  return ViewPlugin.fromClass(class {
+    constructor(view) {
+      this.view = view;
+      this.inTitle = onTitle(view.state);
+      this.gone = false;
+    }
+
+    update(update) {
+      if (update.docChanged || update.selectionSet) {
+        const was = this.inTitle;
+        this.inTitle = onTitle(update.state);
+        // Only what is done here; a reload of the file is not leaving the title.
+        const here = update.transactions.some((tr) => tr.annotation(Transaction.userEvent) || tr.selection);
+        if (was && !this.inTitle && here) this.leave();
+      }
+      if (update.focusChanged && !update.view.hasFocus && this.inTitle) {
+        setTimeout(() => {
+          // Not when the whole window lost the focus: the title may be half typed.
+          if (!this.gone && !this.view.hasFocus && document.hasFocus()) this.leave();
+        }, 150);
+      }
+    }
+
+    leave() {
+      setTimeout(() => {
+        const title = !this.gone && titleText(this.view.state.doc);
+        if (title) onTitleLeave(title);
+      }, 0);
+    }
+
+    destroy() {
+      this.gone = true;
+    }
+  });
+}
+
+export function pageExtension({ onTitleLeave } = {}) {
+  return [
+    pageModeFacet.of(true),
+    pageFilter,
+    Prec.highest(keymap.of([
+      { key: 'Backspace', run: run(pageBackspace) },
+      { key: 'Delete', run: run(pageDelete) },
+      { key: 'Enter', run: run(pageEnter) },
+      { key: 'ArrowLeft', run: run((s) => pageMove(s, -1)), shift: run((s) => pageMove(s, -1, true)) },
+      { key: 'ArrowRight', run: run((s) => pageMove(s, 1)), shift: run((s) => pageMove(s, 1, true)) },
+      {
+        // Saving also counts as leaving the title; the key itself goes on to the app.
+        key: 'Mod-s',
+        run: (view) => {
+          const title = titleText(view.state.doc);
+          if (title && onTitleLeave) onTitleLeave(title);
+          return false;
+        },
+      },
+    ])),
+    EditorView.inputHandler.of((view, from, to, text) => {
+      if (view.composing || view.compositionStarted) return false;
+      const spec = pageInput(view.state, from, to, text);
+      if (!spec) return false;
+      if (spec !== NOTHING) view.dispatch(spec);
+      return true;
+    }),
+    onTitleLeave ? titleWatcher(onTitleLeave) : [],
+  ];
+}
