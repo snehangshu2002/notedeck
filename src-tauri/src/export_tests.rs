@@ -44,7 +44,7 @@ fn no_reference_to_the_outside_is_left() {
         assert!(!out.contains(bad), "{bad}: {out}");
     }
     assert!(problems.iter().any(|p| p.starts_with("gone.png")), "{problems:?}");
-    assert!(problems.iter().any(|p| p.contains("outside the library")), "{problems:?}");
+    assert!(problems.iter().any(|p| p.contains("outside the folder")), "{problems:?}");
     assert!(problems.iter().any(|p| p.contains("not downloaded")), "{problems:?}");
     assert!(problems.iter().any(|p| p.contains("video")), "{problems:?}");
 }

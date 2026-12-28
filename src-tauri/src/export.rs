@@ -142,13 +142,13 @@ pub fn image_path(src: &str, root: u32, note_dir: &str) -> Result<String, &'stat
                 !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
             });
             if src.starts_with("notefile:") || src.starts_with("http://notefile.localhost") {
-                return Err("in another library");
+                return Err("in another folder");
             }
             if scheme || src.starts_with("//") {
-                return Err("not a file of this library (pictures from the web are not downloaded)");
+                return Err("not a file of this folder (pictures from the web are not downloaded)");
             }
             if src.starts_with('/') || src.starts_with('\\') {
-                return Err("outside the library");
+                return Err("outside the folder");
             }
             (note_dir, src)
         }
@@ -163,7 +163,7 @@ pub fn image_path(src: &str, root: u32, note_dir: &str) -> Result<String, &'stat
         match part {
             "" | "." => {}
             ".." => {
-                parts.pop().ok_or("outside the library")?;
+                parts.pop().ok_or("outside the folder")?;
             }
             p => parts.push(p.to_string()),
         }
@@ -498,7 +498,8 @@ fn in_library(state: &AppState, path: &Path) -> Option<(u32, String)> {
 
 /// Ask where to save and write there. `None`: the user cancelled.
 async fn save_with_dialog(app: AppHandle, state: &AppState, root: u32, note: &str, name: String, ext: &'static str, label: &'static str, bytes: Vec<u8>) -> R<Option<String>> {
-    let folder = state.root_path(root).ok().and_then(|p| Path::new(note).parent().map(|d| p.join(d))).filter(|d| d.is_dir());
+    // Also the folder of a single file. An SSH address is no folder here.
+    let folder = state.root_string(root).ok().and_then(|p| Path::new(note).parent().map(|d| Path::new(&p).join(d))).filter(|d| d.is_dir());
     let picker = app.clone();
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         let mut d = picker.dialog().file().set_title("Save as").add_filter(label, &[ext]).set_file_name(name);
@@ -679,10 +680,10 @@ fn image_reader(state: &AppState, root: u32) -> R<ImageReader> {
             lib.read(rel)
         }));
     }
-    let folder = state.root_path(root)?;
+    let loc = state.loc(root)?;
     Ok(Arc::new(move |rel: &str| {
-        // Refuses `..` and links that lead out of the library.
-        let abs = crate::state::safe_join(&folder, rel)?;
+        // Refuses `..` and links that lead out of the folder.
+        let abs = loc.shown_file(rel)?;
         let meta = std::fs::metadata(&abs).map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
             return Err("not a file, or too large".into());

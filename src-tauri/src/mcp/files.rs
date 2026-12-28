@@ -77,7 +77,7 @@ pub fn list_files(ctx: &Ctx, v: Value) -> R<Reply> {
     let mut folders = std::collections::VecDeque::from([at.rel.clone()]);
     let whole = match &at.loc {
         Loc::Remote(lib) => Some(lib.tree()?),
-        Loc::Local(_) => None,
+        Loc::Local(_) | Loc::One(..) => None,
     };
     'all: while let Some(folder) = folders.pop_front() {
         let nodes = match (&at.loc, &whole) {

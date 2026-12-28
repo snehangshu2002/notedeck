@@ -57,8 +57,8 @@ pub fn AiPage() -> impl IntoView {
     let store = use_store();
     let enabled = Memo::new(move |_| store.config.with(|c| c.mcp_enabled));
     view! {
-        <p class="set-intro">"AI clients on this computer, such as Claude Desktop, Claude Code, Cursor and VS Code, can use your libraries through NoteDeck. This is off until you switch it on."</p>
-        <SetRow label="Let AI clients use NoteDeck" hint="They can only use the libraries you open to them.">
+        <p class="set-intro">"AI clients on this computer, such as Claude Desktop, Claude Code, Cursor and VS Code, can use your folders through NoteDeck. This is off until you switch it on."</p>
+        <SetRow label="Let AI clients use NoteDeck" hint="They can only use the folders you give them access to.">
             {toggle("Let AI clients use NoteDeck", move || enabled.get(), move |on| {
                 change(store, json!({"enabled": on}), move |c| c.mcp_enabled = on);
             })}
@@ -79,7 +79,7 @@ fn Libraries() -> impl IntoView {
         view! {
             <div class="set-item ai-library">
                 {icon_view(icon, "")}
-                <div class="set-text"><span class="set-label">{r.name.clone()}</span><small class="set-path" title=r.path.clone()>{r.path.clone()}</small></div>
+                <div class="set-text"><span class="set-label">{r.name.clone()}</span><small class="set-path" title=crate::util::shown_path(&r.path)>{crate::util::shown_path(&r.path)}</small></div>
                 {choice_seg(
                     format!("Access to {}", r.name),
                     LEVELS,
@@ -94,11 +94,11 @@ fn Libraries() -> impl IntoView {
         }
     };
     view! {
-        <h4>"Libraries"</h4>
-        <p class="set-intro">"When a client changes a file, the earlier version stays in the version history. Files it deletes go to the system trash. SSH libraries work only while NoteDeck is open."</p>
+        <h4>"Folders"</h4>
+        <p class="set-intro">"When a client changes a file, the earlier version stays in the version history. Files it deletes go to the system trash. SSH folders work only while NoteDeck is open."</p>
         <div class="set-list">
             {move || roots.get().into_iter().map(row).collect_view()}
-            {move || roots.with(Vec::is_empty).then(|| view! { <p class="set-empty">"No libraries yet. Add one under Libraries, then choose its access here."</p> })}
+            {move || roots.with(Vec::is_empty).then(|| view! { <p class="set-empty">"No folder open. Open one, then choose its access here."</p> })}
         </div>
     }
 }
@@ -220,7 +220,7 @@ fn RunCode() -> impl IntoView {
     };
     view! {
         <h4>"Code"</h4>
-        <SetRow label="Let AI clients run code" hint="Runs notebook cells and compiles LaTeX. Both can read and change files outside your libraries, so switch this on only for clients you trust.">
+        <SetRow label="Let AI clients run code" hint="Runs notebook cells and compiles LaTeX. Both can read and change files outside your folders, so switch this on only for clients you trust.">
             {toggle("Let AI clients run code", move || asking.get() || store.config.with(|c| c.mcp_run_code), set)}
         </SetRow>
     }

@@ -161,8 +161,13 @@ pub fn TexBar(doc: Rc<Doc>, #[prop(optional_no_strip)] edit: Option<EditActions>
     let fmt_ref = NodeRef::<leptos::html::Div>::new();
 
     let doc_sv = StoredValue::new_local(doc.clone());
+    // A single file: no main file to choose, and nothing is written beside it.
+    let loose = doc.ctx.root >= notedeck_types::LOOSE_ROOT;
     let main_control = move || {
         let p = project.get()?;
+        if loose {
+            return None;
+        }
         let (label, title) = match &p.main {
             Some(m) if p.how == "auto" => (base_name(m).to_string(), format!("Main document: {m} (found automatically). Click to change it.")),
             Some(m) => (base_name(m).to_string(), format!("Main document: {m}. Click to change it.")),
@@ -261,8 +266,10 @@ pub fn TexBar(doc: Rc<Doc>, #[prop(optional_no_strip)] edit: Option<EditActions>
             let f = e.tables.clone();
             v.push(CtxItem::new("Update linked tables", "sheet", move || f()));
         }
-        let d1 = d.clone();
-        v.push(CtxItem::new("Save the PDF next to the source", "import", move || export_pdf(&d1)));
+        if !loose {
+            let d1 = d.clone();
+            v.push(CtxItem::new("Save the PDF next to the source", "import", move || export_pdf(&d1)));
+        }
         let d1 = d.clone();
         v.push(CtxItem::new("Show the compiler log", "text", move || d1.problems.show_log()));
         let d1 = d.clone();
@@ -316,7 +323,7 @@ pub fn OutsideNotice(doc: Rc<Doc>) -> impl IntoView {
                 .into_any(),
             );
         };
-        if p.included {
+        if p.included || doc_sv.get_value().ctx.root >= notedeck_types::LOOSE_ROOT {
             return None;
         }
         let line = p.include_line.clone().unwrap_or_default();

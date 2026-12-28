@@ -94,19 +94,24 @@ sudo apt update && sudo apt install notedeck
 
 The [README](../README.md#install-with-apt) has the full instructions, including the apt repository.
 
-### Choose your notes folder
+### Open your notes folder
 
-![The first screen, with the button "Choose your notes folder"](screenshots/guide/welcome.png)
+![The first screen](screenshots/guide/welcome.png)
 
-1. Press **Choose your notes folder** and pick any folder. You can also drag a folder onto the window.
+1. Press **Open Folder…** and pick any folder. You can also drag a folder onto the window.
 2. NoteDeck lists its files and indexes them in the background, so that you can search them.
 3. Click a file to open it.
 
-A folder you add is called a **library**. It is an ordinary folder, and its subfolders are your
-categories. Your files stay where they are and nothing is imported or converted, so you can go on
-using other programs with the same files. You can add several libraries.
+A folder you open is an ordinary folder, and its subfolders are your categories. Your files stay
+where they are and nothing is imported or converted, so you can go on using other programs with the
+same files. You can have several folders open at once; they are all listed in the sidebar.
 
-To look at a single file, press **Open a file…**. Its folder is added as a library if needed.
+To look at a single file, press **Open File…**. Only that file is opened: its folder is not added to
+the sidebar or indexed. Press **Open its folder** next to its name when you want the rest. While a
+file is open on its own you cannot rename, move or delete it, give it tags or favorite it, and its
+tab is not restored after a restart.
+
+**More** on the same screen has **Connect over SSH…** and **Join Shared Folder…**.
 
 ### Open a folder or file from outside
 
@@ -123,8 +128,9 @@ notedeck .
 notedeck notes/plan.md
 ```
 
-If NoteDeck is running, its window opens them. A folder becomes a library, unless one of your libraries already contains
-it. For a file, that is the folder it is in. NoteDeck asks first when that would be your whole home folder.
+If NoteDeck is running, its window opens them. A folder is added to the sidebar, unless an open folder already contains
+it; NoteDeck asks first when it is very large, such as your whole home folder. A file that is in no open folder opens on
+its own, without its folder.
 
 This works with the Windows `-setup.exe` and with apt or the `.deb`. The AppImage and the `.msi` do not add NoteDeck to
 these menus. On Windows, open a new terminal after the installation, so that it knows the command. If NoteDeck becomes the
@@ -132,11 +138,11 @@ standard program for a file type on Linux and you prefer another one, choose tha
 
 ### Your first note
 
-1. Press **New note** at the top right (`Ctrl+N`).
+1. Open a folder, then press **New File** at the top right (`Ctrl+N`).
 2. Type a name, choose a type and press **Create**.
 3. Write. Changes are saved automatically 1.5 seconds after you stop typing.
 
-![The New note dialog](screenshots/guide/new-note.png)
+![The New File dialog](screenshots/guide/new-note.png)
 
 The types are Markdown, HTML, plain text, Jupyter notebook, and LaTeX as an article, Beamer slides,
 lecture notes or a letter. Your own [templates](#templates) are listed too.
@@ -149,16 +155,16 @@ lecture notes or a letter. Your own [templates](#templates) are listed too.
 
 | Part | What it does |
 |---|---|
-| **Top bar** | The library menu, **Back** and **Forward**, where you are, **New note** and **Search**. |
+| **Top bar** | The **File** menu, **Back** and **Forward**, where you are, **New File** and **Search**. |
 | **Icon rail** (far left) | One button for each area of the app; see below. |
-| **Sidebar** | Recent files, the file tree of each library, and tags. |
+| **Sidebar** | Recent files, the file tree of each open folder, and tags. |
 | **Tabs** | The open files. |
 | **File buttons** (right of the tabs) | **View** / **Edit**, **TOC** (headings), **Info** (notes about the file), star, open in the default program, and a menu with more. |
 | **Tag row** | The tags of the file, with its type, size and date. LaTeX files have no tag row, so that the text gets more height: their tags are beside the tabs, and the type, size and date are in the status bar. |
 | **Status bar** | The location, the word count, and whether your text is saved. |
 | **What's new** and the update button | Only there when there is news: at the top right, and at the bottom of the sidebar. See [Updates](#updates). |
 
-**The icon rail, from top to bottom:** Files, Source control, Remote (SSH), Today's note, Folder as a
+**The icon rail, from top to bottom:** Home, Files, Source control, Remote (SSH), Today's note, Folder as a
 table, Link graph, Tasks, Calendar. Below the gap: Favorites, Recent files, Tags, *Show or hide
 sidebar icons*, light/dark theme, User guide (the information icon; it opens this guide on the website) and
 Settings. The sharing windows have the same icon, and there it opens the
@@ -178,7 +184,7 @@ The sun or moon in the icon rail switches the theme.
 
 ### The home screen
 
-Open the library menu (top left) and choose **Home** to see the files you used last.
+Press **Home** (the house at the top of the icon rail) to see the files you used last.
 
 ![The home screen with recent files](screenshots/guide/home.png)
 
@@ -186,12 +192,20 @@ Open the library menu (top left) and choose **Home** to see the files you used l
 
 ## 3. Files, folders and tabs
 
-### The library menu
+### The File menu
 
-![The library menu](screenshots/guide/library-menu.png)
+![The File menu](screenshots/guide/library-menu.png)
 
-Switch between libraries here, add another folder (`Ctrl+Shift+O`), open a folder over SSH, open one
-file (`Ctrl+O`) or manage the libraries.
+The **File** button at the top left has everything for making and opening:
+
+| Item | What it does |
+|---|---|
+| **New File…** (`Ctrl+N`), **New Folder…** | Made in the folder you are in. |
+| **Open File…** (`Ctrl+O`) | Opens one file, without its folder. |
+| **Open Folder…** (`Ctrl+Shift+O`) | Adds a folder to the sidebar. Folders already open stay. |
+| **Open Recent…** | Folders and files you opened lately. One that is gone is greyed and can be removed from the list. |
+| **Connect over SSH…**, **Join Shared Folder…** | A folder on another computer, or one someone shared with you. |
+| **Manage Folders…** | Rename or close folders. |
 
 ### The file tree
 
@@ -202,15 +216,17 @@ file (`Ctrl+O`) or manage the libraries.
   and up when it is open. A file has an icon in the colour of its type.
 - A line runs from an open folder to everything in it and ends with a curve at the last item, so you can see where the
   folder ends.
-- Each library starts with its name in capital letters and the number of its files. Click the name to open or close the
-  whole library.
-- The buttons above the tree filter files by name, collapse all folders, add or import files, and
-  show more options.
-- **Move:** drag a file onto a folder, also in another library.
-- **Import:** drag files from your file manager into the window, or choose **Import files…**.
+- Each open folder starts with its name in capital letters and the number of its files. Click the name to open or close
+  the whole folder. To take it out of NoteDeck, right-click the name and choose **Close Folder**: files on disk are not
+  deleted.
+- The buttons above the tree make a new file or folder, filter files by name, collapse all folders, and show more
+  options.
+- **Move:** drag a file onto a folder, also into another open folder.
+- **Copy files in:** drag files from your file manager into the window, or right-click a folder and choose
+  **Copy files here…**.
 - Hidden files and tool folders such as `node_modules`, `target`, `build` and `venv` are not listed.
 
-### The file menu
+### The menu of a file
 
 Right-click a file, or press **⋯** when it is open.
 
@@ -962,7 +978,7 @@ These words are filled in:
 | `{{title}}` | the name of the note |
 | `{{cursor}}` | where the cursor is placed |
 
-Choose a template in **New note**, or add one to the open note with `Ctrl+K` > **Insert template…**
+Choose a template in **New File**, or add one to the open note with `Ctrl+K` > **Insert template…**
 
 ### Quick capture
 
@@ -1244,10 +1260,10 @@ New to Git or GitHub? [Share a folder, step by step](https://snehangshu2002.gith
 setup. The information button in the sharing windows opens the same page.
 
 1. On GitHub, make a new private repository. Leave it empty.
-2. In NoteDeck, right-click a folder or a library and choose **Share folder**.
+2. In NoteDeck, right-click a folder in the sidebar and choose **Share folder**.
 3. Paste the address of the repository and press **Share**. NoteDeck shows a link.
 4. On GitHub, add the other person under **Settings > Collaborators**.
-5. The other person accepts the invitation, chooses **Join shared folder**, pastes the link and picks a place on their
+5. The other person accepts the invitation, chooses **Join Shared Folder**, pastes the link and picks a place on their
    computer.
 
 Git on each computer must already be signed in to GitHub, and must know your name and email.
@@ -1412,11 +1428,11 @@ Use the included Tectonic, or pdfLaTeX, XeLaTeX or LuaLaTeX if installed. **Show
 
 The folder and name of daily notes, the templates folder, where quick capture writes, and the daily task summary.
 
-### Libraries
+### Folders
 
-![Libraries settings](screenshots/guide/settings-libraries.png)
+![Folder settings](screenshots/guide/settings-libraries.png)
 
-Add, rename or remove libraries. Removing one only takes it out of NoteDeck: the files stay on disk.
+Open, rename or close folders. Closing one only takes it out of NoteDeck: the files on disk are not deleted.
 
 ### History
 
@@ -1537,9 +1553,9 @@ Commands under **More commands**, such as **Open tasks** or **Open calendar**, h
 | Keys | Action |
 |---|---|
 | `Ctrl+K` or `Ctrl+P` | Search and commands |
-| `Ctrl+N` | New note in the current folder |
-| `Ctrl+O` | Open a file |
-| `Ctrl+Shift+O` | Add a folder as library |
+| `Ctrl+N` | New File |
+| `Ctrl+O` | Open File |
+| `Ctrl+Shift+O` | Open Folder |
 | `Alt+D` | Today's note |
 | `F2` | Rename the open file |
 | `F1` or `Ctrl+/` | Keyboard shortcuts |

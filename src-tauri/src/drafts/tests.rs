@@ -20,6 +20,7 @@ fn draft(root: &str, path: &str, rev: u64, text: &str) -> Draft {
         kind: "text".into(),
         base: String::new(),
         content: DraftContent::Text { text: text.into() },
+        loose: false,
     }
 }
 
@@ -259,6 +260,20 @@ fn a_changed_file_is_not_overwritten_silently() {
     assert_eq!(lib.file("n.md"), "theirs");
     assert_eq!(lib.run(&kept, &d, Mode::Copy), done("n (my copy).md"));
     assert_eq!((lib.file("n.md").as_str(), lib.file("n (my copy).md").as_str()), ("theirs", "typed"));
+    assert_eq!(lib.run(&kept, &d, Mode::Anyway), done("n.md"));
+    assert_eq!(lib.file("n.md"), "typed");
+}
+
+#[test]
+fn no_copy_is_offered_beside_a_single_file() {
+    let mut lib = Lib::new();
+    lib.loc = Loc::One(lib.dir.canonicalize().unwrap(), "n.md".into());
+    fs::write(lib.dir.join("n.md"), "disk").unwrap();
+    let kept = Kept::new(&lib.dir);
+    let d = lib.draft("n.md", text("typed"));
+    fs::write(lib.dir.join("n.md"), "theirs").unwrap();
+    assert_eq!(lib.run(&kept, &d, Mode::Restore), DraftOutcome::Changed { overwrite: true, copy: false });
+    assert_eq!(lib.file("n.md"), "theirs");
     assert_eq!(lib.run(&kept, &d, Mode::Anyway), done("n.md"));
     assert_eq!(lib.file("n.md"), "typed");
 }

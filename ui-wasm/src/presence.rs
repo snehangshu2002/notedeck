@@ -259,7 +259,7 @@ pub fn Presence() -> impl IntoView {
 
     let open_peer = move |root: u32, beat: Beat| {
         let Some(path) = beat.path.clone() else {
-            toast(format!("{} is browsing the library", beat.name), "info");
+            toast(format!("{} is browsing the folder", beat.name), "info");
             return;
         };
         spawn_local(async move {

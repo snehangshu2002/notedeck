@@ -536,7 +536,7 @@ fn rename_stored(op: &BulkOp, lib: &Lib, pick: &BulkPick) -> Result<Vec<UndoTag>
         .iter()
         .filter_map(|tag| Some((tag, tags::renamed(tag, old, new)?.to_lowercase())).filter(|(tag, to)| *tag != to))
         .collect();
-    let db = lib.db.as_ref().ok_or("the library's index can't be opened")?;
+    let db = lib.db.as_ref().ok_or("the folder's index can't be opened")?;
     move_tags(&mut lock(db), &pick.path, &renames).map_err(|e| format!("its stored tags were not renamed: {e}"))
 }
 
@@ -580,7 +580,7 @@ fn restore_stored(lib: &Lib, path: &str, renamed: &[UndoTag]) -> Result<(), Stri
     if renamed.is_empty() {
         return Ok(());
     }
-    let db = lib.db.as_ref().ok_or("the library's index can't be opened")?;
+    let db = lib.db.as_ref().ok_or("the folder's index can't be opened")?;
     let mut conn = lock(db);
     let put = |conn: &mut rusqlite::Connection| -> rusqlite::Result<()> {
         let tx = conn.transaction()?;
@@ -645,7 +645,7 @@ pub fn apply(op: &BulkOp, libs: &[Lib], picks: &[BulkPick], unsaved: &HashSet<Pa
     let mut unchanged = HashSet::new();
     for pick in picks.iter().filter(|p| !p.ranges.is_empty() || !p.stored.is_empty()) {
         let Some(lib) = libs.iter().find(|l| l.root == pick.root) else {
-            report.skipped.push(skip(pick.root, &pick.path, "its library is not open"));
+            report.skipped.push(skip(pick.root, &pick.path, "its folder is not open"));
             continue;
         };
         if unsaved.contains(&lib.dir.join(&pick.path)) {
@@ -769,7 +769,7 @@ pub fn undo(record: &mut Record, libs: &[Lib], unsaved: &HashSet<PathBuf>) -> Bu
     for mut entry in std::mem::take(&mut record.entries).into_iter().rev() {
         let had_tags = !entry.tags.is_empty();
         let (count, result) = match libs.iter().find(|l| l.root == entry.root) {
-            None => (0, Err("its library is not open".to_string())),
+            None => (0, Err("its folder is not open".to_string())),
             Some(lib) if unsaved.contains(&lib.dir.join(&entry.path)) => (0, Err(UNSAVED.to_string())),
             Some(lib) => undo_entry(lib, &mut entry, record.why),
         };

@@ -1173,7 +1173,7 @@ pub fn GraphView() -> impl IntoView {
                 <div class="seg" role="group" aria-label="Files shown">
                     <button class="seg-btn" class:active=move || !local.get()
                         aria-pressed=move || (!local.get()).to_string()
-                        title="Show every linked file of the library"
+                        title="Show every linked file of the folder"
                         on:click=move |_| show_local(false)>"All files"</button>
                     <button class="seg-btn" class:active=move || local.get()
                         aria-pressed=move || local.get().to_string()
@@ -1187,7 +1187,7 @@ pub fn GraphView() -> impl IntoView {
                 {move || {
                     let rs = roots.get();
                     (rs.len() > 1).then(|| view! {
-                        <select class="graph-select" aria-label="Library"
+                        <select class="graph-select" aria-label="Folder"
                             prop:value=move || root_sig.get().to_string()
                             on:change=move |ev| {
                                 if let Ok(id) = event_target_value(&ev).parse::<u32>() {
@@ -1241,7 +1241,7 @@ pub fn GraphView() -> impl IntoView {
                 ></canvas>
                 {move || notice.get().map(|n| {
                     let (title, text) = match &n {
-                        Notice::NoLibrary => ("No library yet", "Add a folder in the sidebar to see how its files are linked.".to_string()),
+                        Notice::NoLibrary => ("No folder open", "Open a folder to see how its files are linked.".to_string()),
                         Notice::NoLinks => ("No linked files yet", "Type [[ in a Markdown note to link it to another file. Files appear here once they are linked.".to_string()),
                         Notice::LastUnlinked => ("Nothing linked here", format!("{} has no links to or from other files.", last_name())),
                         Notice::Error(e) => ("The graph could not be loaded", e.clone()),

@@ -16,7 +16,7 @@ use crate::state::{use_store, Store};
 use crate::tauri::{invoke, invoke_unit};
 use crate::util::{sleep, spawn, toast_err};
 
-pub(crate) const NOT_HERE: &str = "SSH library: tasks can only be changed in the note itself";
+pub(crate) const NOT_HERE: &str = "SSH folder: tasks can only be changed in the note itself";
 thread_local! {
     // What the pages showed, for coming back from a note.
     static FILTER: RefCell<TaskFilter> = RefCell::default();
@@ -116,7 +116,7 @@ pub(crate) fn label_of(text: &str) -> String {
 /// Why a task can't be picked for sending.
 fn unsendable(item: &TaskItem) -> Option<&'static str> {
     if !item.editable {
-        Some("SSH library: this task can\u{2019}t be sent to Google yet")
+        Some("SSH folder: this task can\u{2019}t be sent to Google yet")
     } else {
         item.linked.then_some("Already synced with Google")
     }
@@ -234,7 +234,7 @@ fn row(page: Page, item: TaskItem, today: &str) -> impl IntoView {
                 let busy = google::sending();
                 view! {
                     <button class="task-act" disabled=move || !editable || busy.get()
-                        title=if editable { "Copy this task to Google Tasks and keep both the same" } else { "SSH library: this task can\u{2019}t be sent to Google yet" }
+                        title=if editable { "Copy this task to Google Tasks and keep both the same" } else { "SSH folder: this task can\u{2019}t be sent to Google yet" }
                         on:click=move |_| {
                             let (task, label) = (task.clone(), label.clone());
                             spawn(async move {
@@ -478,7 +478,7 @@ pub fn TasksView() -> impl IntoView {
                         </button>
                     }).collect_view()}
                 </div>
-                {select("Library", "All libraries",
+                {select("Folder", "All folders",
                     Signal::derive(move || filter.with(|f| f.root.map(|r| r.to_string()).unwrap_or_default())),
                     Signal::derive(move || libraries().into_iter().map(|r| (r.id.to_string(), r.name)).collect()),
                     |f, v| { f.root = v.parse().ok(); f.folder.clear(); })}

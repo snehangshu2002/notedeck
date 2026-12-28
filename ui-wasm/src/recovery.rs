@@ -13,7 +13,7 @@ use crate::conflict::diff_html;
 use crate::dialogs::{confirm_box, modal, Btn, ModalRow, ModalSpec};
 use crate::state::{Current, Store};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
-use crate::util::{base_name, esc, fmt_when, spawn, timeout, toast_err};
+use crate::util::{shown_path, base_name, esc, fmt_when, spawn, timeout, toast_err};
 
 /// A draft is written this long after the last change ...
 const AFTER_MS: f64 = 3000.0;
@@ -305,6 +305,10 @@ impl Store {
             };
             match outcome {
                 DraftOutcome::Done { root, path } => {
+                    // The draft of a single file: this window has to learn of it first.
+                    if self.is_loose(root) {
+                        self.ensure_loose(root).await;
+                    }
                     self.load_tree(root).await;
                     self.reveal_in_tree(root, &path);
                     if self.is_current(root, &path) && self.is_file_open() {
@@ -366,13 +370,14 @@ impl Store {
 fn row(d: &DraftInfo) -> ModalRow {
     if d.damaged {
         let discard = Btn { danger: true, ..Btn::plain("Discard", &format!("discard:{}", d.id)) };
-        return ModalRow { label: "A damaged draft".into(), hint: format!("It can't be read and is kept at {}", d.path), actions: vec![discard] };
+        return ModalRow { label: "A damaged draft".into(), hint: format!("It can't be read and is kept at {}", shown_path(&d.path)), actions: vec![discard], dim: false };
     }
     let action = |label: &str, what: &str| Btn::plain(label, &format!("{what}:{}", d.id));
     ModalRow {
         label: if d.note { format!("{} (companion note)", d.path) } else { d.path.clone() },
-        hint: format!("{} \u{b7} {}", d.library, fmt_when(d.time)),
+        hint: format!("{} \u{b7} {}", shown_path(&d.library), fmt_when(d.time)),
         actions: vec![action("Restore", "restore"), action("Compare", "compare"), Btn { danger: true, ..action("Discard", "discard") }],
+        dim: false,
     }
 }
 

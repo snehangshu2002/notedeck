@@ -228,7 +228,8 @@ pub fn GitPanel() -> impl IntoView {
             Some(Current::Entry { root, .. }) => Some(*root),
             _ => None,
         });
-        cur.or_else(|| roots.first().copied())
+        // A single file has no repository.
+        cur.filter(|r| roots.contains(r)).or_else(|| roots.first().copied())
     });
 
     let visible = Memo::new(move |_| !store.sidebar_collapsed.get() && store.side_pane.with(|p| p == "git"));
@@ -459,10 +460,10 @@ pub fn GitPanel() -> impl IntoView {
             let include = !outside.is_empty();
             // `confirm_box` escapes the message itself.
             let question = format!(
-                "These files outside this library are staged and would be committed too: {}",
+                "These files outside this folder are staged and would be committed too: {}",
                 outside.join(", ")
             );
-            if include && !confirm_box("Commit files outside this library?", &question, "Commit them too", false).await {
+            if include && !confirm_box("Commit files outside this folder?", &question, "Commit them too", false).await {
                 busy.set(false);
                 return;
             }
@@ -540,7 +541,7 @@ pub fn GitPanel() -> impl IntoView {
 
     let body = move || {
         let Some(r) = root.get() else {
-            return view! { <p class="muted git-empty">"Open a library to use git."</p> }.into_any();
+            return view! { <p class="muted git-empty">"Open a folder to use git."</p> }.into_any();
         };
         if let Some(e) = error.get() {
             return view! {
@@ -562,8 +563,8 @@ pub fn GitPanel() -> impl IntoView {
             });
             return view! {
                 <div class="git-empty">
-                    <p class="muted">"There is no git repository here yet. Create one to keep a history of your changes. It is made in the library folder:"</p>
-                    <p class="git-folder">{folder}</p>
+                    <p class="muted">"There is no git repository here yet. Create one to keep a history of your changes. It is made in this folder:"</p>
+                    <p class="git-folder">{crate::util::shown_path(&folder)}</p>
                     <button class="btn small" on:click=move |_| run("", "git_init", json!({"root": r}))>{format!("Create repository in \u{201c}{name}\u{201d}")}</button>
                 </div>
             }
@@ -696,7 +697,7 @@ pub fn GitPanel() -> impl IntoView {
                 on:click=move |_| commit()>{if n_staged > 0 { format!("Commit {n_staged} staged file{}", if n_staged == 1 { "" } else { "s" }) } else { "Commit all changes".to_string() }}</button>
             {(n_outside > 0).then(|| view! {
                 <p class="git-last muted">
-                    {format!("Also staged outside this library: {n_outside} file{}", if n_outside == 1 { "" } else { "s" })}
+                    {format!("Also staged outside this folder: {n_outside} file{}", if n_outside == 1 { "" } else { "s" })}
                 </p>
             })}
             {(n_staged > 0).then(|| view! {
@@ -802,8 +803,8 @@ pub fn GitPanel() -> impl IntoView {
     };
     view! {
         <section class="side-section git-panel" id="sec-git">
-            <h3 hidden=move || roots.with(|r| r.len() < 2)>"Library"
-                <select class="git-root" title="Library" aria-label="Library"
+            <h3 hidden=move || roots.with(|r| r.len() < 2)>"Folder"
+                <select class="git-root" title="Folder" aria-label="Folder"
                     on:change=move |ev| picked.set(event_target_value(&ev).parse().ok())>
                     {move || roots.get().into_iter().map(|r| {
                         let id = r.id;

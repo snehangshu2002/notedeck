@@ -95,6 +95,8 @@ pub struct Store {
     pub config: RwSignal<Config>,
     /// root id -> tree from `list_tree`
     pub trees: RwSignal<HashMap<u32, Vec<Node>>>,
+    /// Files open on their own, by root id (`files.rs`). Never saved.
+    pub loose: RwSignal<HashMap<u32, crate::files::LooseFile>>,
     pub expanded: RwSignal<HashSet<String>>,
     pub collapsed_roots: RwSignal<HashSet<u32>>,
     pub current: RwSignal<Option<Current>>,
@@ -242,6 +244,7 @@ impl Store {
         Store {
             config: RwSignal::new(Config::default()),
             trees: RwSignal::new(HashMap::new()),
+            loose: RwSignal::new(HashMap::new()),
             expanded: RwSignal::new(expanded),
             collapsed_roots: RwSignal::new(collapsed),
             current: RwSignal::new(None),
@@ -347,9 +350,7 @@ impl Store {
     }
 
     pub fn root_name(&self, id: u32) -> String {
-        self.config
-            .with_untracked(|c| c.roots.iter().find(|r| r.id == id).map(|r| r.name.clone()))
-            .unwrap_or_else(|| "Library".into())
+        self.root_by_id(id).map(|r| r.name).unwrap_or_else(|| "Folder".into())
     }
 
     /// Find a node in the loaded trees. `path == ""` is the library root as a synthetic folder
@@ -364,6 +365,10 @@ impl Store {
     /// `find_node` without the children.
     pub fn node_info(&self, root: u32, path: &str) -> Option<Node> {
         if path.is_empty() {
+            // The folder of a single file is not open.
+            if self.is_loose(root) {
+                return None;
+            }
             return Some(Node {
                 name: self.root_name(root),
                 path: String::new(),

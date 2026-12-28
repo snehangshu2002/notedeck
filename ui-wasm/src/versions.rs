@@ -359,6 +359,8 @@ fn Panel(of: VersionsOf) -> impl IntoView {
     };
 
     let (note, path) = of.with_value(|o| (o.note, o.path.clone()));
+    // A single file has no folder open to put a copy in.
+    let loose = of.with_value(|o| o.root >= notedeck_types::LOOSE_ROOT);
     let title = if note { "Version history of the companion note" } else { "Version history" };
     let empty = move || {
         let days = store.config.with(|c| c.history_days);
@@ -463,7 +465,7 @@ fn Panel(of: VersionsOf) -> impl IntoView {
                 <footer>
                     {move || working.get().then(|| view! { <span class="versions-working" id="versions-working" role="status">"Restoring\u{2026}"</span> })}
                     <button class="btn" id="versions-close" disabled=move || working.get() on:click=move |_| close()>"Close"</button>
-                    {(!note).then(|| view! {
+                    {(!note && !loose).then(|| view! {
                         <button class="btn" id="versions-copy" disabled=move || !ready() on:click=save_copy>"Save as a copy"</button>
                     })}
                     <button class="btn primary" id="versions-restore"

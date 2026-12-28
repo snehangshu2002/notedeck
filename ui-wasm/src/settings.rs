@@ -2,14 +2,16 @@
 //! no "Save" button: the page behind the panel is the preview.
 
 use leptos::prelude::*;
+use notedeck_types::shortcuts::names;
 use serde_json::json;
 use wasm_bindgen::JsCast;
 
+use crate::files::dots;
 use crate::dialogs::{confirm_box, focused, prompt_try, refocus, settings_signal, trap_tab, Field};
 use crate::state::{use_store, Current, Store, Target};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
 use crate::theme::custom_themes;
-use crate::util::{icon_view, query, spawn, timeout, toast, toast_err};
+use crate::util::{icon_view, query, shown_path, spawn, timeout, toast, toast_err};
 use notedeck_types::{Config, CustomTheme, EngineInfo};
 
 type Section = (&'static str, &'static str, &'static str);
@@ -18,7 +20,7 @@ type Section = (&'static str, &'static str, &'static str);
 const SECTIONS: &[(&str, &[Section])] = &[
     ("General", &[("appearance", "Appearance", "palette"), ("editor", "Editor", "edit"), ("shortcuts", "Keyboard shortcuts", "keyboard")]),
     ("Notes and files", &[
-        ("libraries", "Libraries", "library"),
+        ("libraries", "Folders", "library"),
         ("daily", "Daily notes", "calendar"),
         ("latex", "LaTeX", "tex"),
         ("history", "History", "history"),
@@ -147,7 +149,7 @@ impl Store {
 
     pub async fn rename_root(self, id: u32) {
         let field = Field::text("v", "Name shown in NoteDeck", &self.root_name(id)).hint("The folder on disk keeps its name.");
-        let done = prompt_try("Rename library", field, "Rename", move |name| async move {
+        let done = prompt_try("Rename folder", field, "Rename", move |name| async move {
             if name.is_empty() {
                 return Err("Enter a name".into());
             }
@@ -529,7 +531,7 @@ fn HistoryPage() -> impl IntoView {
         });
     };
     view! {
-        <p class="set-intro">"NoteDeck keeps earlier versions of the files it changes, outside your libraries. Open them with \"Version history\" in the menu of a file."</p>
+        <p class="set-intro">"NoteDeck keeps earlier versions of the files it changes, outside your folders. Open them with \"Version history\" in the menu of a file."</p>
         <SetRow label="Keep versions for (days)" hint="0 keeps them whatever their age. Lowering this deletes older versions.">
             <input type="number" class="set-number" id="history-days" min="0" max="3650" step="1" aria-label="Days to keep versions"
                 prop:value=days on:input=move |ev| days.set(event_target_value(&ev))/>
@@ -558,7 +560,7 @@ fn LibrariesPage() -> impl IntoView {
     let store = use_store();
     let roots = move || store.config.with(|c| c.roots.clone());
     view! {
-        <p class="set-intro">"A library is a folder whose files NoteDeck shows and searches. The files stay where they are."</p>
+        <p class="set-intro">"NoteDeck shows and searches the files of the folders you open. The files stay where they are."</p>
         <div class="set-list">
             {move || roots().into_iter().map(|r| {
                 let id = r.id;
@@ -566,9 +568,9 @@ fn LibrariesPage() -> impl IntoView {
                 view! {
                     <div class="set-item">
                         {icon_view(icon, "")}
-                        <div class="set-text"><span class="set-label">{r.name.clone()}</span><small class="set-path" title=r.path.clone()>{r.path.clone()}</small></div>
+                        <div class="set-text"><span class="set-label">{r.name.clone()}</span><small class="set-path" title=shown_path(&r.path)>{shown_path(&r.path)}</small></div>
                         <button class="btn small" on:click=move |_| spawn(async move { store.rename_root(id).await })>"Rename\u{2026}"</button>
-                        <button class="btn small" title="Your files stay on disk" on:click=move |_| spawn(async move { store.remove_root(id).await })>"Remove\u{2026}"</button>
+                        <button class="btn small" title="Files on disk are not deleted" on:click=move |_| spawn(async move { store.remove_root(id).await })>"Close\u{2026}"</button>
                         <button class="icon-btn" title="More" aria-label="More" on:click=move |ev: web_sys::MouseEvent| {
                             let t = Target { root: id, path: String::new(), kind: "folder".into(), is_dir: true };
                             store.entry_menu(ev.client_x() as f64, ev.client_y() as f64, t, true);
@@ -576,11 +578,10 @@ fn LibrariesPage() -> impl IntoView {
                     </div>
                 }
             }).collect_view()}
-            {move || roots().is_empty().then(|| view! { <p class="set-empty">"No libraries yet."</p> })}
+            {move || roots().is_empty().then(|| view! { <p class="set-empty">"No folder open."</p> })}
         </div>
         <div class="set-actions">
-            <button class="btn small" on:click=move |_| { close(); spawn(async move { store.add_root().await }) }>{icon_view("folderOpen", "")}"Add folder\u{2026}"</button>
-            <button class="btn small" on:click=move |_| { close(); store.show_ssh_panel() }>{icon_view("server", "")}"Add over SSH\u{2026}"</button>
+            <button class="btn small" on:click=move |_| { close(); spawn(async move { store.add_root().await }) }>{icon_view("folderOpen", "")}{dots(names::OPEN_FOLDER)}</button>
         </div>
     }
 }

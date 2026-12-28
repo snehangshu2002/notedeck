@@ -84,8 +84,10 @@ impl Store {
             spec.message = format!(
                 "Another program or computer changed <b>{}</b> while you were editing it. Nothing has been overwritten.<br><br>\
                  <b>Keep mine</b> saves {what} over the new version. <b>Load theirs</b> drops {what}. \
-                 <b>Save mine as a copy</b> keeps both.{}{}",
+                 {}{}{}",
                 esc(base_name(&path)),
+                // A single file has no folder open to put a copy in.
+                if self.is_loose(root) { "" } else { "<b>Save mine as a copy</b> keeps both." },
                 refused.as_deref().map(|e| format!("<br><br><b>Nothing was changed.</b> {}", esc(e))).unwrap_or_default(),
                 diff.as_deref().unwrap_or("")
             );
@@ -95,7 +97,9 @@ impl Store {
             }
             spec.buttons.push(Btn { danger: true, ..Btn::plain("Load theirs", "theirs") });
             spec.buttons.push(Btn { danger: true, ..Btn::plain("Keep mine", "mine") });
-            spec.buttons.push(Btn::primary("Save mine as a copy", "copy"));
+            if !self.is_loose(root) {
+                spec.buttons.push(Btn::primary("Save mine as a copy", "copy"));
+            }
             let Some(choice) = modal(spec).await else {
                 self.conflict_seen.set_value(Some(version));
                 self.save_failed.set(true);

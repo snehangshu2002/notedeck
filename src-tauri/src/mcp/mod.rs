@@ -335,6 +335,8 @@ impl<'a> Ctx<'a> {
                 return if closed(Path::new(&rel), false) { hidden() } else { Ok(At { root, rel, loc, abs: None }) };
             }
             Loc::Local(dir) => dir.canonicalize().map_err(|_| format!("The library folder is missing: {}", dir.display()))?,
+            // Not in the list of libraries, so no access level leads here.
+            Loc::One(..) => return hidden(),
         };
         let real = safe_join(&dir, &rel)?;
         // The entry itself too: a link is renamed and deleted as a link, and a short name

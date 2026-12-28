@@ -8,7 +8,8 @@ use serde_json::json;
 use crate::util::copy_text;
 use crate::dialogs::{modal, modal_try, toast_action, Btn, Field, ModalSpec};
 use crate::state::Store;
-use crate::tauri::{invoke, NoArgs};
+use crate::tauri::invoke;
+use notedeck_types::shortcuts::names;
 use crate::util::{esc, spawn, toast, toast_err};
 
 /// The page of the website about shared folders.
@@ -110,7 +111,7 @@ impl Store {
     }
 
     pub async fn join_shared(self) {
-        let mut spec = ModalSpec::new("Join shared folder");
+        let mut spec = ModalSpec::new(names::JOIN_SHARED);
         spec.help = Some(GUIDE);
         spec.message = format!(
             "<p>Paste the link you got. First accept the invitation that GitHub sent you. \
@@ -122,7 +123,7 @@ impl Store {
         let joined = modal_try::<Root, _>(spec, |r| {
             let address = r.text("address");
             async move {
-                let parent = invoke::<_, Option<String>>("pick_folder", &NoArgs {}).await?.ok_or("No folder was chosen.")?;
+                let parent = invoke::<_, Option<String>>("pick_folder", &json!({"title": "Choose where to put the folder"})).await?.ok_or("No folder was chosen.")?;
                 invoke::<_, Root>("join_folder", &json!({"address": address, "parent": parent})).await
             }
         })
@@ -145,7 +146,7 @@ async fn show_link(link: String, just_shared: bool) {
     let mut spec = ModalSpec::new("Folder shared");
     spec.help = Some(GUIDE);
     spec.message = format!(
-        "<p><code>{}</code></p><p>Send this link to the other person. They choose <b>Join shared folder</b> and paste it.</p><p>{note}</p>",
+        "<p><code>{}</code></p><p>Send this link to the other person. They choose <b>Join Shared Folder</b> and paste it.</p><p>{note}</p>",
         esc(&link)
     );
     spec.buttons = vec![Btn { label: "Close".into(), ..Default::default() }, Btn::primary("Copy link", "copy")];

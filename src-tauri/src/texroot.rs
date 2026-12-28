@@ -583,12 +583,18 @@ fn read_tex(abs: &Path) -> Option<String> {
 }
 
 impl Index {
-    /// Walk the library (hidden folders skipped), reading only files that changed since `old`.
+    #[cfg(test)]
     pub fn build(library_root: &Path, old: Option<&Index>) -> Index {
+        Self::build_to(library_root, old, MAX_DEPTH)
+    }
+
+    /// Walk the library (hidden folders skipped) to `depth`, reading only files that changed
+    /// since `old`.
+    fn build_to(library_root: &Path, old: Option<&Index>, depth: usize) -> Index {
         let mut files = HashMap::new();
         let walker = walkdir::WalkDir::new(library_root)
             .follow_links(false)
-            .max_depth(MAX_DEPTH)
+            .max_depth(depth)
             .into_iter()
             .filter_entry(|e| e.depth() == 0 || !(is_hidden(&e.file_name().to_string_lossy()) || e.file_name() == "node_modules"));
         for e in walker.filter_map(|e| e.ok()) {
@@ -1038,9 +1044,23 @@ struct Cached {
 #[derive(Default)]
 pub struct RootCache {
     map: Mutex<HashMap<PathBuf, Cached>>,
+    /// Folders of single files, which are only looked into a little.
+    shallow: Mutex<HashSet<PathBuf>>,
 }
 
+/// How deep the folder of a single file is walked: itself and its subfolders.
+const SHALLOW_DEPTH: usize = 2;
+
 impl RootCache {
+    /// Say whether `library_root` is only the folder of a single file.
+    pub fn set_shallow(&self, library_root: &Path, shallow: bool) {
+        let mut set = self.shallow.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = if shallow { set.insert(library_root.to_path_buf()) } else { set.remove(library_root) };
+        if changed {
+            self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(library_root);
+        }
+    }
+
     /// The index of a library. `rel` is the file asked about: the library is walked again when
     /// the index doesn't know it (a new file).
     pub fn index(&self, library_root: &Path, rel: &str, refresh: Refresh) -> Arc<Index> {
@@ -1059,7 +1079,9 @@ impl RootCache {
                 _ => {}
             }
         }
-        let index = Arc::new(Index::build(library_root, map.get(library_root).map(|c| c.index.as_ref())));
+        let shallow = self.shallow.lock().unwrap_or_else(|e| e.into_inner()).contains(library_root);
+        let depth = if shallow { SHALLOW_DEPTH } else { MAX_DEPTH };
+        let index = Arc::new(Index::build_to(library_root, map.get(library_root).map(|c| c.index.as_ref()), depth));
         map.insert(library_root.to_path_buf(), Cached { index: index.clone(), walked: Instant::now() });
         index
     }

@@ -110,9 +110,9 @@ pub struct History {
 /// What a library is called in the store: the same after it is removed and added again.
 pub fn library_key(root: &str) -> Result<String, String> {
     if remote::is_remote(root) {
-        return RemoteSpec::parse(root).map(|s| s.url()).ok_or_else(|| "Invalid SSH library address".into());
+        return RemoteSpec::parse(root).map(|s| s.url()).ok_or_else(|| "Invalid SSH folder address".into());
     }
-    let dir = Path::new(root).canonicalize().map_err(|_| "Invalid library root".to_string())?;
+    let dir = Path::new(root).canonicalize().map_err(|_| "Invalid folder".to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }
 

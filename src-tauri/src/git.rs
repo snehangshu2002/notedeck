@@ -59,11 +59,15 @@ impl Loc {
     }
 }
 
-impl From<state::Loc> for Loc {
-    fn from(loc: state::Loc) -> Loc {
+impl TryFrom<state::Loc> for Loc {
+    type Error = String;
+
+    /// A single file has no repository: git would act on its whole folder.
+    fn try_from(loc: state::Loc) -> R<Loc> {
         match loc {
-            state::Loc::Local(dir) => Loc::Local(dir),
-            state::Loc::Remote(lib) => Loc::Remote(lib, String::new()),
+            state::Loc::Local(dir) => Ok(Loc::Local(dir)),
+            state::Loc::Remote(lib) => Ok(Loc::Remote(lib, String::new())),
+            state::Loc::One(..) => Err(state::ONLY_THIS_FILE.into()),
         }
     }
 }
@@ -799,10 +803,11 @@ fn repo_folder(state: &AppState, root: u32, repo: &str) -> R<(String, Loc)> {
     let folder = crate::remote::rel_parts(repo)?.join("/");
     let loc = state.loc(root)?;
     if folder.is_empty() {
-        return Ok((folder, loc.into()));
+        return Ok((folder, loc.try_into()?));
     }
     const GONE: &str = "That folder is no longer a git repository";
     let loc = match loc {
+        state::Loc::One(..) => return Err(state::ONLY_THIS_FILE.into()),
         state::Loc::Local(_) => {
             let dir = state.resolve(root, &folder)?;
             if !dir.join(".git").exists() {
@@ -1192,7 +1197,7 @@ fn keep_before_pull(loc: &Loc, keeper: &Keeper) -> R<()> {
         for path in ignored_in_the_way(loc, &cdup, &writes)? {
             let Some(rel) = in_library(&path) else {
                 return Err(format!(
-                    "{path} is not in git and the pull would overwrite it. It is outside this library, so its history \
+                    "{path} is not in git and the pull would overwrite it. It is outside this folder, so its history \
                      cannot keep it, and nothing was pulled. Move or rename it, then try again."
                 ));
             };
@@ -1304,7 +1309,7 @@ fn commit(loc: &Loc, identity: &[String], message: &str, include_outside: bool) 
         let outside = outside_staged(loc, &show_prefix(loc)?)?;
         if !outside.is_empty() {
             return Err(format!(
-                "Files outside this library are also staged and would be committed: {}. Nothing was committed.",
+                "Files outside this folder are also staged and would be committed: {}. Nothing was committed.",
                 name_list(&outside)
             ));
         }
@@ -1572,7 +1577,7 @@ fn fetch(loc: &Loc) -> R<()> {
 #[tauri::command]
 pub async fn git_repos(app: AppHandle, root: u32, path: Option<String>, rescan: bool) -> R<GitRepos> {
     tauri::async_runtime::spawn_blocking(move || {
-        let loc = Loc::from(app.state::<AppState>().loc(root)?);
+        let loc = Loc::try_from(app.state::<AppState>().loc(root)?)?;
         let sync = app.state::<GitSync>();
         let cached = sync.repos.lock().unwrap_or_else(|e| e.into_inner()).get(&root).cloned();
         let mut repos = match cached.filter(|_| !rescan) {
@@ -1872,8 +1877,11 @@ pub async fn git_init(app: AppHandle, root: u32) -> R<()> {
 #[tauri::command]
 pub fn git_set_auto(app: AppHandle, state: State<AppState>, root: u32, enabled: bool, interval: Option<u32>, commit: Option<bool>) -> R<()> {
     let commit = if enabled { commit } else { Some(false) };
+    if state.is_loose(root) {
+        return Err(state::ONLY_THIS_FILE.into());
+    }
     if commit == Some(true) && state.remote(root).is_some() {
-        return Err("This isn't available for libraries opened over SSH".into());
+        return Err("This isn't available for folders opened over SSH".into());
     }
     if commit == Some(false) {
         app.state::<GitSync>().questions.lock().unwrap_or_else(|e| e.into_inner()).remove(&root);
@@ -1959,7 +1967,7 @@ fn sync_steps(loc: &Loc, identity: &[String], keeper: &Keeper, pulled: &mut bool
 }
 
 fn auto_sync_once(app: &AppHandle, root: u32) -> R<Option<String>> {
-    let loc = Loc::from(app.state::<AppState>().loc(root)?);
+    let loc = Loc::try_from(app.state::<AppState>().loc(root)?)?;
     let lock = app.state::<GitSync>().lock_for(root);
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut pulled = false;

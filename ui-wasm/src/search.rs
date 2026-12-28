@@ -8,7 +8,8 @@ use wasm_bindgen::JsCast;
 use crate::dialogs::{focused, prompt_text, refocus};
 use crate::folder::{home_time, FlEntry};
 use crate::folder_views::FolderMode;
-use crate::state::{use_store, Current, SearchRow, Store};
+use notedeck_types::shortcuts::names;
+use crate::state::{use_store, SearchRow, Store};
 use notedeck_types::{MatchLocation, Node, SavedSearch, SearchResult};
 use crate::tauri::invoke;
 use crate::util::{by_id, icon_view, kind_icon_static, parent_path, query, sleep, spawn, timeout, toast, toast_err};
@@ -39,15 +40,17 @@ struct CmdDef {
 const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "bulk-replace", label: "Find and replace in all files\u{2026}", icon: "search" },
     CmdDef { id: "bulk-tag", label: "Rename or merge a tag\u{2026}", icon: "list" },
-    CmdDef { id: "new-note", label: "New note", icon: "plus" },
+    CmdDef { id: "new-note", label: names::NEW_FILE_DOTS, icon: "filePlus" },
     CmdDef { id: "today", label: "Today\u{2019}s note", icon: "clock" },
     CmdDef { id: "capture", label: "Quick capture\u{2026}", icon: "note" },
     CmdDef { id: "insert-template", label: "Insert template\u{2026}", icon: "file" },
-    CmdDef { id: "new-folder", label: "New folder", icon: "folder" },
-    CmdDef { id: "open-file", label: "Open file\u{2026}", icon: "file" },
-    CmdDef { id: "open-folder", label: "Open folder as library\u{2026}", icon: "folderOpen" },
-    CmdDef { id: "open-ssh", label: "Open folder over SSH\u{2026}", icon: "server" },
-    CmdDef { id: "join-shared", label: "Join shared folder\u{2026}", icon: "import" },
+    CmdDef { id: "new-folder", label: names::NEW_FOLDER_DOTS, icon: "folderPlus" },
+    CmdDef { id: "open-file", label: names::OPEN_FILE_DOTS, icon: "file" },
+    CmdDef { id: "open-folder", label: names::OPEN_FOLDER_DOTS, icon: "folderOpen" },
+    CmdDef { id: "open-recent", label: names::OPEN_RECENT_DOTS, icon: "clock" },
+    CmdDef { id: "open-ssh", label: names::CONNECT_SSH_DOTS, icon: "server" },
+    CmdDef { id: "join-shared", label: names::JOIN_SHARED_DOTS, icon: "users" },
+    CmdDef { id: "manage-folders", label: names::MANAGE_FOLDERS_DOTS, icon: "settings" },
     CmdDef { id: "home", label: "Go to the home screen", icon: "library" },
     CmdDef { id: "shortcuts", label: "Keyboard shortcuts", icon: "list" },
     CmdDef { id: "settings", label: "Open settings", icon: "settings" },
@@ -157,32 +160,20 @@ fn row(section: &'static str, source: &str) -> SearchRow {
 }
 
 fn current_folder(store: Store) -> Option<(u32, String)> {
-    match store.current.get_untracked() {
-        Some(Current::Entry { root, path, is_dir: true, .. }) => Some((root, path)),
-        Some(Current::Entry { root, path, is_dir: false, .. }) => Some((root, parent_path(&path).to_string())),
-        _ => store.config.with_untracked(|c| c.roots.first().map(|r| (r.id, String::new()))),
-    }
+    store.drop_target()
 }
 
 pub(crate) fn run_command(store: Store, id: &str) {
     match id {
-        "new-note" => {
-            if let Some((root, dir)) = current_folder(store) {
-                spawn(async move { store.new_note(root, &dir).await });
-            } else {
-                spawn(async move { store.add_root().await });
-            }
-        }
+        "new-note" => store.new_file_here(),
         "today" | "capture" | "insert-template" => crate::daily::run_command(store, id),
         "bulk-replace" => store.open_bulk(false),
         "bulk-tag" => store.open_bulk(true),
-        "new-folder" => {
-            if let Some((root, dir)) = current_folder(store) {
-                spawn(async move { store.new_folder(root, &dir).await });
-            }
-        }
+        "new-folder" => store.new_folder_here(),
         "open-file" => spawn(async move { store.open_file().await }),
         "open-folder" => spawn(async move { store.add_root().await }),
+        "open-recent" => spawn(async move { store.open_recent().await }),
+        "manage-folders" => store.open_settings_at("libraries"),
         "open-ssh" => store.show_ssh_panel(),
         "join-shared" => spawn(async move { store.join_shared().await }),
         "home" => spawn(async move {
@@ -475,7 +466,7 @@ impl Store {
             }
         }
         let mut found = Vec::new();
-        self.trees.with_untracked(|t| t.iter().for_each(|(root, nodes)| walk(nodes, *root, q, &mut found)));
+        self.trees.with_untracked(|t| t.iter().filter(|(root, _)| !self.is_loose(**root)).for_each(|(root, nodes)| walk(nodes, *root, q, &mut found)));
         found.sort_by(|a, b| (a.0, a.1, &a.2.path).cmp(&(b.0, b.1, &b.2.path)));
         found
             .into_iter()

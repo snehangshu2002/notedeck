@@ -2,11 +2,11 @@
 //! file details under it, and the status bar's path.
 
 use leptos::prelude::*;
+use notedeck_types::shortcuts::names;
 use notedeck_types::Root;
 use wasm_bindgen::JsCast;
 
 use crate::dialogs::CtxItem;
-use crate::sidebar::current_folder_target;
 use crate::state::{use_store, Current, MainView, Store, Target};
 use crate::util::{attr, closest, context_menu, icon_view, spawn, toast_err};
 use crate::viewers::EDITABLE;
@@ -34,53 +34,26 @@ pub fn current_root(store: Store) -> Option<Root> {
     store.config.with(|c| c.roots.iter().find(|r| Some(r.id) == open).or(c.roots.first()).cloned())
 }
 
-/// The app's logo and the name of the library in use; its menu leads home and to the other libraries.
+/// The app's logo, which opens the File menu.
 #[component]
-fn LibraryPill() -> impl IntoView {
+fn FileMenu() -> impl IntoView {
     let store = use_store();
-    let root = Memo::new(move |_| current_root(store));
-    let name = move || root.with(|r| r.as_ref().map_or("NoteDeck".to_string(), |r| r.name.clone()));
     let menu = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
-        let mut items = vec![CtxItem::new("Home", "library", move || {
-            spawn(async move {
-                if store.confirm_leave().await {
-                    store.show_home();
-                }
-            })
-        })];
-        let current = root.with_untracked(|r| r.as_ref().map(|r| r.id));
-        let roots = store.config.with_untracked(|c| c.roots.clone());
-        if !roots.is_empty() {
-            items.push(CtxItem::sep());
-        }
-        for r in roots {
-            let id = r.id;
-            items.push(
-                CtxItem::new(&r.name, "", move || {
-                    store.reveal_in_tree(id, "");
-                    spawn(async move { store.open_entry(id, "", None).await });
-                })
-                .checked(current == Some(id)),
-            );
-        }
-        items.push(CtxItem::sep());
-        items.extend(crate::sidebar::open_items(store));
-        items.push(CtxItem::new("Manage libraries\u{2026}", "settings", move || store.open_settings_at("libraries")));
         let (x, y) = button_rect(&ev);
-        context_menu(x, y, items);
+        crate::files::file_menu(store, x, y);
     };
     view! {
-        <button class="lib-pill" id="lib-pill" title="Home and libraries" aria-haspopup="menu" on:click=menu>
+        <button class="lib-pill" id="lib-pill" title="New, open and recent" aria-label="File menu" aria-haspopup="menu" on:click=menu>
             // The cover of the book opens over the pages (app.css).
             <span class="app-logo" aria-hidden="true"><span class="app-logo-pages"></span><img src="icon.png" alt="" draggable="false"/></span>
-            <span class="lib-name">{name}</span>
+            <span class="lib-name">"File"</span>
             {icon_view("chevronDown", "")}
         </button>
     }
 }
 
-/// The bar across the top of the window: library, history and location; new note, search and
+/// The bar across the top of the window: File menu, history and location; new file, search and
 /// people.
 #[component]
 pub fn TopBar() -> impl IntoView {
@@ -91,7 +64,7 @@ pub fn TopBar() -> impl IntoView {
     view! {
         <header id="topbar">
             <div class="top-left">
-                <LibraryPill/>
+                <FileMenu/>
                 <span class="tb-sep"></span>
                 <NavGroup/>
                 {move || match (store.main.get(), store.current.get()) {
@@ -106,13 +79,8 @@ pub fn TopBar() -> impl IntoView {
             </div>
             <div class="top-right">
                 <crate::updates::NewsButton/>
-                <button class="pill-btn accent" id="top-new-note" title=move || store.tip("New note", "new-note") aria-label="New note" on:click=move |_| {
-                    if let Some((root, dir)) = current_folder_target(store) {
-                        spawn(async move { store.new_note(root, &dir).await });
-                    } else {
-                        spawn(async move { store.add_root().await });
-                    }
-                }>{icon_view("plus", "")}<span>"New note"</span></button>
+                <button class="pill-btn accent" id="top-new-note" title=move || store.tip(names::NEW_FILE, "new-note") aria-label=names::NEW_FILE
+                    on:click=move |_| store.new_file_here()>{icon_view("plus", "")}<span>{names::NEW_FILE}</span></button>
                 <button class="pill-btn" id="search-trigger" title=move || store.tip("Search files, notes and commands", "search") aria-label="Search" on:click=move |_| store.open_search()>
                     {icon_view("search", "")}<span>"Search"</span>{move || store.key_of("search").map(|k| view! { <kbd>{k}</kbd> })}
                 </button>
@@ -149,7 +117,7 @@ pub fn DocHead() -> impl IntoView {
                 hidden=move || !store.sidebar_collapsed.get() on:click=move |_| store.toggle_sidebar()>{icon_view("panelLeft", "")}</button>
             <span class="zen-name" hidden=move || !store.zen.get()>{name}</span>
             <crate::tabs::TabBar/>
-            {move || compact.get().then(|| view! { <Tags inline=2/> })}
+            {move || (compact.get() && !on_loose(store)).then(|| view! { <Tags inline=2/> })}
             <Toolbar/>
         </div>
     }
@@ -164,6 +132,11 @@ pub fn compact_head(store: Store) -> Memo<bool> {
     })
 }
 
+/// Whether the open file is one without its folder, which has no tags or favorites. Reactive.
+fn on_loose(store: Store) -> bool {
+    store.current.with(|c| matches!(c, Some(Current::Entry { root, .. }) if store.is_loose(*root)))
+}
+
 /// Under the tabs, for an open file: its tags, and its type, size and date (or a message).
 #[component]
 pub fn DocMeta() -> impl IntoView {
@@ -174,7 +147,7 @@ pub fn DocMeta() -> impl IntoView {
             view! {
                 <div id="doc-meta">
                     <div class="doc-meta-in">
-                        <Tags inline=6/>
+                        {(!on_loose(store)).then(|| view! { <Tags inline=6/> })}
                         <span class="doc-stats" title=move || store.status.get()>{move || store.status.get()}</span>
                     </div>
                 </div>
@@ -190,9 +163,11 @@ pub fn StatusPath() -> impl IntoView {
     move || {
         store.config.track();
         let Some(Current::Entry { root, path, .. }) = store.current.get() else { return ().into_any() };
-        let mut parts = vec![store.root_name(root)];
+        let loose = store.loose_path(root);
+        // A single file is named alone: its folder is not open.
+        let mut parts = if loose.is_some() { Vec::new() } else { vec![store.root_name(root)] };
         parts.extend(path.split('/').filter(|p| !p.is_empty()).map(String::from));
-        let title = parts.join(" / ");
+        let title = loose.unwrap_or_else(|| parts.join(" / "));
         let last = parts.len() - 1;
         view! {
             <span class="status-path" title=title>
@@ -209,6 +184,14 @@ pub fn StatusPath() -> impl IntoView {
 #[component]
 fn Breadcrumb(root: u32, path: String) -> impl IntoView {
     let store = use_store();
+    if let Some(full) = store.loose_path(root) {
+        return view! {
+            <nav class="breadcrumb" aria-label="Location" title=full><span class="crumb current">{path}</span></nav>
+            <button class="pill-btn" id="open-its-folder" title=names::OPEN_ITS_FOLDER aria-label=names::OPEN_ITS_FOLDER
+                on:click=move |_| spawn(async move { store.open_its_folder(root).await })>{icon_view("folderOpen", "")}<span>{names::OPEN_ITS_FOLDER}</span></button>
+        }
+        .into_any();
+    }
     let parts: Vec<String> = if path.is_empty() { vec![] } else { path.split('/').map(String::from).collect() };
     let mut acc = String::new();
     let n = parts.len();
@@ -268,6 +251,7 @@ fn Breadcrumb(root: u32, path: String) -> impl IntoView {
             }
         }>{crumbs}</nav>
     }
+    .into_any()
 }
 
 fn button_rect(ev: &web_sys::MouseEvent) -> (f64, f64) {
@@ -299,11 +283,10 @@ pub fn Toolbar() -> impl IntoView {
 #[component]
 fn FolderActions(root: u32, path: String) -> impl IntoView {
     let store = use_store();
-    let (p2, p3, p4) = (path.clone(), path.clone(), path);
+    let (p2, p4) = (path.clone(), path);
     view! {
         <div class="tb-actions">
-            <button class="pill-btn" id="fd-folder" title="New folder" on:click=move |_| { let p = p2.clone(); spawn(async move { store.new_folder(root, &p).await }) }>{icon_view("folder", "")}<span>"New folder"</span></button>
-            <button class="pill-btn" id="fd-import" title="Import files into this folder" on:click=move |_| { let p = p3.clone(); spawn(async move { store.import_dialog(root, &p).await }) }>{icon_view("import", "")}<span>"Import"</span></button>
+            <button class="pill-btn" id="fd-folder" title=names::NEW_FOLDER on:click=move |_| { let p = p2.clone(); spawn(async move { store.new_folder(root, &p).await }) }>{icon_view("folderPlus", "")}<span>{names::NEW_FOLDER}</span></button>
             <button class="icon-btn" id="fd-more" title="More actions" aria-label="More actions" on:click=move |ev: web_sys::MouseEvent| {
                 let (x, y) = button_rect(&ev);
                 store.entry_menu(x, y, Target { root, path: p4.clone(), kind: "folder".into(), is_dir: true }, true);
@@ -318,6 +301,7 @@ fn FileActions(kind: String) -> impl IntoView {
     let editable = EDITABLE.contains(&kind.as_str());
     let has_outline = kind == "markdown" || kind == "docx";
     let kind2 = kind.clone();
+    let loose = untrack(|| on_loose(store));
     view! {
         <div class="tb-actions">
             {editable.then(|| view! {
@@ -343,7 +327,7 @@ fn FileActions(kind: String) -> impl IntoView {
                 <span>"Info"</span><span class="note-dot"></span>
             </button>
             <div class="tb-action-group">
-                <button class="icon-btn" id="tb-fav" title=move || if store.meta.with(|m| m.favorite) { "Remove from favorites" } else { "Add to favorites" } aria-label="Favorite" aria-pressed=move || store.meta.with(|m| m.favorite).to_string() class:fav-on=move || store.meta.with(|m| m.favorite)
+                <button class="icon-btn" id="tb-fav" hidden=loose title=move || if store.meta.with(|m| m.favorite) { "Remove from favorites" } else { "Add to favorites" } aria-label="Favorite" aria-pressed=move || store.meta.with(|m| m.favorite).to_string() class:fav-on=move || store.meta.with(|m| m.favorite)
                     on:click=move |_| spawn(async move { store.toggle_favorite_current().await })>{icon_view("star", "")}</button>
                 <button class="icon-btn" id="tb-ext" title="Open with default app" aria-label="Open with default app" on:click=move |_| {
                     if let Some(Current::Entry { root, path, .. }) = store.current.get_untracked() {

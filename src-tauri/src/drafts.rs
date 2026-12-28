@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,6 +47,9 @@ pub struct Draft {
     /// The version of the file (or note) the content is based on.
     pub base: String,
     pub content: DraftContent,
+    /// Of a file that was opened on its own: `root` is its folder.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 impl Draft {
@@ -401,9 +404,11 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
     let done = |path: &str| Ok(DraftOutcome::Done { root, path: path.to_string() });
     if let Loc::Local(folder) = loc {
         if !folder.is_dir() {
-            return kept("The library folder is not available.");
+            return kept("The folder is not available.");
         }
     }
+    // Nothing can be made beside a file that is open on its own.
+    let can_copy = !matches!(loc, Loc::One(..));
     let path = draft.path.as_str();
     let current = match loc.read_opt(path) {
         Ok(c) => c,
@@ -453,11 +458,11 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
     let changed = now != draft.base;
     // Cell changes belong to the version they were made in: over another one, only as a copy.
     if changed && (sheet || (mode == Mode::Restore && bytes_of(draft, None).map_or(true, |b| b != current))) {
-        return Ok(DraftOutcome::Changed { overwrite: !sheet, copy: true });
+        return Ok(DraftOutcome::Changed { overwrite: !sheet, copy: can_copy });
     }
     if let Err(e) = keeper.force(path, &current, "recovery") {
         let why = format!("The current file could not be kept in the history, so it was not replaced. {}", e.reason());
-        return Ok(DraftOutcome::Kept { why, copy: true });
+        return Ok(DraftOutcome::Kept { why, copy: can_copy });
     }
     let saved = match &draft.content {
         DraftContent::Sheet { edits } => commands::write_sheet_sync(loc, keeper, path, edits, &now, None),
@@ -466,7 +471,7 @@ pub fn restore(loc: &Loc, keeper: &Keeper, notes: &Notes, root: u32, draft: &Dra
     };
     match saved {
         Ok(_) => done(path),
-        Err(e) if e.starts_with(CONFLICT_PREFIX) => Ok(DraftOutcome::Changed { overwrite: !sheet, copy: true }),
+        Err(e) if e.starts_with(CONFLICT_PREFIX) => Ok(DraftOutcome::Changed { overwrite: !sheet, copy: can_copy }),
         Err(e) => kept(e),
     }
 }
@@ -503,8 +508,15 @@ pub fn diff(loc: &Loc, notes: &Notes, draft: &Draft) -> Result<Vec<DiffLine>, St
 
 // ------------------------------------------------------------------ commands
 
+/// The library of a draft. A single file is opened again for it, as long as its folder is there.
 fn root_of(state: &AppState, draft: &Draft) -> Option<Root> {
-    state.roots().into_iter().find(|r| draft.is_of_library(&r.path))
+    let library = state.roots().into_iter().find(|r| draft.is_of_library(&r.path));
+    library.or_else(|| {
+        let mut parts = Path::new(&draft.path).components();
+        let plain = matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == draft.path.as_str());
+        let dir = Path::new(&draft.root).canonicalize().ok().filter(|_| draft.loose && plain)?;
+        Some(state.add_loose(&dir, &draft.path))
+    })
 }
 
 /// Run `f` with what a draft's library is made of.
@@ -512,7 +524,7 @@ fn with_library<T>(state: &AppState, id: u32, f: impl FnOnce(&Loc, &Notes) -> Re
     let loc = state.loc(id)?;
     if let Loc::Local(folder) = &loc {
         if !folder.is_dir() {
-            return Err("The library folder is not available.".into());
+            return Err("The folder is not available.".into());
         }
     }
     let (db, meta_root) = (state.db(id)?, state.meta_root(id)?);
@@ -535,6 +547,7 @@ pub async fn draft_write(
     seal: bool,
 ) -> Result<(), String> {
     let root_path = state.root_string(root)?;
+    let loose = state.is_loose(root);
     let drafts = state.drafts.clone();
     let db = if part == NOTE { Some(state.db(root)?) } else { None };
     let label = window.label().to_string();
@@ -551,7 +564,7 @@ pub async fn draft_write(
             },
             None => base,
         };
-        let draft = Draft { window: label, root: root_path, library, path, part, time: db::now(), rev, kind, base, content };
+        let draft = Draft { window: label, root: root_path, library, path, part, time: db::now(), rev, kind, base, content, loose };
         drafts.write(&draft, seal)
     })
     .await
@@ -620,7 +633,7 @@ pub async fn draft_diff(app: AppHandle, id: String) -> Result<Vec<DiffLine>, Str
         let draft = state.drafts.get(&id)?;
         match root_of(&state, &draft) {
             Some(r) => with_library(&state, r.id, |loc, notes| diff(loc, notes, &draft)),
-            None => Err("Its library is no longer open in NoteDeck.".into()),
+            None => Err("Its folder is no longer open in NoteDeck.".into()),
         }
     })
     .await
@@ -639,12 +652,12 @@ pub async fn draft_restore(app: AppHandle, cache: State<'_, Arc<SheetCache>>, id
     blocking(move || {
         let state = tauri::Manager::state::<AppState>(&app);
         let draft = state.drafts.get(&id)?;
-        let Some(r) = root_of(&state, &draft) else { return kept("Its library is no longer open in NoteDeck.") };
+        let Some(r) = root_of(&state, &draft) else { return kept("Its folder is no longer open in NoteDeck.") };
         let keeper = commands::keeper(&state, r.id)?;
         let outcome = with_library(&state, r.id, |loc, notes| {
             let outcome = restore(loc, &keeper, notes, r.id, &draft, mode);
-            if let Loc::Local(folder) = loc {
-                if let Ok(abs) = crate::state::safe_join(folder, &draft.path) {
+            if !matches!(loc, Loc::Remote(_)) {
+                if let Ok(abs) = loc.local_file(&draft.path) {
                     cache.invalidate(&abs);
                 }
             }

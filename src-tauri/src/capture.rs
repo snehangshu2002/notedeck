@@ -53,7 +53,7 @@ fn read_config(config_dir: &Path) -> Config {
 
 fn local(root: &Root) -> Result<Loc, String> {
     if remote::is_remote(&root.path) {
-        return Err("The library is opened over SSH: the line is added while NoteDeck is running".into());
+        return Err("The folder is opened over SSH: the line is added while NoteDeck is running".into());
     }
     Ok(Loc::Local(PathBuf::from(&root.path)))
 }
@@ -62,7 +62,7 @@ fn local(root: &Root) -> Result<Loc, String> {
 fn preflight(config: &Config) -> Result<(), String> {
     let root = daily::library(config)?;
     if !remote::is_remote(&root.path) && !Path::new(&root.path).is_dir() {
-        return Err(format!("The library folder is missing: {}", root.path));
+        return Err(format!("The folder is missing: {}", root.path));
     }
     if config.capture_target == "inbox" {
         daily::inbox_path(config)?;

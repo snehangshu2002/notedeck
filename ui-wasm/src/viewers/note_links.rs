@@ -82,10 +82,14 @@ fn join(dir: &str, rel: &str) -> Option<String> {
 }
 
 async fn offer_to_create(store: Store, root: u32, from: &str, target: &str) {
+    if store.is_loose(root) {
+        toast(crate::files::ONLY_THIS_FILE, "info");
+        return;
+    }
     let path = target.split('#').next().unwrap_or("").trim().trim_matches('/');
     let ext = ext_of(path);
     if path.is_empty() || path.split('/').any(|p| p == "..") || !matches!(ext.as_str(), "" | "md" | "markdown") {
-        toast(format!("\u{201c}{target}\u{201d} is not in this library"), "error");
+        toast(format!("\u{201c}{target}\u{201d} is not in this folder"), "error");
         return;
     }
     let name = base_name(path).to_string();
@@ -96,7 +100,7 @@ async fn offer_to_create(store: Store, root: u32, from: &str, target: &str) {
     } else {
         parent_path(from).to_string()
     };
-    let place = if parent.is_empty() { "the library folder".to_string() } else { format!("\u{201c}{parent}\u{201d}") };
+    let place = if parent.is_empty() { "the top folder".to_string() } else { format!("\u{201c}{parent}\u{201d}") };
     let msg = format!("There is no note called \u{201c}{name}\u{201d} yet. Create it in {place}?");
     if !confirm_box("Create note", &msg, "Create", false).await {
         return;

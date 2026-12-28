@@ -33,9 +33,9 @@ fn new_block() -> R<String> {
 
 impl Round<'_> {
     fn lib_of(&self, root: u32) -> R<usize> {
-        let i = self.libs.iter().position(|l| l.root == root).ok_or("That library is not there at the moment")?;
+        let i = self.libs.iter().position(|l| l.root == root).ok_or("That folder is not there at the moment")?;
         if self.libs[i].remote {
-            return Err("Tasks of SSH libraries can't be linked to Google yet".into());
+            return Err("Tasks of SSH folders can't be linked to Google yet".into());
         }
         Ok(i)
     }

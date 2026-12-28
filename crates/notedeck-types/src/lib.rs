@@ -33,7 +33,15 @@ pub struct Root {
     pub name: String,
 }
 
+/// Root ids from here on are single files opened without their folder. They are never saved.
+pub const LOOSE_ROOT: u32 = 1 << 30;
+
 impl Root {
+    /// One file opened on its own (see `LOOSE_ROOT`).
+    pub fn is_loose(&self) -> bool {
+        self.id >= LOOSE_ROOT
+    }
+
     /// A folder on a server, opened over SSH.
     pub fn is_ssh(&self) -> bool {
         self.path.starts_with("ssh://")
@@ -83,6 +91,12 @@ pub struct Config {
     pub autosave: bool,
     pub default_editor_mode: String,
     pub open_tabs: Vec<TabRef>,
+    /// Folders opened lately, newest first, also removed ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_folders: Vec<RecentFolder>,
+    /// Single files opened lately, newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<RecentFolder>,
     /// "auto" | "tectonic" | "pdflatex" | "xelatex" | "lualatex"
     pub latex_engine: String,
     /// Themes imported from JSON files; `theme` selects one as `custom:<id>`.
@@ -180,6 +194,45 @@ pub struct Config {
     pub shortcuts: shortcuts::Overrides,
 }
 
+/// An entry of `Config::recent_folders` or `recent_files`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RecentFolder {
+    /// A local path, or `ssh://…` (never with a password).
+    pub path: String,
+    pub name: String,
+    /// Unix seconds.
+    pub opened: i64,
+}
+
+/// The longest either list of recents gets.
+pub const RECENT_LIMIT: usize = 15;
+
+/// Put a place at the front of a list of recents, once.
+pub fn note_recent(list: &mut Vec<RecentFolder>, path: &str, name: &str, now: i64) {
+    list.retain(|r| r.path != path);
+    list.insert(0, RecentFolder { path: path.to_string(), name: name.to_string(), opened: now });
+    list.truncate(RECENT_LIMIT);
+}
+
+/// `recent_places`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RecentPlaces {
+    pub folders: Vec<RecentPlace>,
+    pub files: Vec<RecentPlace>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RecentPlace {
+    pub path: String,
+    pub name: String,
+    pub opened: i64,
+    /// A local path that is not there now.
+    pub missing: bool,
+}
+
 /// `open_path`: where a folder or file from outside is shown.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -190,6 +243,8 @@ pub struct Opened {
     pub is_dir: bool,
     /// The library is new.
     pub added: bool,
+    /// One file opened without its folder: `root` is not in `Config::roots`, and `path` is its name.
+    pub loose: bool,
     /// Nothing was opened: this very large folder would become a library, so ask first.
     pub ask: String,
 }
@@ -344,6 +399,8 @@ impl Default for Config {
             autosave: true,
             default_editor_mode: "view".into(),
             open_tabs: Vec::new(),
+            recent_folders: Vec::new(),
+            recent_files: Vec::new(),
             latex_engine: "auto".into(),
             custom_themes: Vec::new(),
             adjacent_sidecars: false,
@@ -1147,6 +1204,20 @@ pub const EDITABLE: &[&str] = &["markdown", "html", "text", "sheet", "latex", "n
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recents_are_newest_first_once_and_few() {
+        let mut list = Vec::new();
+        for i in 0..RECENT_LIMIT + 3 {
+            note_recent(&mut list, &format!("/p{i}"), "p", i as i64);
+        }
+        note_recent(&mut list, "/p9", "again", 100);
+        assert_eq!(list.len(), RECENT_LIMIT);
+        assert_eq!((list[0].path.as_str(), list[0].name.as_str(), list[0].opened), ("/p9", "again", 100));
+        assert_eq!(list[1].path, format!("/p{}", RECENT_LIMIT + 2));
+        assert_eq!(list.iter().filter(|r| r.path == "/p9").count(), 1);
+        assert!(!list.iter().any(|r| r.path == "/p0"), "the oldest went");
+    }
 
     #[test]
     fn node_round_trips_backend_json() {

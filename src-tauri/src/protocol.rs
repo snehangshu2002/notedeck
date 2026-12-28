@@ -357,7 +357,7 @@ pub fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Response<Cow<'static, 
     if let Some(lib) = state.remote(root_id) {
         return serve_remote(&lib, rel, uri.query().unwrap_or(""), origin);
     }
-    let abs = match state.resolve(root_id, rel) {
+    let abs = match state.resolve_shown(root_id, rel) {
         Ok(p) => p,
         Err(e) => return respond(StatusCode::FORBIDDEN, "text/plain", e.into_bytes(), origin),
     };

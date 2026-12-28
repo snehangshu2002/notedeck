@@ -29,7 +29,7 @@ pub(crate) type Choices = HashMap<String, String>;
 fn folder(loc: &Loc) -> R<&Path> {
     match loc {
         Loc::Local(dir) => Ok(dir),
-        Loc::Remote(..) => Err("This isn't available for libraries opened over SSH".into()),
+        Loc::Remote(..) => Err("This isn't available for folders opened over SSH".into()),
     }
 }
 

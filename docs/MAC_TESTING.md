@@ -63,7 +63,7 @@ Tick what works and note what does not.
 **Start and files**
 
 - [ ] NoteDeck starts, and starts again after you quit it
-- [ ] Add a folder (your copy). If macOS asks for access to it, allow it
+- [ ] **Open Folder…** (your copy). If macOS asks for access to it, allow it
 - [ ] Markdown: open, edit, save, close and open again
 - [ ] HTML: open and edit
 - [ ] PDF: open, scroll, zoom, highlight some text

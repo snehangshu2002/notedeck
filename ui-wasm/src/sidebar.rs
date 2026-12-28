@@ -1,5 +1,5 @@
 //! Sidebar (port of the sidebar parts of `ui/app.js`): brand header, search trigger, Favorites /
-//! Recent / Tags, library trees with keyboard navigation, drag-to-move, context menus, the
+//! Recent / Tags, folder trees with keyboard navigation, drag-to-move, context menus, the
 //! resizer and OS drag-and-drop import. Markup matches the JS UI so `app.css` applies as is.
 //!
 //! The tree rows are fine-grained reactive (each folder's child list depends only on its own
@@ -10,16 +10,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use leptos::prelude::*;
+use notedeck_types::shortcuts::names;
 use notedeck_types::{Entry, Node};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
 
+use crate::files::dots;
 use crate::state::{key, Current, MainView, Store, Target};
 use crate::image_drop;
 use crate::tauri::listen_here;
 use crate::util::{
     add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
-    icon, parent_path, by_id, query, scroll_nearest, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
+    icon, parent_path, by_id, query, scroll_nearest, shown_path, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
 };
 use crate::actions::Shown;
 use crate::dialogs::{context_menu, CtxItem};
@@ -33,11 +35,7 @@ const RECENT_SHOWN: usize = 5;
 const TABLE_PATHS: &str = r##"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12M3 15h18"/>"##;
 
 pub fn current_folder_target(store: Store) -> Option<(u32, String)> {
-    match store.current.get_untracked() {
-        Some(Current::Entry { root, path, is_dir: true, .. }) => Some((root, path)),
-        Some(Current::Entry { root, path, is_dir: false, .. }) => Some((root, parent_path(&path).to_string())),
-        _ => store.config.with_untracked(|c| c.roots.first().map(|r| (r.id, String::new()))),
-    }
+    store.drop_target()
 }
 
 /// Slim vertical activity rail pinned to the far left of `#app`.
@@ -55,6 +53,18 @@ pub fn ActivityRail() -> impl IntoView {
     view! {
         <nav id="activity-rail" class="activity-rail" aria-label="Activity">
             <div class="rail-group">
+                <button
+                    class="rail-btn"
+                    class:active=move || matches!(store.main.get(), MainView::Home)
+                    id="rail-home"
+                    title="Home"
+                    aria-label="Home"
+                    on:click=move |_| spawn(async move {
+                        if store.confirm_leave().await {
+                            store.show_home();
+                        }
+                    })
+                >{icon_view("home", "")}</button>
                 <button
                     class="rail-btn"
                     class:active=files_active
@@ -102,15 +112,15 @@ pub fn ActivityRail() -> impl IntoView {
                             store.set_folder_mode(FolderMode::Files);
                             return;
                         }
+                        let Some((root, dir)) = current_folder_target(store) else {
+                            spawn(async move { store.need_folder().await });
+                            return;
+                        };
                         if store.folder_mode.get_untracked() == FolderMode::Files {
                             store.set_folder_mode(FolderMode::Table);
                         }
-                        if let Some((root, dir)) = current_folder_target(store) {
-                            store.reveal_in_tree(root, &dir);
-                            spawn(async move { store.open_entry(root, &dir, None).await });
-                        } else {
-                            spawn(async move { store.add_root().await });
-                        }
+                        store.reveal_in_tree(root, &dir);
+                        spawn(async move { store.open_entry(root, &dir, None).await });
                     }
                 >
                     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" inner_html=TABLE_PATHS></svg>
@@ -289,17 +299,16 @@ pub fn Sidebar() -> impl IntoView {
                 <span class="side-title">{move || store.side_pane.with(|p| match p.as_str() { "git" => "Source control", "ssh" => "Remote (SSH)", _ => "Files" })}</span>
                 <div class="side-head-actions">
                     <span class="side-h3-actions" hidden=move || store.side_pane.with(|p| p != "files")>
+                        <button class="icon-btn small" id="btn-new-file" title=move || store.tip(names::NEW_FILE, "new-note") aria-label=names::NEW_FILE
+                            on:click=move |_| store.new_file_here()>{icon_view("filePlus", "")}</button>
+                        <button class="icon-btn small" id="btn-new-folder" title=move || store.tip(names::NEW_FOLDER, "new-folder") aria-label=names::NEW_FOLDER
+                            on:click=move |_| store.new_folder_here()>{icon_view("folderPlus", "")}</button>
                         <button class="icon-btn small" id="btn-tree-filter" title="Filter files by name" aria-label="Filter files by name"
                             class:active=move || store.tree_filter_open.get()
                             on:click=move |_| store.toggle_tree_filter()>{icon_view("filter", "")}</button>
                         <button class="icon-btn small" id="btn-collapse-all" title="Collapse all folders" aria-label="Collapse all folders"
                             disabled=move || store.expanded.with(|e| e.is_empty())
                             on:click=move |_| store.collapse_all()>{icon_view("collapseAll", "")}</button>
-                        <button class="icon-btn small" id="btn-add-library" title="New folder, import or open" aria-label="New folder, import or open"
-                            on:click=move |ev| {
-                                let (x, y) = below(&ev);
-                                context_menu(x, y, add_items(store));
-                            }>{icon_view("plus", "")}</button>
                         <button class="icon-btn small" id="btn-tree-more" title="File list options" aria-label="File list options"
                             on:click=move |ev| {
                                 let (x, y) = below(&ev);
@@ -356,35 +365,6 @@ fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
     }
 }
 
-/// Ways to get files into the app (the "+" menu of the sidebar).
-fn add_items(store: Store) -> Vec<CtxItem> {
-    let mut items = Vec::new();
-    if let Some((root, dir)) = current_folder_target(store) {
-        let dir2 = dir.clone();
-        items.push(CtxItem::new("New folder\u{2026}", "folder", move || {
-            let dir = dir.clone();
-            spawn(async move { store.new_folder(root, &dir).await });
-        }));
-        items.push(CtxItem::new("Import files\u{2026}", "import", move || {
-            let dir = dir2.clone();
-            spawn(async move { store.import_dialog(root, &dir).await });
-        }));
-        items.push(CtxItem::sep());
-    }
-    items.extend(open_items(store));
-    items
-}
-
-/// Ways to open a library or a single file.
-pub fn open_items(store: Store) -> Vec<CtxItem> {
-    vec![
-        CtxItem::new("Open folder as library\u{2026}", "folderOpen", move || spawn(async move { store.add_root().await })).hint(store.key_of_untracked("open-folder").unwrap_or_default()),
-        CtxItem::new("Open folder over SSH\u{2026}", "server", move || store.show_ssh_panel()),
-        CtxItem::new("Join shared folder\u{2026}", "import", move || spawn(async move { store.join_shared().await })),
-        CtxItem::new("Open file\u{2026}", "file", move || spawn(async move { store.open_file().await })).hint(store.key_of_untracked("open-file").unwrap_or_default()),
-    ]
-}
-
 fn tree_options(store: Store) -> Vec<CtxItem> {
     let on = store.show_build.get_untracked();
     let mut items = vec![CtxItem::new("Show LaTeX build files", "", move || store.set_show_build(!on)).checked(on)];
@@ -396,7 +376,7 @@ fn tree_options(store: Store) -> Vec<CtxItem> {
         }));
     }
     items.push(CtxItem::sep());
-    items.push(CtxItem::new("Manage libraries\u{2026}", "library", move || store.open_settings_at("libraries")));
+    items.push(CtxItem::new(&dots(names::MANAGE_FOLDERS), "library", move || store.open_settings_at("libraries")));
     items
 }
 
@@ -714,6 +694,28 @@ fn TreeRow(root: u32, row: RowData, depth: u32, words: Memo<Vec<String>>) -> Any
     .into_any()
 }
 
+/// "Open Folder…", "Open File…" and the rarer ways, where nothing is open yet.
+#[component]
+pub fn OpenButtons(place: &'static str) -> impl IntoView {
+    let store = crate::state::use_store();
+    let (first, group) = if place == "side" { ("btn small primary", "side-empty-actions") } else { ("btn primary big", "row-btns") };
+    let other = if place == "side" { "btn small" } else { "btn big" };
+    view! {
+        <div class=group>
+            <button class=first id=format!("{place}-open-folder") on:click=move |_| spawn(async move { store.add_root().await })>
+                {icon_view("folderOpen", "")}{dots(names::OPEN_FOLDER)}
+            </button>
+            <button class=other id=format!("{place}-open-file") on:click=move |_| spawn(async move { store.open_file().await })>
+                {icon_view("file", "")}{dots(names::OPEN_FILE)}
+            </button>
+            <button class=other id=format!("{place}-more") aria-haspopup="menu" title="Other ways to open a folder" on:click=move |ev: web_sys::MouseEvent| {
+                let (x, y) = below(&ev);
+                context_menu(x, y, crate::files::more_items(store));
+            }>"More"{icon_view("chevronDown", "")}</button>
+        </div>
+    }
+}
+
 /// A line of text where the children would be, on the same connector line.
 fn empty_row(depth: u32, text: &'static str) -> impl IntoView {
     view! { <ul><li style=format!("--depth:{depth}")><div class="row-empty">{text}</div></li></ul> }
@@ -752,21 +754,8 @@ fn Trees() -> impl IntoView {
         let list = roots.get();
         if list.is_empty() {
             return view! {
-                <div class="side-empty">"No library yet."<br/>
-                    <div class="side-empty-actions">
-                        <button class="btn small primary" id="side-add-root" on:click=move |_| spawn(async move { store.add_root().await })>
-                            {icon_view("folderOpen", "")}"Open folder\u{2026}"
-                        </button>
-                        <button class="btn small" id="side-open-file" on:click=move |_| spawn(async move { store.open_file().await })>
-                            {icon_view("file", "")}"Open file\u{2026}"
-                        </button>
-                        <button class="btn small" id="side-join" on:click=move |_| spawn(async move { store.join_shared().await })>
-                            {icon_view("import", "")}"Join shared folder\u{2026}"
-                        </button>
-                        <button class="btn small" id="side-add-remote" on:click=move |_| store.show_ssh_panel()>
-                            {icon_view("server", "")}"Open over SSH\u{2026}"
-                        </button>
-                    </div>
+                <div class="side-empty">"No folder open."<br/>
+                    <OpenButtons place="side"/>
                 </div>
             }
             .into_any();
@@ -788,7 +777,7 @@ fn Trees() -> impl IntoView {
                 let kb = move || store.kb_focus.with(|f| *f == rk3);
                 view! {
                     <div class="tree-root">
-                        <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=r.path.clone()>
+                        <div class="row root-row" class:active=active class=("kb-focus", kb) data-root=id data-path="" data-dir="1" data-kind="folder" title=shown_path(&r.path)>
                             {icon_view(if r.is_ssh() { "server" } else { "library" }, "")}<span class="label">{r.name.clone()}</span>
                             <span class="count" title="Files">{move || files.get()}</span>
                             <span class="twisty" class:open=move || open.get()>{icon_view("chevron", "")}</span>
@@ -1097,9 +1086,10 @@ struct DropPoint {
 impl Store {
     /// Tauri's drag-and-drop events (what `getCurrentWebview().onDragDropEvent` wraps).
     pub async fn bind_os_drop(self) {
+        // Where the files would be copied to. Unused while no folder is open: they are opened then.
         let label = move |s: Store| match s.drop_target() {
             Some((root, path)) => format!("{}{}", s.root_name(root), if path.is_empty() { String::new() } else { format!(" / {path}") }),
-            None => "a new library".to_string(),
+            None => "NoteDeck".to_string(),
         };
         // Only entering and dropping say which files are dragged.
         let images = StoredValue::new(false);
@@ -1134,23 +1124,21 @@ impl Store {
                     return;
                 }
                 // Said once the files are in: a message now would be covered by that one.
-                timeout(1500, || toast("Only pictures can be dropped into a note, so the files were imported into the library", "info"));
+                let none_open = self.drop_target().is_none();
+                timeout(1500, move || {
+                    let done = if none_open { "opened" } else { "copied into the folder" };
+                    toast(format!("Only pictures can be dropped into a note, so the files were {done}"), "info")
+                });
             }
             match self.drop_target() {
-                None => {
-                    if paths.len() == 1 {
-                        let path = paths[0].clone();
-                        spawn(async move {
-                            match crate::tauri::invoke::<_, notedeck_types::Root>("add_root", &serde_json::json!({"path": path})).await {
-                                Ok(r) => {
-                                    self.refresh_all().await;
-                                    self.open_entry(r.id, "", None).await;
-                                }
-                                Err(e) => toast_err(e),
-                            }
-                        });
+                // No folder is open: folders are opened, files are opened on their own.
+                None => spawn(async move {
+                    for path in paths {
+                        if let Err(e) = self.open_outside(&path).await {
+                            toast_err(e);
+                        }
                     }
-                }
+                }),
                 Some((root, dir)) => spawn(async move { self.import_paths(root, &dir, paths).await }),
             }
         })
@@ -1165,7 +1153,8 @@ pub fn DropOverlay() -> impl IntoView {
         <div id="drop-overlay" class:show=move || store.drop_overlay.with(|o| o.is_some())>
             <div>{move || match store.drop_overlay.get().unwrap_or_default() {
                 into if into.is_empty() => "Drop to insert into the note".into_any(),
-                into => view! { "Drop to import into "<b>{into}</b> }.into_any(),
+                _ if store.config.with(|c| c.roots.is_empty()) => "Drop to open".into_any(),
+                into => view! { "Copy into "<b>{into}</b> }.into_any(),
             }}</div>
         </div>
     }

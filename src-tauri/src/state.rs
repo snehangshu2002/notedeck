@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
@@ -11,13 +12,34 @@ use crate::db;
 use crate::drafts::Drafts;
 use crate::fsutil;
 use crate::history::{History, Limits};
+use crate::library;
 use crate::remote::{self, RemoteLib, RemoteSpec};
 use crate::watcher::WatchHandle;
 
 pub type Db = Arc<Mutex<Connection>>;
 
 // Config, Root and TabRef cross the IPC boundary and live in `notedeck-types`.
-pub use notedeck_types::{Config, Root};
+pub use notedeck_types::{Config, Root, LOOSE_ROOT};
+
+/// What every route says when something else than a single opened file is asked for.
+pub const ONLY_THIS_FILE: &str = "Only this file is open. Open its folder to do that.";
+
+/// A file opened on its own, without its folder. Kept in memory only.
+#[derive(Clone, Debug)]
+struct LooseFile {
+    id: u32,
+    /// Canonical folder of the file, and its name there.
+    dir: PathBuf,
+    name: String,
+}
+
+impl LooseFile {
+    fn root(&self) -> Root {
+        let name = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let path = self.dir.to_string_lossy().into_owned();
+        Root { id: self.id, name: name.unwrap_or_else(|| path.clone()), path }
+    }
+}
 
 pub struct AppState {
     pub config: Mutex<Config>,
@@ -35,6 +57,10 @@ pub struct AppState {
     dbs: Mutex<HashMap<u32, Db>>,
     pub watchers: Mutex<HashMap<u32, WatchHandle>>,
     remotes: Mutex<HashMap<u32, Arc<RemoteLib>>>,
+    /// Single files opened from outside every folder. Not part of `Config::roots`, so nothing
+    /// that goes through the folders (index, watcher, search, sync, MCP) sees them.
+    loose: Mutex<Vec<LooseFile>>,
+    next_loose: AtomicU32,
 }
 
 /// The `identifier` of tauri.conf.json: it names the config, data and cache folders.
@@ -89,6 +115,8 @@ impl AppDirs {
 pub enum Loc {
     Local(PathBuf),
     Remote(Arc<RemoteLib>),
+    /// One file: its folder and its name. Nothing else in the folder can be read or written.
+    One(PathBuf, String),
 }
 
 impl AppState {
@@ -117,6 +145,8 @@ impl AppState {
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             remotes: Mutex::new(HashMap::new()),
+            loose: Mutex::new(Vec::new()),
+            next_loose: AtomicU32::new(LOOSE_ROOT),
         }
     }
 
@@ -136,6 +166,8 @@ impl AppState {
             dbs: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             remotes: Mutex::new(HashMap::new()),
+            loose: Mutex::new(Vec::new()),
+            next_loose: AtomicU32::new(LOOSE_ROOT),
         }
     }
 
@@ -145,7 +177,10 @@ impl AppState {
     }
 
     pub fn save_config(&self) -> Result<(), String> {
-        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Ids of single files are only good for this run.
+        cfg.open_tabs.retain(|t| t.root < LOOSE_ROOT);
+        cfg.latex_mains.retain(|m| m.root < LOOSE_ROOT);
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         fsutil::atomic_write(&self.config_path, json.as_bytes())
     }
@@ -166,7 +201,45 @@ impl AppState {
             .iter()
             .find(|r| r.id == id)
             .map(|r| r.path.clone())
-            .ok_or_else(|| format!("Unknown library #{id}"))
+            .or_else(|| self.loose(id).map(|f| f.root().path))
+            .ok_or_else(|| "This folder is no longer open".to_string())
+    }
+
+    /// Open the file `name` of the folder `dir` (canonical) on its own. The same file gets the same
+    /// id again. The caller has checked that it may be opened.
+    pub fn add_loose(&self, dir: &Path, name: &str) -> Root {
+        let mut files = lock(&self.loose);
+        if let Some(f) = files.iter().find(|f| f.dir == dir && f.name == name) {
+            return f.root();
+        }
+        let file = LooseFile { id: self.next_loose.fetch_add(1, Ordering::Relaxed), dir: dir.to_path_buf(), name: name.to_string() };
+        let root = file.root();
+        files.push(file);
+        root
+    }
+
+    fn loose(&self, id: u32) -> Option<LooseFile> {
+        if id < LOOSE_ROOT {
+            return None;
+        }
+        lock(&self.loose).iter().find(|f| f.id == id).cloned()
+    }
+
+    pub fn is_loose(&self, id: u32) -> bool {
+        self.loose(id).is_some()
+    }
+
+    /// The single files that are open, as the UI knows them: (root, file name).
+    pub fn loose_files(&self) -> Vec<(Root, String)> {
+        lock(&self.loose).iter().map(|f| (f.root(), f.name.clone())).collect()
+    }
+
+    /// Forget a single file and close its database.
+    pub fn close_loose(&self, id: u32) {
+        lock(&self.loose).retain(|f| f.id != id);
+        if id >= LOOSE_ROOT {
+            lock(&self.dbs).remove(&id);
+        }
     }
 
     pub fn is_remote(&self, id: u32) -> bool {
@@ -174,11 +247,15 @@ impl AppState {
     }
 
     /// Folder of a local library. SSH libraries have none: features that only work on
-    /// local folders get this error instead of touching some unrelated local path.
+    /// local folders get this error instead of touching some unrelated local path. Nor have
+    /// single files: their folder is not open.
     pub fn root_path(&self, id: u32) -> Result<PathBuf, String> {
+        if self.is_loose(id) {
+            return Err(ONLY_THIS_FILE.into());
+        }
         let p = self.root_string(id)?;
         if remote::is_remote(&p) {
-            return Err("This isn't available for libraries opened over SSH yet".into());
+            return Err("This isn't available for folders opened over SSH yet".into());
         }
         Ok(PathBuf::from(p))
     }
@@ -203,11 +280,15 @@ impl AppState {
         if let Some(r) = self.remote(id) {
             return Ok(Loc::Remote(r));
         }
+        if let Some(f) = self.loose(id) {
+            return Ok(Loc::One(f.dir, f.name));
+        }
         Ok(Loc::Local(self.root_path(id)?))
     }
 
     /// Local folder holding the library's `.notedeck` data (index, meta.json, companion
-    /// notes): the library itself, or a private folder in the app's data for SSH libraries.
+    /// notes): the library itself, or a private folder in the app's data for SSH libraries and
+    /// single files.
     pub fn meta_root(&self, id: u32) -> Result<PathBuf, String> {
         match self.loc(id)? {
             Loc::Local(p) => Ok(p),
@@ -215,14 +296,30 @@ impl AppState {
                 r.ensure_local()?;
                 Ok(r.local.clone())
             }
+            Loc::One(dir, name) => {
+                // By the file's whole path: two files of one folder keep their data apart.
+                let key = fsutil::fnv1a(dir.join(name).to_string_lossy().as_bytes());
+                let own = self.data_dir.join("loose").join(format!("{key:016x}"));
+                std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
+                Ok(own)
+            }
         }
     }
 
     /// Join a library-relative path (always '/'-separated) onto the root,
     /// refusing anything that could escape the root.
     pub fn resolve(&self, id: u32, rel: &str) -> Result<PathBuf, String> {
+        if let Some(f) = self.loose(id) {
+            return one_file(&f.dir, &f.name, rel);
+        }
         let root = self.root_path(id)?;
         safe_join(&root, rel)
+    }
+
+    /// `resolve` for showing what a note refers to (`notefile://`, export): a single file also
+    /// shows the pictures in its folder and below. Never use it to write.
+    pub fn resolve_shown(&self, id: u32, rel: &str) -> Result<PathBuf, String> {
+        self.loc(id)?.shown_file(rel)
     }
 
     /// Like `resolve`, but a link as the last part stays that link: for renaming, moving and
@@ -234,7 +331,7 @@ impl AppState {
     /// Whether tags and notes of library `id` are also kept in files next to the user's own: never
     /// on a server.
     pub fn adjacent_for(&self, id: u32) -> bool {
-        self.adjacent_sidecars() && !self.is_remote(id)
+        self.adjacent_sidecars() && !self.is_remote(id) && !self.is_loose(id)
     }
 
     pub fn adjacent_sidecars(&self) -> bool {
@@ -250,7 +347,7 @@ impl AppState {
         // Opening the index makes its folder: that must not bring back a library that was moved
         // away or is on a disk that isn't there, or new notes would go into the empty copy.
         if !root.is_dir() {
-            return Err(format!("The library folder is missing: {}", root.display()));
+            return Err(format!("The folder is missing: {}", root.display()));
         }
         let adjacent = self.adjacent_for(id);
         let conn = db::open_with_sidecars(&root, adjacent).map_err(|e| format!("Cannot open index: {e}"))?;
@@ -297,14 +394,36 @@ impl Loc {
         match self {
             Loc::Local(root) => safe_join(root, rel),
             Loc::Remote(r) => r.stage(rel),
+            Loc::One(dir, name) => one_file(dir, name, rel),
+        }
+    }
+
+    /// The local file `rel` for showing what a note refers to: a single file also shows the
+    /// pictures in its folder and below. Not for SSH libraries, and never for writing.
+    pub fn shown_file(&self, rel: &str) -> Result<PathBuf, String> {
+        match self {
+            Loc::Local(root) => safe_join(root, rel),
+            Loc::One(dir, name) => shown_file(dir, name, rel),
+            Loc::Remote(_) => Err("This isn't available for folders opened over SSH yet".into()),
+        }
+    }
+
+    /// Refuse `rel` if only one other file is open. For code that goes on to use `work_root`.
+    pub fn check(&self, rel: &str) -> Result<(), String> {
+        match self {
+            Loc::One(dir, name) => one_file(dir, name, rel).map(drop),
+            _ => Ok(()),
         }
     }
 
     /// Folder that plays the library root for tools that need local files (LaTeX, kernels).
+    /// For a single file it is its folder, which these tools read when the user runs them:
+    /// `check` the file first.
     pub fn work_root(&self) -> PathBuf {
         match self {
             Loc::Local(root) => root.clone(),
             Loc::Remote(r) => r.files_dir(),
+            Loc::One(dir, _) => dir.clone(),
         }
     }
 
@@ -312,6 +431,7 @@ impl Loc {
         match self {
             Loc::Local(root) => std::fs::read(safe_join(root, rel)?).map_err(|e| e.to_string()),
             Loc::Remote(r) => r.read(rel),
+            Loc::One(dir, name) => std::fs::read(one_file(dir, name, rel)?).map_err(|e| e.to_string()),
         }
     }
 
@@ -320,6 +440,7 @@ impl Loc {
         match self {
             Loc::Local(root) => fsutil::read_opt(&safe_join(root, rel)?),
             Loc::Remote(r) => r.read_opt(rel),
+            Loc::One(dir, name) => fsutil::read_opt(&one_file(dir, name, rel)?),
         }
     }
 
@@ -329,6 +450,7 @@ impl Loc {
         match self {
             Loc::Local(root) => fsutil::save(&safe_join(root, rel)?, data, expected),
             Loc::Remote(r) => r.save(rel, data, expected),
+            Loc::One(dir, name) => fsutil::save(&one_file(dir, name, rel)?, data, expected),
         }
     }
 
@@ -342,6 +464,10 @@ impl Loc {
                 Ok((self.save(rel, data, expected)?, old))
             }
             Loc::Remote(r) => r.save_replacing(rel, data, expected),
+            Loc::One(dir, name) => {
+                let old = fsutil::read_opt(&one_file(dir, name, rel)?).ok().flatten();
+                Ok((self.save(rel, data, expected)?, old))
+            }
         }
     }
 
@@ -416,7 +542,7 @@ pub(crate) fn canonicalize_allow_missing(path: &Path) -> Result<PathBuf, String>
 }
 
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let canonical_root = root.canonicalize().map_err(|_| "Invalid library root".to_string())?;
+    let canonical_root = root.canonicalize().map_err(|_| "Invalid folder".to_string())?;
     let rel = rel.trim_matches('/');
     let mut out = canonical_root.clone();
     if rel.is_empty() {
@@ -431,9 +557,38 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
     let resolved = canonicalize_allow_missing(&out)?;
     if !resolved.starts_with(&canonical_root) {
-        return Err("Path escapes library root".into());
+        return Err("Path escapes the folder".into());
     }
     Ok(resolved)
+}
+
+/// The path of `rel` when it is the single file `name` of `dir`, and nothing else: also not
+/// through a link that has taken its place.
+fn one_file(dir: &Path, name: &str, rel: &str) -> Result<PathBuf, String> {
+    if rel != name {
+        return Err(ONLY_THIS_FILE.into());
+    }
+    let path = safe_join(dir, rel)?;
+    if path != dir.canonicalize().map_err(|_| "Invalid folder".to_string())?.join(name) {
+        return Err(ONLY_THIS_FILE.into());
+    }
+    Ok(path)
+}
+
+/// `one_file`, or a picture in `dir` or below. What a link leads to must be a picture too.
+fn shown_file(dir: &Path, name: &str, rel: &str) -> Result<PathBuf, String> {
+    if rel == name {
+        return one_file(dir, name, rel);
+    }
+    let picture = |p: &Path| library::kind_of(p) == "image";
+    if !picture(Path::new(rel)) {
+        return Err(ONLY_THIS_FILE.into());
+    }
+    let path = safe_join(dir, rel)?;
+    if !picture(&path) {
+        return Err(ONLY_THIS_FILE.into());
+    }
+    Ok(path)
 }
 
 /// Path of the entry `rel` in `root`, not following it if it is a link. Never `root` itself.
@@ -502,6 +657,85 @@ mod tests {
     }
 
     #[test]
+    fn a_single_file_gives_access_to_nothing_else() {
+        let dir = temp_dir("loose").canonicalize().unwrap();
+        let folder = dir.join("docs");
+        fs::create_dir_all(folder.join("img")).unwrap();
+        for (name, text) in [("a.md", "one"), ("secret.txt", "no"), ("pic.png", "p"), ("img/deep.svg", "s")] {
+            fs::write(folder.join(name), text).unwrap();
+        }
+        fs::write(dir.join("out.png"), "o").unwrap();
+        let state = AppState::for_test(&dir, &[]);
+        let id = state.add_loose(&folder, "a.md").id;
+        let loc = state.loc(id).unwrap();
+
+        assert!(state.roots().is_empty(), "nothing that goes through the libraries sees it");
+        assert_eq!(state.root_string(id).unwrap(), folder.to_string_lossy());
+        assert_eq!(state.resolve(id, "a.md").unwrap(), folder.join("a.md"));
+        assert_eq!(loc.read("a.md").unwrap(), b"one");
+
+        for bad in ["secret.txt", "", ".", "..", "img", "./a.md", "/a.md", "img/../a.md", "../docs/a.md", "a.md/", "new.md"] {
+            assert_eq!(loc.read(bad).unwrap_err(), ONLY_THIS_FILE, "{bad}");
+            assert!(loc.read_opt(bad).is_err() && loc.local_file(bad).is_err() && loc.check(bad).is_err(), "{bad}");
+            assert!(loc.save(bad, b"x", None).is_err() && loc.save_replacing(bad, b"x", None).is_err(), "{bad}");
+            assert!(state.resolve(id, bad).is_err() && state.resolve_entry(id, bad).is_err(), "{bad}");
+        }
+        assert!(state.resolve_entry(id, "a.md").is_err(), "it is not renamed or trashed");
+        assert!(state.root_path(id).is_err(), "there is no folder to work in");
+        assert!(crate::commands::free_name(&loc, "a.md", "my copy").is_err());
+
+        // A note's pictures are shown, and only read.
+        for picture in ["pic.png", "img/deep.svg"] {
+            assert!(state.resolve_shown(id, picture).is_ok(), "{picture}");
+            assert!(state.resolve(id, picture).is_err(), "{picture}");
+            assert!(loc.save(picture, b"x", None).is_err(), "{picture}");
+        }
+        for bad in ["secret.txt", "../out.png", "img/../../out.png", "img/..", ".."] {
+            assert!(state.resolve_shown(id, bad).is_err(), "{bad}");
+        }
+        assert!(state.resolve_shown(id, &dir.join("out.png").to_string_lossy()).is_err());
+
+        // What is written about it stays in the app's data.
+        assert!(!state.adjacent_for(id));
+        assert!(state.meta_root(id).unwrap().starts_with(dir.join("data/loose")));
+        crate::db::set_tags(&lock(&state.db(id).unwrap()), "a.md", &["x".into()]).unwrap();
+
+        // A change from outside is seen when saving.
+        let (version, _) = loc.save_replacing("a.md", b"two", Some(&fsutil::version(b"one"))).unwrap();
+        fs::write(folder.join("a.md"), "theirs").unwrap();
+        let err = loc.save("a.md", b"mine", Some(&version)).unwrap_err();
+        assert!(err.starts_with(notedeck_types::CONFLICT_PREFIX), "{err}");
+        assert_eq!(fs::read(folder.join("a.md")).unwrap(), b"theirs");
+
+        let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["a.md", "img", "pic.png", "secret.txt"], "nothing is made in the user's folder");
+
+        state.close_loose(id);
+        assert!(state.loc(id).is_err());
+        drop((state, loc));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_widen_a_single_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("loose-link").canonicalize().unwrap();
+        fs::write(dir.join("secret.txt"), "no").unwrap();
+        fs::write(dir.join("a.md"), "one").unwrap();
+        symlink(dir.join("secret.txt"), dir.join("pic.png")).unwrap();
+        let state = AppState::for_test(&dir, &[]);
+        let id = state.add_loose(&dir, "a.md").id;
+        assert!(state.resolve_shown(id, "pic.png").is_err());
+        fs::remove_file(dir.join("a.md")).unwrap();
+        symlink(dir.join("secret.txt"), dir.join("a.md")).unwrap();
+        assert!(state.loc(id).unwrap().read("a.md").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn config_deserializes_legacy_json_with_defaults() {
         let cfg: Config = serde_json::from_str(r#"{"roots":[],"next_id":2,"theme":"dark","font_size":16,"sidebar_width":300}"#).unwrap();
         assert!(cfg.autosave);
@@ -509,6 +743,8 @@ mod tests {
         assert!(cfg.open_tabs.is_empty());
         assert_eq!(cfg.latex_engine, "auto");
         assert!(!cfg.adjacent_sidecars);
+        assert!(cfg.recent_folders.is_empty() && cfg.recent_files.is_empty());
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("recent"));
     }
 
     #[test]

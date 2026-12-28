@@ -201,7 +201,7 @@ fn conn_for(app: &AppHandle, root: u32) -> R<Arc<Conn>> {
     let lib = app
         .state::<AppState>()
         .remote(root)
-        .ok_or("Live collaboration is available for libraries opened over SSH")?;
+        .ok_or("Live collaboration is available for folders opened over SSH")?;
     let c = Arc::new(connect(app, root, &lib)?);
     collab.conns.lock().unwrap_or_else(|e| e.into_inner()).insert(root, c.clone());
     Ok(c)

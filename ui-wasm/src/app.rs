@@ -210,6 +210,11 @@ fn viewer_ctx(store: Store, epoch: u64, root: u32, path: String, kind: String) -
             if !live() {
                 return;
             }
+            // A single file is the only one that can be shown.
+            if store.is_loose(root) && !store.current.with_untracked(|c| matches!(c, Some(Current::Entry { path, .. }) if *path == p)) {
+                crate::util::toast(crate::files::ONLY_THIS_FILE, "info");
+                return;
+            }
             spawn(async move {
                 let cur = store.current.get_untracked();
                 let same = matches!(&cur, Some(Current::Entry { path, .. }) if *path == p);

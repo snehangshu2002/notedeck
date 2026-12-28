@@ -175,6 +175,8 @@ fn index_now(loc: &Loc, index: &Db, path: &str) {
             }
         }
         Loc::Remote(r) => remote::index_one(r, index, path),
+        // Meeting notes are made in folders only.
+        Loc::One(..) => {}
     }
 }
 

@@ -228,9 +228,9 @@ async fn meeting_note(store: Store, calendar: String, id: String, there: Option<
     match there {
         Some(MeetingFound { note, library: None }) => return store.open_note(note.root, note.path),
         Some(MeetingFound { note, library: Some(library) }) => {
-            let mut spec = ModalSpec::new("Meeting note in another library");
+            let mut spec = ModalSpec::new("Meeting note in another folder");
             spec.message = esc(&format!(
-                "A note for this event is in the library \u{201c}{library}\u{201d}, not where your meeting notes go."
+                "A note for this event is in the folder \u{201c}{library}\u{201d}, not where your meeting notes go."
             ));
             spec.buttons = vec![Btn::cancel(), Btn::plain("Open that note", "open"), Btn::primary("Create my own", "create")];
             match modal(spec).await.map(|r| r.button).as_deref() {

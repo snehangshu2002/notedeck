@@ -187,7 +187,7 @@ Tectonic engine, which downloads the packages of your first document; an install
 
 | | |
 |---|---|
-| **Libraries** | Add one or more folders (`Ctrl+Shift+O`). Subfolders are your categories. *Open File* (`Ctrl+O`) opens a single file, adding its folder as a library if needed. |
+| **Folders** | Open one or more folders (`Ctrl+Shift+O`). Subfolders are your categories. *Open File* (`Ctrl+O`) opens a single file on its own, without adding its folder. |
 | **Markdown** | CodeMirror 6 editor with Live, Split and Source modes, a `/` menu for blocks, `[[` link completion, callouts, toggles, tables, task lists, `$math$` and Mermaid diagrams, a toolbar on selected text, outline and word count. The reading view is rendered in Rust (comrak + syntect), with footnotes and highlighted code. |
 | **Diagrams** | A ```` ```mermaid ```` block is drawn in the reading view, Live, Split, notebook Markdown cells and exports, in the light or dark theme. A diagram with a mistake shows a short message and its source. The `/` menu has starters. "Copy or save" on a diagram copies it as SVG or saves it as PNG. Diagrams run in the sandboxed note frames in Mermaid's strict mode; very large ones (over 20,000 characters or 300 edges) are not drawn. |
 | **Export and print** | From a file's menu: Markdown and notebooks export to one self-contained HTML file (pictures, math, code, callouts, diagrams; always light; no scripts, no network requests), and Markdown to Word when [Pandoc](https://pandoc.org) is installed. Print, or save as PDF in the print dialog, for Markdown, notebooks, HTML and Word; PDF files open in your PDF program for printing. |
@@ -196,7 +196,7 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Embeds** | `![[data.xlsx#Sheet1!A1:C4]]`, `![[paper.tex#eq:euler]]`, `![[paper.pdf#page=2]]`, `![[widget.html]]`. |
 | **`html-live` blocks** | A fenced block that runs as a small offline HTML/JavaScript widget in a sandbox. |
 | **Daily notes** | *Today's note* (`Alt+D`, the clock button or the command) opens or creates `Daily/YYYY-MM-DD.md`, in local time. Library, folder, file name format and template are in Settings. |
-| **Templates** | Files in a `Templates` folder can be picked in *New note* and with *Insert template…* (`Ctrl+K`) in the Markdown, text, HTML and LaTeX editors (not notebooks). `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
+| **Templates** | Files in a `Templates` folder can be picked in *New File* and with *Insert template…* (`Ctrl+K`) in the Markdown, text, HTML and LaTeX editors (not notebooks). `{{date}}`, `{{time}}`, `{{title}}` and `{{cursor}}` are filled in. |
 | **Quick capture** | A small window that adds `- HH:MM text` to today's note or an inbox file, from the command palette, the tray icon or `notedeck --capture "text"`, whether the app is running or not. Text typed in an open note is kept too. |
 | **Open from outside** | Right-click a folder or file, *Open with NoteDeck*, or type `notedeck .` or `notedeck file.md` in a terminal. A running NoteDeck opens it. |
 | **Folder views** | Files, Table and Gallery, with sorting, filters and inline editing of tags and properties. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
@@ -209,7 +209,7 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Images** | Fit to the window or zoom at the pointer (Ctrl+wheel), drag to move. |
 | **PowerPoint (.pptx)** | Scalable slides with find. Charts and SmartArt are not drawn; an optional *High-fidelity preview* uses LibreOffice. |
 | **.doc .odt .rtf .ppt .odp** | Converted to PDF with LibreOffice (if installed), then shown inside the app. |
-| **Organize** | New note/folder, import (button or drag files from your file manager), rename (F2), drag onto a folder to move, move to system trash. |
+| **Organize** | New file/folder, copy files in (drag them from your file manager, or *Copy files here…*), rename (F2), drag onto a folder to move, move to system trash. |
 | **Search** | Ranked search over names, contents, companion notes and highlights. `"exact phrase"`, `OR`, `-word` or `NOT` and brackets; filters `ext:`, `tag:`, `folder:`, `prop:key=value` and `in:note` (also negated: `-tag:old`); match case, whole word and saved searches. Picking a result jumps to the PDF page or the line. |
 | **Find and replace in all files** | In the command palette. Markdown, HTML, LaTeX and text files, plain text only, with a preview and a tick box for every match, and one Undo. Earlier contents go to the version history first. Not for SSH libraries. |
 | **Rename or merge a tag** | In the command palette. Changes front matter, inline `#tags` (not those in code, links, headings, HTML or math) and tags added in the app, with the same preview and Undo. Not for SSH libraries. |
@@ -221,7 +221,7 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Companion notes** | A Markdown note attached to any file (the *Notes* button), saved in `.notedeck/sidecars/` and included in search. |
 | **Live reload** | Changes made outside the app (other editors, Git) show up automatically. Saves never overwrite a change they haven't seen: you can compare, load the new version, keep yours, or save yours as a copy. |
 | **Crash recovery** | Unsaved text, spreadsheet cells, notebooks and companion notes are set aside a few seconds after typing. After a crash, the next start offers to restore, compare or discard them; restoring keeps the replaced version in the version history. |
-| **SSH libraries** | Open a folder on another computer (`user@host:/path`, "Over SSH" in the sidebar) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
+| **SSH libraries** | Open a folder on another computer (`user@host:/path`, *Connect over SSH…* in the File menu) over SSH/SFTP, with your keys, ssh-agent and `~/.ssh/config`, or a password kept in memory for the session. Files stay on the server; nothing is mirrored. |
 | **Live co-editing** | In SSH libraries, everyone who opens the same Markdown, LaTeX or text file edits it together, with named cursors (from `git config user.name`). A small relay is copied to the server automatically (Linux x86_64/ARM64). |
 | **Version history** | NoteDeck keeps earlier versions of what it changes, outside the library. *Version history…* in a file's menu (or the clock button in the notes drawer) lists them, shows the differences, restores one or saves it as a copy. 30 days and 1 GB by default, changeable in Settings. |
 | **Shared folders** | *Share folder* puts a folder in a private GitHub repository and *Join shared folder* gets it on another computer. Saved edits are sent and joined by themselves; you choose when both changed the same words. Needs Git 2.38 or newer and a GitHub account ([step by step](https://snehangshu2002.github.io/notedeck/share.html)). |
@@ -238,8 +238,8 @@ Press `F1` in the app for this list.
 | Keys | Action |
 |---|---|
 | Ctrl+K / Ctrl+P | Search and commands |
-| Ctrl+N | New note in the current folder |
-| Ctrl+O / Ctrl+Shift+O | Open a file / add a folder |
+| Ctrl+N | New File in the current folder |
+| Ctrl+O / Ctrl+Shift+O | Open File / Open Folder |
 | F2 | Rename the open file |
 | Alt+D | Today's note |
 | Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |

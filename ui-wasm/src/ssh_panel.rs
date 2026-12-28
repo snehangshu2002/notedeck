@@ -1,9 +1,10 @@
-//! "Remote (SSH)" sidebar panel: connect to a folder on another computer, the SSH libraries
+//! "Remote (SSH)" sidebar panel: connect to a folder on another computer, the SSH folders
 //! that are open, and the recent destinations. Every "over SSH" button leads here
 //! (`Store::show_ssh_panel`); the connection itself is `Store::connect_remote`.
 
 use leptos::html::Input;
 use leptos::prelude::*;
+use notedeck_types::shortcuts::names;
 
 use crate::actions::SshRecent;
 use crate::util::{icon_view, spawn};
@@ -99,7 +100,7 @@ pub fn SshPanel() -> impl IntoView {
                                         store.reveal_in_tree(id, "");
                                         spawn(async move { store.open_entry(id, "", None).await });
                                     }>{icon_view("server", "")}<span>{r.name.clone()}</span></button>
-                                    <button class="icon-btn small" title="Remove from NoteDeck" aria-label="Remove from NoteDeck"
+                                    <button class="icon-btn small" title=names::CLOSE_FOLDER aria-label=names::CLOSE_FOLDER
                                         on:click=move |_| spawn(async move { store.remove_root(id).await })>{icon_view("x", "")}</button>
                                 </li>
                             }

@@ -23,6 +23,30 @@ pub enum When {
     NotTyping,
 }
 
+/// What the ways of making and opening files and folders are called, in every menu, button and
+/// list. `_DOTS`: the same, where more is asked before anything happens.
+pub mod names {
+    macro_rules! names {
+        ($($name:ident $dots:ident $text:literal;)*) => {
+            $(pub const $name: &str = $text;
+              pub const $dots: &str = concat!($text, "\u{2026}");)*
+        };
+    }
+    names! {
+        NEW_FILE NEW_FILE_DOTS "New File";
+        NEW_FOLDER NEW_FOLDER_DOTS "New Folder";
+        OPEN_FILE OPEN_FILE_DOTS "Open File";
+        OPEN_FOLDER OPEN_FOLDER_DOTS "Open Folder";
+        OPEN_RECENT OPEN_RECENT_DOTS "Open Recent";
+        CONNECT_SSH CONNECT_SSH_DOTS "Connect over SSH";
+        JOIN_SHARED JOIN_SHARED_DOTS "Join Shared Folder";
+        MANAGE_FOLDERS MANAGE_FOLDERS_DOTS "Manage Folders";
+        CLOSE_FOLDER CLOSE_FOLDER_DOTS "Close Folder";
+        COPY_HERE COPY_HERE_DOTS "Copy files here";
+        OPEN_ITS_FOLDER OPEN_ITS_FOLDER_DOTS "Open its folder";
+    }
+}
+
 pub struct Command {
     /// Stored in the config: never rename one.
     pub id: &'static str,
@@ -51,9 +75,9 @@ use When::*;
 
 pub const COMMANDS: &[Command] = &[
     cmd("search", GENERAL, "Search and commands", Free, &["Ctrl+K", "Ctrl+P"]),
-    cmd("new-note", GENERAL, "New note in the current folder", Free, &["Ctrl+N"]),
-    cmd("open-file", GENERAL, "Open a file", Free, &["Ctrl+O"]),
-    cmd("open-folder", GENERAL, "Add a folder as library", Free, &["Ctrl+Shift+O"]),
+    cmd("new-note", GENERAL, names::NEW_FILE, Free, &["Ctrl+N"]),
+    cmd("open-file", GENERAL, names::OPEN_FILE, Free, &["Ctrl+O"]),
+    cmd("open-folder", GENERAL, names::OPEN_FOLDER, Free, &["Ctrl+Shift+O"]),
     cmd("today", GENERAL, "Today\u{2019}s note", First, &["Alt+D"]),
     cmd("rename", GENERAL, "Rename the open file", Free, &["F2"]),
     cmd("shortcuts", GENERAL, "Keyboard shortcuts", Free, &["F1", "Ctrl+/"]),
@@ -79,7 +103,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("toggle-theme", MORE, "Switch between light and dark theme", Free, &[]),
     cmd("toggle-paper-dim", MORE, "Dim document pages in the dark theme", Free, &[]),
     cmd("collapse-all", MORE, "Collapse all folders", Free, &[]),
-    cmd("new-folder", MORE, "New folder", Free, &[]),
+    cmd("new-folder", MORE, names::NEW_FOLDER, Free, &[]),
     cmd("capture", MORE, "Quick capture", Free, &[]),
     cmd("insert-template", MORE, "Insert template", Free, &[]),
     cmd("toggle-favorite", MORE, "Add or remove the open file from favorites", Free, &[]),
@@ -89,7 +113,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("open-folder-table", MORE, "Show this folder as a table", Free, &[]),
     cmd("bulk-replace", MORE, "Find and replace in all files", Free, &[]),
     cmd("bulk-tag", MORE, "Rename or merge a tag", Free, &[]),
-    cmd("open-ssh", MORE, "Open folder over SSH", Free, &[]),
+    cmd("open-ssh", MORE, names::CONNECT_SSH, Free, &[]),
     cmd("build-files", MORE, "Show or hide LaTeX build files", Free, &[]),
     cmd("reindex", MORE, "Rebuild the search index", Free, &[]),
 ];

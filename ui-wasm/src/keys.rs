@@ -65,16 +65,13 @@ pub fn key_name(key: &str, code: &str, alt: bool) -> String {
 fn run_action(s: Store, id: &str) -> bool {
     match id {
         "search" => s.open_search(),
-        "new-note" => {
-            let Some((root, dir)) = s.drop_target() else { return false };
-            spawn(async move { s.new_note(root, &dir).await });
-        }
+        "new-note" => s.new_file_here(),
         "open-file" => spawn(async move { s.open_file().await }),
         "open-folder" => spawn(async move { s.add_root().await }),
         "today" => spawn(async move { s.open_today().await }),
         "rename" => {
             let Some(Current::Entry { root, path, .. }) = s.current.get_untracked() else { return false };
-            if path.is_empty() {
+            if path.is_empty() || s.is_loose(root) {
                 return false;
             }
             spawn(async move { s.rename_entry(root, &path).await });
@@ -106,7 +103,7 @@ fn run_action(s: Store, id: &str) -> bool {
             s.save(false).await;
         }),
         "toggle-favorite" => {
-            if !s.is_file_open() {
+            if !s.is_file_open() || matches!(s.current.get_untracked(), Some(Current::Entry { root, .. }) if s.is_loose(root)) {
                 return false;
             }
             spawn(async move { s.toggle_favorite_current().await });

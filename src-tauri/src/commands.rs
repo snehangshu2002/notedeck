@@ -13,8 +13,9 @@ use crate::state::lock;
 use crate::history::Keeper;
 use rusqlite::Connection;
 use crate::library::{self, check_name, move_path, unique_path};
-use crate::state::{to_rel, AppState, Loc};
+use crate::state::{to_rel, AppState, Loc, ONLY_THIS_FILE};
 use notedeck_types::{
+    note_recent, Opened, RecentFolder, RecentPlace, RecentPlaces,
     Backlink, BookInfo, CompileResult, Config, CustomTheme, DiffLine, DocxPreview, EmbedContent, EngineInfo, Entry,
     ExportResult, FolderViewResult, GraphData, HistoryPreview, HistoryVersion, CONFLICT_PREFIX, HISTORY_PREVIEW_LINES, LatexOutline, LatexProject, LatexTableRefreshResult, LinkTarget, MatchLocation, Meta, NbEnvStatus,
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
@@ -171,7 +172,8 @@ pub fn set_settings(
         if let Some(mode) = default_editor_mode {
             c.default_editor_mode = if mode == "edit" { "edit".into() } else { "view".into() };
         }
-        if let Some(tabs) = open_tabs {
+        if let Some(mut tabs) = open_tabs {
+            tabs.retain(|t| t.root < notedeck_types::LOOSE_ROOT);
             c.open_tabs = tabs;
         }
         if let Some(engine) = latex_engine {
@@ -258,12 +260,13 @@ pub fn remove_theme(state: State<AppState>, id: String) -> R<()> {
     state.save_config()
 }
 
+/// `title`: for a folder chosen for something else than opening it.
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> Option<String> {
+pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Choose a library folder")
+            .set_title(title.unwrap_or_else(|| "Open Folder".into()))
             .blocking_pick_folder()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -278,7 +281,7 @@ pub async fn pick_file(app: AppHandle) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Open file")
+            .set_title("Open File")
             .blocking_pick_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -293,7 +296,7 @@ pub async fn pick_files(app: AppHandle) -> Vec<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
-            .set_title("Import files")
+            .set_title("Copy files here")
             .blocking_pick_files()
             .unwrap_or_default()
             .into_iter()
@@ -327,11 +330,21 @@ pub(crate) fn add_root_path(app: &AppHandle, state: &AppState, path: &std::path:
         return Err("Not a folder".into());
     }
     let path = path.to_string_lossy().into_owned();
-    let root = {
-        let mut c = lock(&state.config);
-        if let Some(r) = c.roots.iter().find(|r| r.path == path) {
-            return Ok(r.clone());
-        }
+    let (root, new) = enter_root(&mut lock(&state.config), path, db::now());
+    state.save_config()?;
+    if new {
+        activate_root(app, &root);
+        indexer::index_now();
+    }
+    Ok(root)
+}
+
+/// The library of the canonical folder `path`, made if there is none (then true), and noted as
+/// recently opened.
+fn enter_root(c: &mut Config, path: String, now: i64) -> (Root, bool) {
+    let known = c.roots.iter().find(|r| r.path == path).cloned();
+    let new = known.is_none();
+    let root = known.unwrap_or_else(|| {
         let name = std::path::Path::new(&path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -340,17 +353,27 @@ pub(crate) fn add_root_path(app: &AppHandle, state: &AppState, path: &std::path:
         c.next_id += 1;
         c.roots.push(root.clone());
         root
-    };
-    state.save_config()?;
-    activate_root(app, &root);
-    indexer::index_now();
-    Ok(root)
+    });
+    note_recent(&mut c.recent_folders, &root.path, &root.name, now);
+    (root, new)
 }
 
+/// Open a folder. A very large one that isn't open yet only with `sure`: without it, `ask` is set
+/// in the answer and nothing was opened.
 // Async: watching a large folder takes a while, and the window must not freeze meanwhile.
 #[tauri::command]
-pub async fn add_root(app: AppHandle, path: String) -> R<Root> {
-    blocking(move || add_root_path(&app, &app.state::<AppState>(), std::path::Path::new(&path))).await
+pub async fn add_root(app: AppHandle, path: String, sure: bool) -> R<Opened> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let abs = fs::canonicalize(&path).map_err(|_| "Folder not found".to_string())?;
+        if let Some(ask) = crate::open::must_ask(&state.roots(), &abs, sure, dirs::home_dir().as_deref()) {
+            return Ok(Opened { ask, is_dir: true, ..Default::default() });
+        }
+        let known = state.roots().iter().any(|r| std::path::Path::new(&r.path) == abs);
+        let root = add_root_path(&app, &state, &abs)?;
+        Ok(Opened { root, is_dir: true, added: !known, ..Default::default() })
+    })
+    .await
 }
 
 /// Add a folder on another machine, given as `ssh://[user@]host[:port]/path` or
@@ -371,14 +394,16 @@ pub async fn add_remote_root(app: AppHandle, spec: String, password: Option<Stri
     let url = spec.url();
     let root = {
         let mut c = lock(&state.config);
-        if let Some(r) = c.roots.iter().find(|r| r.path == url) {
+        let root = if let Some(r) = c.roots.iter().find(|r| r.path == url) {
             r.clone()
         } else {
             let root = Root { id: c.next_id, path: url, name: spec.default_name() };
             c.next_id += 1;
             c.roots.push(root.clone());
             root
-        }
+        };
+        note_recent(&mut c.recent_folders, &root.path, &root.name, db::now());
+        root
     };
     state.save_config()?;
     // The password is kept in memory for this session only.
@@ -395,7 +420,7 @@ pub async fn add_remote_root(app: AppHandle, spec: String, password: Option<Stri
 pub async fn remote_set_password(app: AppHandle, root: u32, password: String) -> R<()> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let lib = state.remote(root).ok_or("Not an SSH library")?;
+        let lib = state.remote(root).ok_or("Not an SSH folder")?;
         lib.set_password(Some(password));
         if let Err(e) = lib.base().and_then(|_| lib.sftp().map(|_| ())) {
             lib.set_password(None);
@@ -407,31 +432,65 @@ pub async fn remote_set_password(app: AppHandle, root: u32, password: String) ->
     .await
 }
 
+/// Open one file: in the folder that shows it, or else on its own.
 #[tauri::command]
-pub async fn open_file_path(app: AppHandle, path: String) -> R<(Root, String)> {
-    blocking(move || open_file_sync(&app, path)).await
+pub async fn open_file_path(app: AppHandle, path: String) -> R<Opened> {
+    blocking(move || {
+        if fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return Err("Not a file".into());
+        }
+        // Only folders are ever asked about.
+        crate::open::open_sync(&app, &path, false)
+    })
+    .await
 }
 
-fn open_file_sync(app: &AppHandle, path: String) -> R<(Root, String)> {
-    let state = app.state::<AppState>();
-    let file_abs = fs::canonicalize(&path).map_err(|_| "File not found".to_string())?;
-    if !file_abs.is_file() {
-        return Err("Not a file".into());
+/// Forget a file that was opened on its own.
+#[tauri::command]
+pub fn close_loose(cache: State<Arc<sheets::SheetCache>>, state: State<AppState>, root: u32) {
+    cache.clear();
+    state.close_loose(root);
+}
+
+/// The files that are open on their own, with their names: for a window that only has the id.
+#[tauri::command]
+pub fn loose_roots(state: State<AppState>) -> Vec<(Root, String)> {
+    state.loose_files()
+}
+
+/// Folders and single files opened lately. Says which local ones are not there now; servers are
+/// not asked.
+#[tauri::command]
+pub async fn recent_places(app: AppHandle) -> R<RecentPlaces> {
+    blocking(move || {
+        let (folders, files) = {
+            let state = app.state::<AppState>();
+            let c = lock(&state.config);
+            (c.recent_folders.clone(), c.recent_files.clone())
+        };
+        Ok(RecentPlaces { folders: places(folders, true), files: places(files, false) })
+    })
+    .await
+}
+
+fn places(list: Vec<RecentFolder>, folders: bool) -> Vec<RecentPlace> {
+    list.into_iter()
+        .map(|r| {
+            let path = std::path::Path::new(&r.path);
+            let there = crate::remote::is_remote(&r.path) || if folders { path.is_dir() } else { path.is_file() };
+            RecentPlace { missing: !there, path: r.path, name: r.name, opened: r.opened }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn forget_recent(state: State<AppState>, path: String) -> R<()> {
+    {
+        let mut c = lock(&state.config);
+        c.recent_folders.retain(|r| r.path != path);
+        c.recent_files.retain(|r| r.path != path);
     }
-    let roots = state.roots();
-    if let Some(found) = find_containing_root(&roots, &file_abs) {
-        return Ok(found);
-    }
-    let parent = file_abs
-        .parent()
-        .filter(|p| p.parent().is_some())
-        .ok_or_else(|| "Cannot open a file directly in the filesystem root".to_string())?;
-    let file_name = file_abs
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| "Invalid file name".to_string())?;
-    let root = add_root_path(app, &state, parent)?;
-    Ok((root, file_name))
+    state.save_config()
 }
 
 /// `forget`: also delete what NoteDeck keeps on this computer about an SSH library's files
@@ -445,10 +504,17 @@ pub fn remove_root(
     forget: bool,
 ) -> R<()> {
     cache.clear(); // its books may belong to this library
+    if state.is_loose(id) {
+        state.close_loose(id);
+        return Ok(());
+    }
     let _ = state.meta_root(id); // makes the library known, so `drop_root` can say where its data is
     let kept = state.drop_root(id);
     {
         let mut c = lock(&state.config);
+        if let Some(r) = c.roots.iter().find(|r| r.id == id).cloned() {
+            note_recent(&mut c.recent_folders, &r.path, &r.name, db::now());
+        }
         c.roots.retain(|r| r.id != id);
         c.mcp_access.retain(|a| a.root != id);
         c.git_auto_sync.retain(|r| *r != id);
@@ -458,13 +524,16 @@ pub fn remove_root(
     sync.wake();
     match kept.filter(|_| forget) {
         Some(dir) if dir.exists() => fsutil::trash(&dir)
-            .map_err(|err| format!("The library was removed, but its notes could not be deleted from {}: {err}", dir.display())),
+            .map_err(|err| format!("The folder was removed, but its notes could not be deleted from {}: {err}", dir.display())),
         _ => Ok(()),
     }
 }
 
 #[tauri::command]
 pub fn rename_root(state: State<AppState>, id: u32, name: String) -> R<()> {
+    if state.is_loose(id) {
+        return Err(ONLY_THIS_FILE.into());
+    }
     if let Some(r) = lock(&state.config).roots.iter_mut().find(|r| r.id == id) {
         r.name = name.trim().to_string();
     }
@@ -479,6 +548,7 @@ pub async fn list_tree(state: State<'_, AppState>, root: u32) -> R<Vec<Node>> {
     match state.loc(root)? {
         Loc::Local(path) => blocking(move || Ok(library::tree(&path, &path, 0))).await,
         Loc::Remote(lib) => blocking(move || lib.tree()).await,
+        Loc::One(..) => Err(ONLY_THIS_FILE.into()),
     }
 }
 
@@ -675,8 +745,8 @@ pub async fn history_restore(
         let restored = keeper.restore(&loc, &path, version, &expected);
         tell_history(&app, &keeper);
         restored?;
-        if let Loc::Local(root) = &loc {
-            cache.invalidate(&crate::state::safe_join(root, &path)?);
+        if !matches!(loc, Loc::Remote(_)) {
+            cache.invalidate(&loc.local_file(&path)?);
         }
         Ok(())
     })
@@ -729,6 +799,7 @@ pub(crate) fn free_name(loc: &Loc, path: &str, suffix: &str) -> R<String> {
     let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
     let name = format!("{stem} ({suffix}){ext}");
     match loc {
+        Loc::One(..) => Err(ONLY_THIS_FILE.into()),
         Loc::Remote(lib) => lib.unique_rel(dir, &name),
         Loc::Local(root) => {
             let free = unique_path(&crate::state::safe_join(root, dir)?, &name);
@@ -902,7 +973,7 @@ pub(crate) fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, pa
     let name = check_name(&new_name)?;
     if let Some(lib) = state.remote(root) {
         if path.trim_matches('/').is_empty() {
-            return Err("Cannot rename library root".into());
+            return Err("Cannot rename the open folder itself".into());
         }
         let new_rel = join_rel(&parent_rel(&path), &name);
         if new_rel == path {
@@ -912,7 +983,7 @@ pub(crate) fn rename_entry_sync(state: &AppState, keeper: &Keeper, root: u32, pa
         return remote_renamed(state, keeper, root, &path, &new_rel);
     }
     let src = state.resolve_entry(root, &path)?;
-    let dst = src.parent().ok_or("Cannot rename library root")?.join(&name);
+    let dst = src.parent().ok_or("Cannot rename the open folder itself")?.join(&name);
     if dst == src {
         return Ok(RenameResult { path, updated_links: 0 });
     }
@@ -943,7 +1014,7 @@ pub async fn move_entry(app: AppHandle, root: u32, path: String, dest_dir: Strin
 
 pub(crate) fn move_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, dest_dir: String) -> R<RenameResult> {
     if path.is_empty() {
-        return Err("Cannot move library root".into());
+        return Err("Cannot move the open folder itself".into());
     }
     if dest_dir == path || dest_dir.starts_with(&format!("{path}/")) {
         return Err("Cannot move a folder into itself".into());
@@ -987,13 +1058,14 @@ pub async fn trash_entry(app: AppHandle, root: u32, path: String) -> R<()> {
 /// `system_trash` disposes of a local file or folder.
 pub(crate) fn trash_entry_sync(state: &AppState, keeper: &Keeper, root: u32, path: String, system_trash: impl Fn(&Path) -> R<()>) -> R<()> {
     if path.is_empty() {
-        return Err("Cannot delete library root".into());
+        return Err("Cannot delete the open folder itself".into());
     }
     let root_path = state.meta_root(root)?;
     let adjacent = state.adjacent_for(root);
     let db = state.db(root)?;
     // The file can come back from the trash, so what the user wrote about it is only set aside.
     let items = match state.loc(root)? {
+        Loc::One(..) => return Err(ONLY_THIS_FILE.into()),
         Loc::Remote(lib) => {
             let items = keep::before_trash(&lock(&db), &path, |p| lib.stamp(p))?;
             let history = keeper.before_trash(&path, |p| lib.stamp(p));
@@ -1439,8 +1511,8 @@ pub async fn write_sheet(
         let saved = write_sheet_sync(&loc, &keeper, &path, &edits, &expected, copy_to);
         tell_history(&app, &keeper);
         let version = saved?;
-        if let (true, Loc::Local(root)) = (in_place, &loc) {
-            cache.invalidate(&crate::state::safe_join(root, &path)?);
+        if in_place && !matches!(loc, Loc::Remote(_)) {
+            cache.invalidate(&loc.local_file(&path)?);
         }
         Ok(version)
     })
@@ -1493,6 +1565,7 @@ pub async fn latex_compile(
     full: bool,
 ) -> R<CompileResult> {
     let loc = state.loc(root)?;
+    loc.check(&path)?;
     let cache_dir = state.cache_dir.clone();
     let engine = lock(&state.config).latex_engine.clone();
     let choices = latex_choices(&state, root);
@@ -1501,7 +1574,7 @@ pub async fn latex_compile(
         if let Loc::Remote(lib) = &loc {
             stage_latex_project(lib, &jobs, &path, Some(&content), &choices, full)?;
         }
-        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        let library_root = latex_root(&jobs, &loc)?;
         latex::compile(
             &jobs,
             latex::CompileRequest {
@@ -1518,6 +1591,13 @@ pub async fn latex_compile(
     .await
 }
 
+/// The canonical folder LaTeX works in: the library, or the folder of a single file.
+fn latex_root(jobs: &latex::LatexJobs, loc: &Loc) -> R<PathBuf> {
+    let dir = loc.work_root().canonicalize().map_err(e)?;
+    jobs.roots.set_shallow(&dir, matches!(loc, Loc::One(..)));
+    Ok(dir)
+}
+
 /// Main files chosen by hand in library `root`.
 pub(crate) fn latex_choices(state: &AppState, root: u32) -> Vec<texroot::Choice> {
     let c = lock(&state.config);
@@ -1529,6 +1609,7 @@ pub(crate) fn latex_choices(state: &AppState, root: u32) -> Vec<texroot::Choice>
 #[tauri::command]
 pub async fn latex_project(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>) -> R<LatexProject> {
     let loc = state.loc(root)?;
+    loc.check(&path)?;
     let cache = state.cache_dir.clone();
     let engine = lock(&state.config).latex_engine.clone();
     let choices = latex_choices(&state, root);
@@ -1537,7 +1618,7 @@ pub async fn latex_project(state: State<'_, AppState>, jobs: State<'_, std::sync
         if let Loc::Remote(lib) = &loc {
             stage_latex_project(lib, &jobs, &path, content.as_deref(), &choices, true)?;
         }
-        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        let library_root = latex_root(&jobs, &loc)?;
         latex::project(&jobs, &library_root, &path, content.as_deref(), &choices, &engine, &cache)
     })
     .await
@@ -1546,6 +1627,10 @@ pub async fn latex_project(state: State<'_, AppState>, jobs: State<'_, std::sync
 /// Choose the main file of the project of `path`: None for automatic, `path` for "this file only".
 #[tauri::command]
 pub async fn latex_set_main(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, main: Option<String>) -> R<()> {
+    // The choice is kept with the folder, and a single file has none.
+    if state.is_loose(root) {
+        return Err(ONLY_THIS_FILE.into());
+    }
     let loc = state.loc(root)?;
     let choices = latex_choices(&state, root);
     let jobs = jobs.inner().clone();
@@ -1565,11 +1650,12 @@ pub async fn latex_set_main(state: State<'_, AppState>, jobs: State<'_, std::syn
 /// Sections and files of the document `path` belongs to.
 #[tauri::command]
 pub async fn latex_outline(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>) -> R<LatexOutline> {
-    let library_root = state.loc(root)?.work_root();
+    let loc = state.loc(root)?;
+    loc.check(&path)?;
     let choices = latex_choices(&state, root);
     let jobs = jobs.inner().clone();
     blocking(move || {
-        let library_root = library_root.canonicalize().map_err(e)?;
+        let library_root = latex_root(&jobs, &loc)?;
         let (index, main) = latex::document_of(&jobs, &library_root, &path, &choices)?;
         Ok(index.outline(&library_root, &main, content.as_deref().map(|c| (path.as_str(), c))))
     })
@@ -1579,11 +1665,12 @@ pub async fn latex_outline(state: State<'_, AppState>, jobs: State<'_, std::sync
 /// Where the `\label` ("ref"), citation ("cite") or included file ("file") `name` is.
 #[tauri::command]
 pub async fn latex_target(state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, path: String, content: Option<String>, kind: String, name: String) -> R<Option<SourceLoc>> {
-    let library_root = state.loc(root)?.work_root();
+    let loc = state.loc(root)?;
+    loc.check(&path)?;
     let choices = latex_choices(&state, root);
     let jobs = jobs.inner().clone();
     blocking(move || {
-        let library_root = library_root.canonicalize().map_err(e)?;
+        let library_root = latex_root(&jobs, &loc)?;
         let (index, main) = latex::document_of(&jobs, &library_root, &path, &choices)?;
         Ok(index.find_target(&library_root, &main, &path, &kind, &name, content.as_deref().map(|c| (path.as_str(), c))))
     })
@@ -1595,10 +1682,13 @@ pub async fn latex_target(state: State<'_, AppState>, jobs: State<'_, std::sync:
 #[tauri::command]
 pub async fn latex_add_include(app: AppHandle, state: State<'_, AppState>, jobs: State<'_, std::sync::Arc<latex::LatexJobs>>, root: u32, main: String, path: String) -> R<SourceLoc> {
     let loc = state.loc(root)?;
+    // Both, before the folder is read.
+    loc.check(&main)?;
+    loc.check(&path)?;
     let jobs = jobs.inner().clone();
     let keeper = keeper(&state, root)?;
     blocking(move || {
-        let library_root = loc.work_root().canonicalize().map_err(e)?;
+        let library_root = latex_root(&jobs, &loc)?;
         let index = jobs.roots.index(&library_root, &main, texroot::Refresh::Changed);
         if index.reached(&main).contains(&path) {
             return Err(format!("{main} already includes this file"));
@@ -1672,6 +1762,7 @@ pub(crate) fn stage_latex_project(lib: &crate::remote::RemoteLib, jobs: &latex::
 #[tauri::command]
 pub async fn latex_aux_files(state: State<'_, AppState>, root: u32, path: String, main: Option<String>) -> R<Vec<String>> {
     let loc = state.loc(root)?;
+    loc.check(&path)?;
     blocking(move || existing_files(&loc, latex::aux_candidates(&path, main.as_deref()))).await
 }
 
@@ -1692,6 +1783,7 @@ pub async fn latex_purge(
         jobs.cancel(j);
     }
     let loc = state.loc(root)?;
+    loc.check(&path)?;
     let cache = state.cache_dir.clone();
     blocking(move || {
         let mut removed = 0u32;
@@ -1707,6 +1799,7 @@ pub async fn latex_purge(
             let gone = match &loc {
                 Loc::Local(root) => local_file_no_link(root, &aux).is_some_and(|p| fs::remove_file(p).is_ok()),
                 Loc::Remote(lib) => lib.remove_file(&aux).is_ok(),
+                Loc::One(..) => false,
             };
             removed += gone as u32;
         }
@@ -1722,6 +1815,8 @@ fn existing_files(loc: &Loc, rels: Vec<String>) -> R<Vec<String>> {
         let exists = match loc {
             Loc::Local(root) => local_file_no_link(root, &rel).is_some(),
             Loc::Remote(lib) => lib.stat(&rel)?.is_some_and(|a| !a.is_dir()),
+            // "Clean" never deletes beside a single file.
+            Loc::One(..) => false,
         };
         if exists {
             found.push(rel);
@@ -1795,7 +1890,7 @@ pub async fn latex_forward(state: State<'_, AppState>, root: u32, job: String, p
     let cache = state.cache_dir.clone();
     let file = match state.loc(root)? {
         Loc::Remote(lib) => lib.staged_path(&path)?,
-        Loc::Local(_) => state.resolve(root, &path)?,
+        Loc::Local(_) | Loc::One(..) => state.resolve(root, &path)?,
     };
     blocking(move || {
         let (main_rel, build_tex, src_dir) = latex::job_meta(&cache, &job).ok_or("Compile the document first")?;
@@ -1813,14 +1908,17 @@ pub async fn latex_forward(state: State<'_, AppState>, root: u32, job: String, p
 #[tauri::command]
 pub async fn latex_inverse(state: State<'_, AppState>, root: u32, job: String, page: u32, x: f64, y: f64) -> R<Option<SourceLoc>> {
     let cache = state.cache_dir.clone();
-    let library_root = state.loc(root)?.work_root();
+    let loc = state.loc(root)?;
+    let library_root = loc.work_root();
     blocking(move || {
         let (main_rel, build_tex, src_dir) = latex::job_meta(&cache, &job).ok_or("Compile the document first")?;
         let main_abs = crate::state::safe_join(&library_root, &main_rel)?;
         let sync = synctex::load(&latex::output_synctex(&cache, &job)?)?;
         let Some((abs, line)) = sync.inverse(page, x, y, &src_dir, &build_tex, &main_abs) else { return Ok(None) };
         let abs = build_tex.parent().and_then(|b| latex::from_build(&abs, b, &src_dir)).unwrap_or(abs);
-        Ok(to_rel(&library_root, &abs).filter(|r| !r.is_empty() && abs.is_file()).map(|path| SourceLoc { path, line }))
+        let found = to_rel(&library_root, &abs).filter(|r| !r.is_empty() && abs.is_file());
+        // A single file is the only one that can be shown.
+        Ok(found.filter(|path| loc.check(path).is_ok()).map(|path| SourceLoc { path, line }))
     })
     .await
 }
@@ -1948,7 +2046,7 @@ pub(crate) fn search_sync(targets: Vec<SearchTarget>, query: &str, opts: finder:
                     .tree()
                     .map(|t| crate::remote::name_matches(&t, &name_terms, usize::MAX))
                     .unwrap_or_default(),
-                None => vec![],
+                Some(Loc::One(..)) | None => vec![],
             };
             names.extend(found.into_iter().filter(|m| visible(root_id, &m.path)).take(NAME_LIMIT).filter(|m| name_fits(&m.name)).map(|m| (root_id, m)));
         }
@@ -2310,6 +2408,13 @@ pub async fn resolve_embed(
             }
         }
         let conn = lock(&db);
+        // Beside a single file only itself and pictures can be embedded.
+        if let Loc::One(..) = loc {
+            let name = target.split('#').next().unwrap_or_default().trim();
+            if state.resolve_shown(root, name).is_err() {
+                return Ok(EmbedContent { kind: "missing".into(), target, fragment, error: Some(ONLY_THIS_FILE.into()), ..Default::default() });
+            }
+        }
         embeds::resolve_embed(&conn, &loc.work_root(), &target, fragment.as_deref())
     })
     .await
@@ -2466,6 +2571,8 @@ pub async fn refresh_latex_tables(
             tell_history(&app, &keeper);
             refreshed
         }
+        // It reads the spreadsheets the document names.
+        Loc::One(..) => Err(ONLY_THIS_FILE.into()),
         Loc::Remote(lib) => blocking(move || {
             // Work on fetched copies of the whole library's spreadsheets, then send the .tex back.
             lib.stage_dir("", 64 * 1024 * 1024, 512 * 1024 * 1024)?;
@@ -2568,7 +2675,7 @@ pub async fn open_tab_window(app: AppHandle, state: State<'_, AppState>, root: u
     // The relay sees all windows of one app as one client: two windows on a file would not
     // sync, and leaving in one would leave for both.
     if state.is_remote(root) {
-        return Err("Files of SSH libraries can't be opened in a separate window".into());
+        return Err("Files of SSH folders can't be opened in a separate window".into());
     }
     state.resolve(root, &path)?;
     let label = format!("tab-{}", SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -2676,7 +2783,7 @@ pub async fn nb_install(
                 .unwrap_or(false)
         });
         if !allowed {
-            return Err("Target environment must be inside a configured library root".into());
+            return Err("Target environment must be inside a folder that is open in NoteDeck".into());
         }
         // Accept either a venv directory (containing pyvenv.cfg) or its python executable.
         if candidate.is_dir() && candidate.join("pyvenv.cfg").is_file() {
@@ -2742,6 +2849,24 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
 mod tests {
     use super::*;
     use crate::history::testing::Kept;
+
+    #[test]
+    fn an_opened_folder_is_noted_and_recents_say_what_is_missing() {
+        let mut c = Config::default();
+        let (a, new) = enter_root(&mut c, "/x/a".into(), 1);
+        assert!(new && a.id == 1 && a.name == "a");
+        enter_root(&mut c, "/x/b".into(), 2);
+        let (again, new) = enter_root(&mut c, "/x/a".into(), 3);
+        assert!(!new && again == a);
+        assert_eq!(c.roots.len(), 2);
+        assert_eq!(c.recent_folders.iter().map(|r| (r.name.as_str(), r.opened)).collect::<Vec<_>>(), [("a", 3), ("b", 2)]);
+
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let recent = |path: &str| RecentFolder { path: path.into(), name: String::new(), opened: 0 };
+        let got = places(vec![recent(&here), recent("/no/such/place"), recent("ssh://me@host/notes")], true);
+        assert_eq!(got.iter().map(|p| p.missing).collect::<Vec<_>>(), [false, true, false]);
+        assert!(places(vec![recent(&here)], false)[0].missing, "a folder is not a recent file");
+    }
 
     #[test]
     fn an_upload_plan_has_hidden_files_and_names_what_it_cannot_send() {

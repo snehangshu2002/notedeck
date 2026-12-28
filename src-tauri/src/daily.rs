@@ -14,7 +14,7 @@ use crate::db;
 use crate::fsutil;
 use crate::history::{History, Keeper, Limits};
 use crate::spool::{Entry, Pending};
-use crate::state::{safe_join, Loc};
+use crate::state::{safe_join, Loc, ONLY_THIS_FILE};
 
 const TEMPLATE_EXTS: &[&str] = &["md", "markdown", "txt", "html", "htm", "tex"];
 const MAX_TEMPLATE_BYTES: usize = 1024 * 1024;
@@ -39,12 +39,12 @@ pub fn stamp(unix: i64) -> Stamp {
 pub fn library(config: &Config) -> Result<&Root, String> {
     match (config.daily_root, config.roots.as_slice()) {
         (0, [only]) => Ok(only),
-        (0, []) => Err("No library for daily notes: add a folder to NoteDeck first".into()),
-        (0, _) => Err("No library chosen for daily notes. Choose one in Settings \u{203a} Daily notes".into()),
+        (0, []) => Err("No folder for daily notes: add a folder to NoteDeck first".into()),
+        (0, _) => Err("No folder chosen for daily notes. Choose one in Settings \u{203a} Daily notes".into()),
         (id, roots) => roots
             .iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| "The library chosen for daily notes was removed. Choose another in Settings \u{203a} Daily notes".into()),
+            .ok_or_else(|| "The folder chosen for daily notes was removed. Choose another in Settings \u{203a} Daily notes".into()),
     }
 }
 
@@ -55,7 +55,7 @@ pub fn template_library(config: &Config) -> Result<&Root, String> {
             .roots
             .iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| "The templates library was removed. Choose another in Settings \u{203a} Daily notes".into()),
+            .ok_or_else(|| "The templates folder was removed. Choose another in Settings \u{203a} Daily notes".into()),
     }
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn open(libs: &Libraries, root: &Root) -> Result<Loc, String> {
     let loc = libs(root)?;
     if let Loc::Local(dir) = &loc {
         if !dir.is_dir() {
-            return Err(format!("The library folder is missing: {}", dir.display()));
+            return Err(format!("The folder is missing: {}", dir.display()));
         }
     }
     Ok(loc)
@@ -103,6 +103,7 @@ pub fn inbox_path(config: &Config) -> Result<String, String> {
 /// windows or processes try at once. True when this call made it.
 pub fn create_new(loc: &Loc, rel: &str, data: &[u8]) -> Result<bool, String> {
     match loc {
+        Loc::One(..) => Err(ONLY_THIS_FILE.into()),
         Loc::Remote(r) => {
             if r.exists(rel)? {
                 return Ok(false);
@@ -231,6 +232,7 @@ pub fn list_templates(config: &Config, libs: &Libraries) -> Result<Vec<Template>
     let loc = open(libs, template_library(config)?)?;
     let mut files = Vec::new(); // relative to the folder
     match &loc {
+        Loc::One(..) => return Err(ONLY_THIS_FILE.into()),
         Loc::Local(root) => {
             let dir = safe_join(root, folder)?;
             for e in walkdir::WalkDir::new(&dir)
@@ -465,7 +467,7 @@ pub(crate) mod tests {
         assert!(l.capture("x").unwrap_err().contains("missing"));
         assert!(!l.lib.exists(), "the library folder must not be made anew");
         l.config.roots.push(Root { id: 2, name: "m".into(), path: l.dir.to_str().unwrap().into() });
-        assert!(l.run(&s)[0].as_ref().unwrap_err().contains("No library chosen"));
+        assert!(l.run(&s)[0].as_ref().unwrap_err().contains("No folder chosen"));
         l.config.daily_root = 9;
         assert!(l.run(&s)[0].as_ref().unwrap_err().contains("removed"));
         l.config.daily_root = 2;

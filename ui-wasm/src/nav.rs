@@ -3,12 +3,12 @@
 //! method on the `Copy` `Store`, so handlers and tasks capture the store by value.
 
 use leptos::prelude::*;
-use notedeck_types::{Config, Meta, Node, Opened, Overview, TabRef};
+use notedeck_types::{Config, Meta, Node, Overview, TabRef};
 use serde::Serialize;
 use serde_json::json;
 use wasm_bindgen::JsValue;
 
-use crate::dialogs::{confirm_box, modal, Btn, ModalSpec};
+use crate::dialogs::{modal, Btn, ModalSpec};
 use crate::state::{key, Current, Hist, MainView, Store, Target};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
 use crate::util::{
@@ -70,6 +70,10 @@ impl Store {
     // ============================================================== loading
 
     pub async fn load_tree(self, root: u32) {
+        // A single file has none (`files.rs`).
+        if self.is_loose(root) {
+            return;
+        }
         let seq = TREE_LOADS.with_borrow_mut(|l| {
             let n = l.entry(root).or_default();
             n.0 += 1;
@@ -105,7 +109,7 @@ impl Store {
     }
 
     /// Load the tree of a library of the settings that has not been read yet.
-    async fn need_tree(self, root: u32) {
+    pub(crate) async fn need_tree(self, root: u32) {
         let unread = !self.trees.with_untracked(|t| t.contains_key(&root))
             && self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root));
         if unread {
@@ -148,43 +152,13 @@ impl Store {
         any
     }
 
-    async fn open_outside(self, path: &str) -> Result<bool, String> {
-        let mut got = invoke::<_, Opened>("open_path", &json!({"path": path, "sure": false})).await?;
-        if !got.ask.is_empty() {
-            let text = format!(
-                "NoteDeck opens files as part of a library, so everything in \u{201c}{}\u{201d} would be indexed. That can take long. Moving your notes to a folder of their own is usually better.",
-                got.ask
-            );
-            if !confirm_box("Add this large folder?", &text, "Add folder", false).await {
-                return Ok(false);
-            }
-            got = invoke("open_path", &json!({"path": path, "sure": true})).await?;
-        }
-        let root = got.root.id;
-        if got.added {
-            self.refresh_all().await;
-            toast(format!("Added library \u{201c}{}\u{201d} \u{2014} indexing in the background", got.root.name), "info");
-        } else {
-            self.need_tree(root).await;
-            if self.node_info(root, &got.path).is_none() {
-                self.load_tree(root).await; // made a moment ago
-            }
-        }
-        self.reveal_in_tree(root, &got.path);
-        if !got.is_dir {
-            self.pin_tab(root, &got.path);
-        }
-        self.open_entry(root, &got.path, None).await;
-        Ok(true)
-    }
-
     pub async fn refresh_all(self) {
         match invoke::<_, Config>("get_config", &NoArgs {}).await {
             Ok(cfg) => {
                 let ids: Vec<u32> = cfg.roots.iter().map(|r| r.id).collect();
                 self.config.set(cfg);
                 // Drop trees of libraries that no longer exist.
-                self.trees.update(|t| t.retain(|id, _| ids.contains(id)));
+                self.trees.update(|t| t.retain(|id, _| ids.contains(id) || self.is_loose(*id)));
                 for id in ids {
                     self.load_tree(id).await;
                 }
@@ -235,9 +209,15 @@ impl Store {
         }
         // A window made for one tab shows just that; the saved tabs belong to the main window.
         if let Some(t) = window {
+            // A single file is known to the backend only; after a reload it may be gone.
+            let there = !self.is_loose(t.root) || self.ensure_loose(t.root).await;
             if still_wanted(ask) {
-                self.reveal_in_tree(t.root, &t.path);
-                self.open_entry(t.root, &t.path, None).await;
+                if there {
+                    self.reveal_in_tree(t.root, &t.path);
+                    self.open_entry(t.root, &t.path, None).await;
+                } else {
+                    self.show_home();
+                }
             }
             self.finish_loading(early.unwrap_or_else(|| self.load_other_trees(first))).await;
             return;
@@ -390,6 +370,7 @@ impl Store {
             }
         }
         self.bind_os_drop().await;
+        self.bind_menu_commands().await;
     }
 
     pub fn on_library_changed(self, root: u32) {
@@ -550,7 +531,9 @@ impl Store {
         }
         self.persist_timer.with_value(|t| {
             t.set(250, move || {
-                let tabs = self.tabs.get_untracked();
+                // Single files are not saved: their ids only last while NoteDeck runs.
+                let mut tabs = self.tabs.get_untracked();
+                tabs.retain(|t| !self.is_loose(t.root));
                 let full: Vec<_> = tabs
                     .iter()
                     .map(|t| json!({"root": t.root, "path": t.path, "kind": t.kind, "isDir": t.is_dir}))
@@ -570,7 +553,7 @@ impl Store {
 
     /// The file to reopen at the next start (main window only).
     pub fn remember_last(self, root: u32, path: &str) {
-        if crate::tauri::window_target().is_none() {
+        if crate::tauri::window_target().is_none() && !self.is_loose(root) {
             storage_set("last", &json!({"root": root, "path": path}).to_string());
         }
     }
@@ -617,7 +600,8 @@ impl Store {
     /// folder); without one it goes right of the tab at `after`.
     fn ensure_tab(self, t: &Target, after: Option<usize>) {
         let k = key(t.root, &t.path);
-        let pin = self.pin_wish.with_value(|w| w.as_ref() == Some(&k));
+        // A single file never gives its tab up to another: it could not be got back.
+        let pin = self.is_loose(t.root) || self.pin_wish.with_value(|w| w.as_ref() == Some(&k));
         self.pin_wish.set_value(None);
         let mut previews = self.preview_tabs.get_untracked();
         self.tabs.update(|tabs| {
@@ -704,10 +688,12 @@ impl Store {
         self.tabs.update(|v| {
             v.remove(idx);
         });
+        let root = t.root;
         self.tabs_closed(vec![(idx, t)]);
         if is_active {
             self.show_tab_or_home(idx).await;
         }
+        self.release_loose(vec![root]).await;
     }
 
     /// Show the tab now at `idx` (or the last one); Home when there is none.
@@ -789,7 +775,11 @@ impl Store {
             Hist::Entry(t) => {
                 self.reveal_in_tree(t.root, &t.path);
                 self.open_entry(t.root, &t.path, None).await;
-                self.is_current(t.root, &t.path)
+                // A single file that had been closed comes back under a new id.
+                match self.history.with_untracked(|h| h.get(next as usize).cloned()) {
+                    Some(Hist::Entry(t)) => self.is_current(t.root, &t.path),
+                    _ => false,
+                }
             }
         };
         if !arrived {
@@ -923,6 +913,15 @@ impl Store {
         if crate::versions::restoring() {
             return; // the open editor is about to be reloaded
         }
+        // A single file whose last tab was closed is asked for again first.
+        let closed = self.loose.with_untracked(|l| l.get(&root).is_some_and(|f| f.closed));
+        let reopened = if closed { self.reopen_loose(root).await } else { None };
+        if closed && reopened.is_none() {
+            // It is gone: no tab for it.
+            self.tabs.update(|t| t.retain(|x| x.root != root));
+            return;
+        }
+        let (root, path) = reopened.as_ref().map_or((root, path), |(r, p)| (*r, p.as_str()));
         // A newer call wins over one that is still waiting.
         let ask = new_ask();
         // Already open: clicking its row or tab again must not reload it.
@@ -1001,7 +1000,12 @@ impl Store {
         let Some(Current::Entry { root, path, kind, .. }) = self.current.get_untracked() else { return };
         let node = self.node_info(root, &path);
         let size = node.as_ref().map_or(0, |n| n.size);
-        let mut text = format!("{} \u{b7} {}", kind_label(&kind), if size == 0 { "Empty".into() } else { fmt_size(size) });
+        // The size of a single file is not known.
+        let mut text = if self.is_loose(root) {
+            kind_label(&kind).to_string()
+        } else {
+            format!("{} \u{b7} {}", kind_label(&kind), if size == 0 { "Empty".into() } else { fmt_size(size) })
+        };
         if let Some(when) = node.as_ref().map(|n| n.modified).filter(|m| *m > 0).map(crate::util::fmt_when) {
             text.push_str(&format!(" \u{b7} Modified {when}"));
         }
@@ -1263,10 +1267,11 @@ impl Store {
         matches!(self.current.get_untracked(), Some(Current::Entry { is_dir: false, .. }))
     }
 
-    /// Where drops, Ctrl+N and imports go: the open folder / the open file's folder / the first library.
+    /// Where drops, new files and copies go: the open folder / the open file's folder / the first
+    /// open folder. None when no folder is open.
     pub fn drop_target(self) -> Option<(u32, String)> {
         match self.current.get_untracked() {
-            Some(Current::Entry { root, path, is_dir, .. }) => {
+            Some(Current::Entry { root, path, is_dir, .. }) if !self.is_loose(root) => {
                 Some((root, if is_dir { path } else { crate::util::parent_path(&path).to_string() }))
             }
             _ => self.config.with_untracked(|c| c.roots.first().map(|r| (r.id, String::new()))),

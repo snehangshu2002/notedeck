@@ -11,7 +11,8 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::library::{is_hidden, is_ignored_dir};
 use crate::spool::{self, OpenAsk};
-use crate::state::{to_rel, AppDirs, AppState};
+use crate::state::{lock, to_rel, AppDirs, AppState};
+use notedeck_types::note_recent;
 
 type R<T> = Result<T, String>;
 
@@ -182,30 +183,52 @@ fn is_broad(dir: &Path, home: Option<&Path>) -> bool {
     dir.parent().is_none() || home.is_some_and(|h| h.starts_with(dir))
 }
 
-/// Open a folder or file from outside. A folder that no library shows becomes one, and so does the
-/// folder of a file. `sure`: also a very large one, after asking.
+/// The folder to ask about before it is opened: a very large one that isn't a library yet.
+pub(crate) fn must_ask(roots: &[notedeck_types::Root], abs: &Path, sure: bool, home: Option<&Path>) -> Option<String> {
+    let new = abs.is_dir() && !roots.iter().any(|r| Path::new(&r.path) == abs);
+    (!sure && new && is_broad(abs, home)).then(|| abs.display().to_string())
+}
+
+/// What `abs` (canonical) is opened as. `None`: a folder that has to become a library first. A file
+/// that no library shows is opened on its own, without its folder.
+fn place(state: &AppState, abs: &Path, sure: bool, home: Option<&Path>) -> R<Option<Opened>> {
+    let is_dir = abs.is_dir();
+    let roots = state.roots();
+    if let Some((root, path)) = shown_in(&roots, abs, is_dir) {
+        return Ok(Some(Opened { root, path, is_dir, ..Default::default() }));
+    }
+    if is_dir {
+        return Ok(must_ask(&roots, abs, sure, home).map(|ask| Opened { ask, is_dir, ..Default::default() }));
+    }
+    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if is_hidden(&name) {
+        return Err(format!("NoteDeck does not show hidden files: {name}"));
+    }
+    let dir = abs.parent().ok_or("This file is in no folder")?;
+    let root = state.add_loose(dir, &name);
+    note_recent(&mut lock(&state.config).recent_files, &abs.to_string_lossy(), &name, crate::db::now());
+    Ok(Some(Opened { root, path: name, loose: true, ..Default::default() }))
+}
+
+/// Open a folder or file from outside. A folder that no library shows becomes one; a file that none
+/// shows is opened on its own. `sure`: also a very large folder, after asking.
 #[tauri::command]
 pub async fn open_path(app: AppHandle, path: String, sure: bool) -> R<Opened> {
     tauri::async_runtime::spawn_blocking(move || open_sync(&app, &path, sure)).await.map_err(|e| e.to_string())?
 }
 
-fn open_sync(app: &AppHandle, path: &str, sure: bool) -> R<Opened> {
+pub(crate) fn open_sync(app: &AppHandle, path: &str, sure: bool) -> R<Opened> {
     let state = app.state::<AppState>();
     let abs = std::fs::canonicalize(path).map_err(|_| format!("Not found: {path}"))?;
-    let is_dir = abs.is_dir();
-    if let Some((root, path)) = shown_in(&state.roots(), &abs, is_dir) {
-        return Ok(Opened { root, path, is_dir, ..Default::default() });
+    if let Some(opened) = place(&state, &abs, sure, dirs::home_dir().as_deref())? {
+        if opened.loose {
+            // Only the list of recent files changed.
+            state.save_config()?;
+        }
+        return Ok(opened);
     }
-    let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if !is_dir && is_hidden(&name) {
-        return Err(format!("NoteDeck does not show hidden files: {name}"));
-    }
-    let dir = if is_dir { abs.as_path() } else { abs.parent().ok_or("This file is in no folder")? };
-    if !sure && is_broad(dir, dirs::home_dir().as_deref()) {
-        return Ok(Opened { ask: dir.display().to_string(), ..Default::default() });
-    }
-    let root = crate::commands::add_root_path(app, &state, dir)?;
-    Ok(Opened { root, path: if is_dir { String::new() } else { name }, is_dir, added: true, ..Default::default() })
+    let root = crate::commands::add_root_path(app, &state, &abs)?;
+    Ok(Opened { root, is_dir: true, added: true, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -293,6 +316,67 @@ mod tests {
         assert_eq!(found("lib/.env", false), None);
         assert_eq!(found("other", true), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_opened_on_its_own_and_stays_out_of_the_settings() {
+        let d = temp_dir("open-loose").canonicalize().unwrap();
+        for p in ["lib", "other/sub"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        for p in ["lib/in.md", "other/a.md", "other/b.md", "other/.env"] {
+            std::fs::write(d.join(p), "x").unwrap();
+        }
+        let state = AppState::for_test(&d, &[&d.join("lib")]);
+        let open = |p: &str| place(&state, &d.join(p), false, None).map(|o| o.unwrap());
+
+        let a = open("other/a.md").unwrap();
+        assert!(a.loose && !a.added && !a.is_dir && a.root.is_loose());
+        assert_eq!((a.path.as_str(), a.root.name.as_str()), ("a.md", "other"));
+        assert_eq!(Path::new(&a.root.path), d.join("other"));
+        assert_eq!(open("other/a.md").unwrap().root, a.root, "the same file, the same id");
+        assert_ne!(open("other/b.md").unwrap().root.id, a.root.id);
+        assert_eq!(state.roots().len(), 1, "no library was added");
+        assert!(open("other/.env").unwrap_err().contains("hidden"));
+        let inside = open("lib/in.md").unwrap();
+        assert!(!inside.loose && inside.root.id == 1);
+        {
+            let c = lock(&state.config);
+            let recent: Vec<&str> = c.recent_files.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(recent, ["b.md", "a.md"]);
+        }
+
+        // Neither the file's folder nor a tab of it is saved.
+        lock(&state.config).open_tabs = vec![
+            notedeck_types::TabRef { root: a.root.id, path: "a.md".into(), preview: false },
+            notedeck_types::TabRef { root: 1, path: "in.md".into(), preview: false },
+        ];
+        state.save_config().unwrap();
+        let saved: notedeck_types::Config = serde_json::from_slice(&std::fs::read(d.join("config.json")).unwrap()).unwrap();
+        assert_eq!(saved.roots.len(), 1);
+        assert_eq!(saved.open_tabs.iter().map(|t| t.root).collect::<Vec<_>>(), [1]);
+
+        // Once its folder is a library, the file is opened there.
+        lock(&state.config).roots.push(Root { id: 2, name: "other".into(), path: d.join("other").to_string_lossy().into_owned() });
+        let again = open("other/a.md").unwrap();
+        assert!(!again.loose && again.root.id == 2);
+        state.close_loose(a.root.id);
+        assert!(state.root_string(a.root.id).is_err());
+        drop(state);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_broad_folder_is_asked_about_before_it_is_new() {
+        let home = temp_dir("open-ask").canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("Notes")).unwrap();
+        let ask = |roots: &[Root], p: &Path, sure| must_ask(roots, p, sure, Some(&home));
+        assert_eq!(ask(&[], &home, false), Some(home.display().to_string()));
+        assert_eq!(ask(&[], &home, true), None);
+        assert_eq!(ask(&[], &home.join("Notes"), false), None);
+        let open = [Root { id: 1, name: String::new(), path: home.to_string_lossy().into_owned() }];
+        assert_eq!(ask(&open, &home, false), None, "it is open already");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

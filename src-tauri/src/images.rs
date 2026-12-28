@@ -203,6 +203,7 @@ pub fn store(loc: &Loc, note: &str, name: &str, bytes: &[u8], beside: bool) -> R
     let stored = match loc {
         Loc::Local(root) => store_local(root, &dir, &name, bytes)?,
         Loc::Remote(lib) => store_remote(lib, &dir, &name, bytes)?,
+        Loc::One(..) => return Err(crate::state::ONLY_THIS_FILE.into()),
     };
     let rel = if sub.is_empty() { stored } else { format!("{sub}/{stored}") };
     Ok(mdlinks::encode_path(&rel))

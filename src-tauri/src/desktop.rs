@@ -463,7 +463,7 @@ pub async fn daily_create(app: AppHandle, root: u32, parent: String, name: Strin
     blocking(move || {
         let name = check_name(&name)?;
         with_libs(&app, |c, libs| {
-            let root = c.roots.iter().find(|r| r.id == root).ok_or("Unknown library")?;
+            let root = c.roots.iter().find(|r| r.id == root).ok_or("This folder is no longer open")?;
             daily::create_from_template(c, libs, root, &parent, &name, &template, &daily::stamp(db::now()))
         })
     })
@@ -473,9 +473,9 @@ pub async fn daily_create(app: AppHandle, root: u32, parent: String, name: Strin
 fn set_setting(c: &mut Config, key: &str, value: &str) -> R<()> {
     let value = value.trim();
     let library = |c: &Config| -> R<u32> {
-        let id: u32 = value.parse().map_err(|_| "Unknown library")?;
+        let id: u32 = value.parse().map_err(|_| "This folder is no longer open")?;
         if id != 0 && !c.roots.iter().any(|r| r.id == id) {
-            return Err("Unknown library".into());
+            return Err("This folder is no longer open".into());
         }
         Ok(id)
     };

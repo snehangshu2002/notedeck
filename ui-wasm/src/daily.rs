@@ -122,7 +122,7 @@ async fn choose_library(store: Store) -> bool {
         return false;
     }
     let mut spec = ModalSpec::new("Where do daily notes go?");
-    spec.message = "Quick capture uses this library too. It can be changed in Settings.".into();
+    spec.message = "Quick capture uses this folder too. It can be changed in Settings.".into();
     spec.choices = roots.iter().map(|r| Choice { label: r.name.clone(), hint: String::new(), value: r.id.to_string() }).collect();
     spec.buttons = vec![Btn::cancel()];
     match modal(spec).await {
@@ -402,12 +402,12 @@ pub fn DailyPage() -> impl IntoView {
     };
     let template_options = Signal::derive(move || template_choices("None", templates.get(), store.config.with(|c| c.daily_template.clone())));
     view! {
-        <SelectSetting label="Library" hint="Daily notes and the inbox are in this library." key="dailyRoot"
+        <SelectSetting label="Folder" hint="Daily notes and the inbox are in this folder." key="dailyRoot"
             value=|c| c.daily_root.to_string() options=libraries("Not chosen (the only one)")/>
-        <TextSetting label="Folder" hint="Folder of the daily notes. Empty: the top of the library." key="dailyFolder" value=|c| c.daily_folder.clone()/>
+        <TextSetting label="Daily notes subfolder" hint="Subfolder of the daily notes. Empty: the top of the folder." key="dailyFolder" value=|c| c.daily_folder.clone()/>
         <TextSetting label="File name" hint="YYYY, MM, DD, ddd, dddd, MMM, MMMM and - _ . , ( ) /" key="dailyFormat" value=|c| c.daily_format.clone()/>
         <h4>"Templates"</h4>
-        <SelectSetting label="Templates library" hint="Where the templates folder is." key="templateRoot"
+        <SelectSetting label="Templates are in" hint="The open folder that has the templates subfolder." key="templateRoot"
             value=|c| c.template_root.to_string() options=libraries("Same as daily notes")/>
         <TextSetting label="Templates folder" hint="Its files can be used for new notes. {{date}}, {{time}}, {{title}} and {{cursor}} are filled in."
             key="templateFolder" value=|c| c.template_folder.clone()/>
@@ -424,7 +424,7 @@ pub fn DailyPage() -> impl IntoView {
                 }),
             )}
         </SetRow>
-        <TextSetting label="Inbox file" hint="A .md or .txt file in the daily notes library." key="inboxFile" value=|c| c.inbox_file.clone()/>
+        <TextSetting label="Inbox file" hint="A .md or .txt file in the folder of the daily notes." key="inboxFile" value=|c| c.inbox_file.clone()/>
         <h4>"Task reminder"</h4>
         <SetRow label="Daily task summary" hint="One desktop notification with the tasks that are due today or overdue, while NoteDeck is running.">
             {switch(store, "taskSummary", "Daily task summary", |c| c.task_summary)}
@@ -475,7 +475,7 @@ pub fn MeetingSettings() -> impl IntoView {
     });
     view! {
         <h4>"Meeting notes"</h4>
-        <TextSetting label="Folder" hint="Folder of new meeting notes, in the daily notes library. Empty: the top of the library. A meeting note holds the guests\u{2019} names or emails and the calendar\u{2019}s ID, so take care with a shared folder."
+        <TextSetting label="Meeting notes subfolder" hint="Subfolder of new meeting notes, in the folder of the daily notes. Empty: the top of that folder. A meeting note holds the guests\u{2019} names or emails and the calendar\u{2019}s ID, so take care with a shared folder."
             key="meetingFolder" value=|c| c.meeting_folder.clone()/>
         <SelectSetting label="Template" hint="A Markdown template can use {{title}}, {{date}}, {{start}}, {{end}}, {{location}}, {{attendees}} and {{event_link}}."
             key="meetingTemplate" value=|c| c.meeting_template.clone() options=options/>
@@ -522,13 +522,13 @@ fn TestReminder() -> impl IntoView {
     }
 }
 
-/// Entries of the New note dialog for the templates: (kind value, label).
+/// Entries of the New File dialog for the templates: (kind value, label).
 pub async fn template_kinds() -> Vec<(String, String)> {
     let list = invoke::<_, Vec<Template>>("daily_templates", &NoArgs {}).await.unwrap_or_default();
     list.into_iter().map(|t| (format!("tpl:{}", t.path), format!("Template: {}", t.name))).collect()
 }
 
-/// What the New note dialog does for one of `template_kinds`.
+/// What the New File dialog does for one of `template_kinds`.
 pub async fn create_from_template(root: u32, parent: &str, name: &str, template: &str) -> Result<String, String> {
     let args = json!({ "root": root, "parent": parent, "name": name, "template": template });
     let note = invoke::<_, NoteRef>("daily_create", &args).await?;

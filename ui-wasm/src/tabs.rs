@@ -6,6 +6,8 @@ use wasm_bindgen::JsCast;
 
 use notedeck_types::Node;
 
+use notedeck_types::shortcuts::names;
+
 use crate::dialogs::{modal, Btn, CtxItem, Field, ModalSpec};
 use crate::state::{key, use_store, Store, Target};
 use crate::util::{
@@ -33,10 +35,12 @@ async fn close_where(store: Store, keep: impl Fn(usize) -> bool, next: usize) {
     store.tabs.set(kept);
     // Reopening starts with the last one: put them back from left to right.
     closed.reverse();
+    let roots: Vec<u32> = closed.iter().map(|(_, t)| t.root).collect();
     store.tabs_closed(closed);
     if closing_active {
         store.show_tab_or_home(next).await;
     }
+    store.release_loose(roots).await;
 }
 
 fn reorder(store: Store, from: usize, to: usize) {
@@ -96,11 +100,11 @@ fn folders(nodes: &[Node], skip: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Move the file or folder itself, chosen from a list of the libraries' folders.
+/// Move the file or folder itself, chosen from a list of the open folders.
 async fn move_to_folder(store: Store, t: Target) {
     let here = t.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let mut roots: Vec<u32> = store.config.with_untracked(|c| c.roots.iter().map(|r| r.id).collect());
-    roots.sort_by_key(|r| *r != t.root); // this library first
+    roots.sort_by_key(|r| *r != t.root); // this folder first
     let mut dests: Vec<(u32, String)> = Vec::new();
     for r in roots {
         let mut dirs = vec![String::new()];
@@ -201,7 +205,11 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
 
     items.push(CtxItem::sep());
     // The library itself (empty path) is renamed from the sidebar.
-    if !t.path.is_empty() {
+    let loose = store.is_loose(t.root);
+    if loose {
+        let root = t.root;
+        items.push(CtxItem::new(names::OPEN_ITS_FOLDER, "folderOpen", move || spawn(async move { store.open_its_folder(root).await })));
+    } else if !t.path.is_empty() {
         let (root, p) = (t.root, t.path.clone());
         items.push(CtxItem::new("Rename\u{2026}", "edit", move || {
             let p = p.clone();
@@ -239,7 +247,7 @@ fn open_tab_menu(store: Store, ev: web_sys::MouseEvent, idx: usize, t: Target) {
         }
         items.push(CtxItem::submenu("Reorder", "list", sub));
     }
-    if !t.path.is_empty() {
+    if !t.path.is_empty() && !loose {
         let t = t.clone();
         items.push(CtxItem::new("Move to folder\u{2026}", "folder", move || {
             let t = t.clone();
@@ -528,7 +536,11 @@ pub fn TabBar() -> impl IntoView {
                         let title = move || {
                             store.config.track();
                             let rname = store.root_name(root);
-                            let mut s = if path.is_empty() { rname } else { format!("{rname} / {path}") };
+                            let mut s = match store.loose_path(root) {
+                                Some(full) => full,
+                                None if path.is_empty() => rname,
+                                None => format!("{rname} / {path}"),
+                            };
                             if gone.get() {
                                 s.push_str("\nDeleted or moved");
                             } else if preview.get() {

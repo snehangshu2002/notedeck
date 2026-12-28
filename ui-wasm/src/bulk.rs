@@ -316,9 +316,9 @@ pub fn BulkPanel() -> impl IntoView {
         }
         let Some(s) = shown.get() else {
             let about = if tags.get() {
-                "Renames the tag in Markdown front matter, in #tags in the text and in tags added in the app. Tags under it (#old/draft) follow. A # in code, links, headings, HTML or math is left alone. Nothing changes until you press the button below. Libraries opened over SSH are not included."
+                "Renames the tag in Markdown front matter, in #tags in the text and in tags added in the app. Tags under it (#old/draft) follow. A # in code, links, headings, HTML or math is left alone. Nothing changes until you press the button below. Folders opened over SSH are not included."
             } else {
-                "Plain text is found in Markdown, HTML, LaTeX and text files. Nothing changes until you press Replace. Libraries opened over SSH are not included, nor are companion notes."
+                "Plain text is found in Markdown, HTML, LaTeX and text files. Nothing changes until you press Replace. Folders opened over SSH are not included, nor are companion notes."
             };
             return view! { <p class="bulk-note">{about}</p> }.into_any();
         };
@@ -372,8 +372,8 @@ pub fn BulkPanel() -> impl IntoView {
                                 on:change=move |ev| { match_case.set(event_target_checked(&ev)); stale(); }/>"Match case"</label>
                             <label hidden=move || tags.get()><input type="checkbox" disabled=move || busy.get() prop:checked=move || whole_word.get()
                                 on:change=move |ev| { whole_word.set(event_target_checked(&ev)); stale(); }/>"Whole word"</label>
-                            <select aria-label="Library" disabled=move || busy.get() on:change=move |ev| { library.set(event_target_value(&ev).parse().ok()); stale(); }>
-                                <option value="">"All libraries"</option>
+                            <select aria-label="Folder" disabled=move || busy.get() on:change=move |ev| { library.set(event_target_value(&ev).parse().ok()); stale(); }>
+                                <option value="">"All folders"</option>
                                 {move || store.config.with(|c| c.roots.clone()).into_iter()
                                     .map(|r| view! { <option value=r.id.to_string() selected=library.get_untracked() == Some(r.id)>{r.name}</option> })
                                     .collect_view()}

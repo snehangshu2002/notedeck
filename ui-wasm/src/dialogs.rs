@@ -139,6 +139,8 @@ pub struct ModalRow {
     pub label: String,
     pub hint: String,
     pub actions: Vec<Btn>,
+    /// Greyed: what it names is not there.
+    pub dim: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -874,7 +876,7 @@ fn ModalView(state: ModalState) -> impl IntoView {
         view! {
             <div class="modal-rows">
                 {spec.rows.iter().cloned().map(|row| view! {
-                    <div class="draft-row">
+                    <div class="draft-row" class:dim=row.dim>
                         <div>{row.label}<small>{row.hint}</small></div>
                         {row.actions.into_iter().map(|b| {
                             let b2 = b.clone();

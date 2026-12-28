@@ -4,12 +4,14 @@
 use std::cmp::Ordering;
 
 use leptos::prelude::*;
+use notedeck_types::shortcuts::names;
 use notedeck_types::Node;
 use serde_json::json;
 
 use crate::folder_views::{FolderDbView, FolderMode, FolderModeBar};
 use crate::actions::{without_build_files, Shown};
-use crate::sidebar::{count_files, drag_pointerdown, row_target};
+use crate::files::dots;
+use crate::sidebar::{count_files, drag_pointerdown, row_target, OpenButtons};
 use crate::state::{key, use_store, Current, SortCol, Store};
 use notedeck_types::Entry;
 use crate::tauri::invoke;
@@ -339,7 +341,7 @@ struct OpenFolder {
     entries: Vec<FlEntry>,
 }
 
-/// The open folder (or library root).
+/// The open folder (also the top of a tree).
 #[component]
 pub fn FolderView() -> impl IntoView {
     let store = use_store();
@@ -383,15 +385,14 @@ pub fn FolderView() -> impl IntoView {
         Some(n) => {
             let (root, path, entries) = (n.root, n.path.clone(), n.entries.clone());
             if entries.is_empty() {
-                let (p3, p4) = (path.clone(), path);
+                let p3 = path;
                 view! {
                     <div class="empty-state">
                         <div class="big-icon">{icon_view("folderOpen", "")}</div>
                         <h2>{format!("{} is empty", n.name)}</h2>
-                        <p class="muted">"Create a note here, or drag files in from your file manager."</p>
+                        <p class="muted">"Create a file here, or drag files in from your file manager."</p>
                         <div class="row-btns">
-                            <button class="btn primary" on:click=move |_| { let p = p3.clone(); spawn(async move { store.new_note(root, &p).await }) }>{icon_view("plus", "")}" New note"</button>
-                            <button class="btn" on:click=move |_| { let p = p4.clone(); spawn(async move { store.import_dialog(root, &p).await }) }>{icon_view("import", "")}" Import files"</button>
+                            <button class="btn primary" on:click=move |_| { let p = p3.clone(); spawn(async move { store.new_note(root, &p).await }) }>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
                         </div>
                     </div>
                 }
@@ -405,7 +406,7 @@ pub fn FolderView() -> impl IntoView {
     }
 }
 
-/// Files with a tag, across libraries.
+/// Files with a tag, across folders.
 #[component]
 pub fn TagView(tag: String) -> impl IntoView {
     let store = use_store();
@@ -479,14 +480,9 @@ pub fn Home() -> impl IntoView {
                 <div class="empty-state welcome">
                     <img src="icon.png" class="welcome-logo" alt=""/>
                     <h1>"Welcome to NoteDeck"</h1>
-                    <p class="muted">"Pick the folder where you keep your notes. NoteDeck shows its files and subfolders and opens Markdown, LaTeX, PDF, Word, Excel, PowerPoint, notebooks, HTML and code. Everything stays on your computer."</p>
-                    <button class="btn primary big" id="welcome-add" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}" Choose your notes folder"</button>
-                    <div class="row-btns">
-                        <button class="btn small" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}" Open a file\u{2026}"</button>
-                        <button class="btn small" on:click=move |_| store.show_ssh_panel()>{icon_view("server", "")}" Open over SSH\u{2026}"</button>
-                        <button class="btn small" on:click=move |_| spawn(async move { store.join_shared().await })>{icon_view("import", "")}" Join shared folder\u{2026}"</button>
-                    </div>
-                    <p class="muted small">"You can also drag a folder onto this window."</p>
+                    <p class="muted">"Open the folder where you keep your notes. NoteDeck shows its files and subfolders and opens Markdown, LaTeX, PDF, Word, Excel, PowerPoint, notebooks, HTML and code. Everything stays on your computer."</p>
+                    <OpenButtons place="welcome"/>
+                    <p class="muted small">"You can also drag a folder or a file onto this window."</p>
                 </div>
             }
             .into_any();
@@ -496,14 +492,10 @@ pub fn Home() -> impl IntoView {
         view! {
             <div class="home">
                 <div class="home-actions">
-                    <button class="btn primary" on:click=move |_| {
-                        if let Some((root, dir)) = store.drop_target() {
-                            spawn(async move { store.new_note(root, &dir).await });
-                        }
-                    }>{icon_view("plus", "")}"New note"</button>
+                    <button class="btn primary" on:click=move |_| store.new_file_here()>{icon_view("filePlus", "")}{dots(names::NEW_FILE)}</button>
                     <button class="btn" on:click=move |_| store.open_search()>{icon_view("search", "")}"Search"{move || store.key_of("search").map(|k| view! { <kbd>{k.replace('+', " ")}</kbd> })}</button>
-                    <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}"Open file\u{2026}"</button>
-                    <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}"Add library\u{2026}"</button>
+                    <button class="btn" on:click=move |_| spawn(async move { store.open_file().await })>{icon_view("file", "")}{dots(names::OPEN_FILE)}</button>
+                    <button class="btn" on:click=move |_| spawn(async move { store.add_root().await })>{icon_view("folderOpen", "")}{dots(names::OPEN_FOLDER)}</button>
                 </div>
                 <section on:contextmenu=move |ev| menu(ev, store.overview.with_untracked(|o| o.recent.clone()))>
                     <h2>"Continue where you left off"</h2>
@@ -537,9 +529,9 @@ pub fn Missing() -> impl IntoView {
         let name = crate::util::base_name(&t.path).to_string();
         let gone = untrack(|| store.is_gone(t.root, &t.path));
         let (title, text) = if gone {
-            (format!("\u{201c}{name}\u{201d} was moved or deleted"), "It is no longer in the library. If it comes back, it opens here again.".to_string())
+            (format!("\u{201c}{name}\u{201d} was moved or deleted"), "It is no longer in the folder. If it comes back, it opens here again.".to_string())
         } else {
-            (format!("\u{201c}{name}\u{201d} is not available"), format!("The library \u{201c}{}\u{201d} is not connected.", store.root_name(t.root)))
+            (format!("\u{201c}{name}\u{201d} is not available"), format!("The folder \u{201c}{}\u{201d} is not connected.", store.root_name(t.root)))
         };
         let close = {
             let t = t.clone();

@@ -2,6 +2,18 @@
 
 What changed in each version of NoteDeck, newest first.
 
+## Unreleased
+
+### Opening files and folders
+
+- **One File menu** at the top left: New File, New Folder, Open File, Open Folder, Open Recent, Connect over SSH, Join Shared Folder and Manage Folders. NoteDeck says "folder" where it said "library".
+- **Open File opens only that file.** Its folder is not added or indexed; **Open its folder** brings the rest.
+- **Open Recent** also lists folders you have closed.
+- **Close Folder** replaces "Remove from NoteDeck". Files on disk are not deleted.
+- **Import** is now **Copy files here** in a folder's menu. Dragging files in works as before.
+- With no folder open, dropped folders and files are opened.
+- A very large folder is always asked about before it is added.
+
 ## 0.4.1 (2026-12-24)
 
 Everything new since 0.3.1. Version 0.4.0 had the same features, but apt could not find its package.

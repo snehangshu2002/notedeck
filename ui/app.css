@@ -1869,7 +1869,8 @@ button.sort-col.active { color: var(--fg); }
 .row-btns { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .home { max-width: 720px; margin: 0 auto; padding: 40px 32px 48px; container-type: inline-size; }
 .home-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 32px; }
-.home-actions .btn { gap: 6px; }
+.home-actions .btn, .row-btns .btn, .side-empty-actions .btn { gap: 6px; }
+.welcome .row-btns { margin: 8px 0; }
 .home-actions kbd { margin-left: 4px; font-size: 10.5px; padding: 1px 4px; }
 .home section { margin-bottom: 28px; }
 .home h2 { margin: 0 0 6px; padding: 0 8px; font-size: 13px; font-weight: 500; color: var(--fg-muted); }
@@ -4258,6 +4259,7 @@ pre.git-diff .meta { color: var(--fg-faint); }
 .draft-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .draft-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .draft-row small { display: block; color: var(--fg-muted); }
+.draft-row.dim > div { opacity: 0.55; }
 
 /* Daily notes: the quick capture window, and text settings. */
 .capture { display: flex; flex-direction: column; gap: 8px; height: 100vh; padding: 12px; box-sizing: border-box; background: var(--bg); color: var(--fg); }

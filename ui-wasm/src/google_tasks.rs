@@ -279,6 +279,7 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
                         label: l.text.clone(),
                         hint: format!("{}:{}", l.path, l.line),
                         actions: vec![answer("Keep this one", &format!("line:{i}"))],
+                        dim: false,
                     })
                     .collect();
             } else {
@@ -306,6 +307,7 @@ fn question_spec(q: &Question, at: usize, total: usize, note: Option<&str>) -> M
                         label: l.text.clone(),
                         hint: format!("{}:{}", l.path, l.line),
                         actions: vec![answer("Link this line again", &format!("line:{i}"))],
+                        dim: false,
                     })
                     .collect();
             }
@@ -561,7 +563,7 @@ async fn report(results: &[SendResult], labels: &[String]) {
         .iter()
         .zip(labels)
         .filter(|(r, _)| r.state == SendState::Failed || explained(r))
-        .map(|(r, label)| ModalRow { label: short(label), hint: r.message.clone().unwrap_or_default(), actions: Vec::new() })
+        .map(|(r, label)| ModalRow { label: short(label), hint: r.message.clone().unwrap_or_default(), actions: Vec::new(), dim: false })
         .collect();
     spec.buttons = vec![Btn::primary("OK", "ok")];
     modal(spec).await;
