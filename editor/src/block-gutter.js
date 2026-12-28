@@ -6,15 +6,22 @@
  */
 
 import { Transaction } from '@codemirror/state';
+import { isolateHistory } from '@codemirror/commands';
 import { EditorView, ViewPlugin } from '@codemirror/view';
 import { completionStatus, startCompletion } from '@codemirror/autocomplete';
 import { blockInfo } from './page-mode.js';
 import {
-  blockAfterLine, blockAt, blockOfLine, blockSelection, firstBodyLine, nextText, prevText, selectedLines, wholeBlocks,
+  blockAfterLine, blockAt, blockOfLine, blockSelection, firstBodyLine, nextText, prevText, selectedLines,
+  setBlockSelection, wholeBlocks,
 } from './blocks.js';
-import { wrapperAt } from './formats.js';
+import { COLORS, wrapperAt } from './formats.js';
+import { boxDepth, isOpen, showSource, toggleOpening } from './toggles.js';
+import { setBlockColor } from './format-commands.js';
+import { LAST_COLOR } from './page-slash.js';
+import { stored, store } from './pickers.js';
+import { colorName } from './page-toolbar.js';
 import {
-  TURN_KINDS, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertEmpty, moveBlocks,
+  TURN_KINDS, blockEdit, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertEmpty, moveBlocks,
   moveStep, turnInto, turnKinds,
 } from './block-commands.js';
 import { runBlocks, selectBlocks } from './block-select.js';
@@ -38,6 +45,36 @@ function column(view) {
     left: box.left + (parseFloat(style.paddingLeft) || 0),
     right: box.right - (parseFloat(style.paddingRight) || 0),
   };
+}
+
+/** Blocks that are drawn, whose Markdown "Edit source" shows. */
+const DRAWN = new Set(['table', 'math', 'details', 'html', 'code']);
+
+/** Colour every block of lines `first`..`last`, as one step. Lists get theirs item by item. */
+export function colorBlocks(state, first, last, kind, value) {
+  if (state.readOnly) return null;
+  const starts = [];
+  let end = 0;
+  for (let n = first; n <= last; n++) {
+    const block = blockOfLine(state, n);
+    if (!block || block.first !== n || block.title || block.type === 'empty') continue;
+    // What is inside a block that is coloured as a whole takes its colour.
+    if (n <= end && block.type !== 'item') continue;
+    starts.push(n);
+    if (block.type !== 'item') end = block.last;
+  }
+  let now = state;
+  let changes = null;
+  // From the last block up: what is above has not moved.
+  for (const n of starts.reverse()) {
+    const spec = setBlockColor(now, n, kind, value);
+    if (!spec) continue;
+    const set = now.changes(spec.changes);
+    changes = changes ? changes.compose(set) : set;
+    now = now.update({ changes: set }).state;
+  }
+  if (!changes) return null;
+  return { changes, userEvent: 'input.format', annotations: [isolateHistory.of('full'), blockEdit.of(true)], scrollIntoView: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -118,6 +155,24 @@ function openMenu(view, anchor, onClose) {
     menu.appendChild(sub);
   }
   const movable = !blocks.every((b) => b.title || b.type === 'empty');
+  if (movable) menu.appendChild(colorMenu(view, item, close));
+  if (single && DRAWN.has(head.type)) {
+    const source = item(menu, 'Edit source');
+    source.addEventListener('click', () => {
+      const now = selectedLines(view.state);
+      close();
+      if (!now) return;
+      const { doc } = view.state;
+      const from = doc.line(now.first).from;
+      // Into the source, past a tag line that a colour may have put first.
+      const line = doc.line(wrapperAt(doc, now.first)?.first ?? now.first);
+      view.dispatch({
+        selection: { anchor: line.from },
+        effects: [setBlockSelection.of(null), showSource.of({ from, to: doc.line(now.last).to })],
+        scrollIntoView: true,
+      });
+    });
+  }
   item(menu, 'Duplicate', { key: 'Ctrl+D', disabled: !movable, run: duplicateBlocks });
   item(menu, 'Move up', {
     key: 'Alt+Shift+\u2191',
@@ -176,9 +231,8 @@ function openMenu(view, anchor, onClose) {
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 
-  // The submenu opens to the side with room, and never below the window.
-  const sub = menu.querySelector('.ctx-sub');
-  if (sub) {
+  // A submenu opens to the side with room, and never below the window.
+  for (const sub of menu.querySelectorAll('.ctx-sub')) {
     const flyout = sub.querySelector('.ctx-flyout');
     sub.addEventListener('focusin', () => {
       flyout.style.top = '';
@@ -196,6 +250,46 @@ function openMenu(view, anchor, onClose) {
   view.scrollDOM.addEventListener('wheel', away, { passive: true });
   itemsOf(menu)[0]?.focus();
   return { close };
+}
+
+/** The "Colour" submenu: the last used first, then default, text colours and backgrounds. */
+function colorMenu(view, item, close) {
+  const sub = element('div', 'ctx-sub');
+  const opener = item(sub, 'Colour');
+  opener.setAttribute('aria-haspopup', 'menu');
+  opener.appendChild(element('kbd', '', '\u203a'));
+  const flyout = element('div', 'ctx-menu ctx-flyout nd-color-flyout');
+  flyout.setAttribute('role', 'menu');
+  flyout.setAttribute('aria-label', 'Colour');
+  const entry = (kind, value, label) => {
+    const button = item(flyout, label);
+    const sample = element('span', `nd-sample${value ? ` nd-${kind}-${value}` : ''}`, 'A');
+    sample.setAttribute('aria-hidden', 'true');
+    button.prepend(sample);
+    button.addEventListener('click', () => {
+      const now = selectedLines(view.state);
+      close();
+      if (!now) return;
+      if (value) store(LAST_COLOR, [kind, value]);
+      const spec = colorBlocks(view.state, now.first, now.last, kind, value);
+      if (spec) dispatchBlock(view, spec);
+    });
+  };
+  const title = (text) => flyout.appendChild(element('div', 'nd-panel-title', text));
+  const what = { c: 'text', bg: 'background' };
+  const last = stored(LAST_COLOR, null);
+  if (last) {
+    title('Last used');
+    entry(last[0], last[1], `${colorName(last[1])} ${what[last[0]]}`);
+  }
+  title('Colour');
+  entry(null, null, 'Default');
+  for (const kind of ['c', 'bg']) {
+    title(`${colorName(what[kind])} colour`);
+    for (const value of COLORS) entry(kind, value, `${colorName(value)} ${what[kind]}`);
+  }
+  sub.appendChild(flyout);
+  return sub;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +388,10 @@ class BlockHandles {
         // A coloured block starts with hidden tags: stand beside its first words.
         const wrapper = wrapperAt(view.state.doc, line.number);
         if (wrapper?.open === line.number) line = view.state.doc.line(wrapper.first);
+        // A toggle stands beside its title.
+        const toggle = toggleOpening(view.state.doc, line.number);
+        if (toggle) line = view.state.doc.line(toggle.sum);
+        const depth = boxDepth(view.state.doc, line.number);
         const info = blockInfo(line.text);
         const row = view.lineBlockAt(line.from);
         const at = view.coordsAtPos(Math.min(line.to, line.from + info.contentFrom), 1);
@@ -305,7 +403,7 @@ class BlockHandles {
         } else {
           middle = (at.top + at.bottom) / 2;
         }
-        let left = column(view).left;
+        let left = column(view).left + depth * LEVEL_PX;
         if (info.indent) left = view.coordsAtPos(line.from + info.quote.length + info.indent.length, 1)?.left ?? left;
         const box = view.scrollDOM.getBoundingClientRect();
         return {
@@ -416,8 +514,11 @@ class BlockHandles {
     if (!range) return;
     const head = blockOfLine(state, range.first);
     if (!head || head.title || (head.type === 'empty' && range.first === range.last)) return;
+    const toggle = toggleOpening(state.doc, range.first);
     const text = state.doc.line(range.first).text;
-    const label = text.slice(blockInfo(text).contentFrom).replace(/[*_`~=<>[\]!]/g, '').trim()
+    const words = toggle ? state.sliceDoc(toggle.titleFrom, toggle.titleTo)
+      : head.type === 'table' || head.type === 'details' ? '' : text.slice(blockInfo(text).contentFrom);
+    const label = words.replace(/<[^>]*>/g, '').replace(/[*_`~=<>[\]!]/g, '').trim()
       || { table: 'Table', code: 'Code', math: 'Equation', divider: 'Divider', details: 'Toggle', picture: 'Picture' }[head.type]
       || 'Block';
     const lines = range.last - range.first + 1;
@@ -466,18 +567,54 @@ class BlockHandles {
       n = nextText(state.doc, n);
       block = n && blockOfLine(state, n);
     }
+    const head = blockOfLine(state, range.first);
+    const col = column(view);
+    /** The place after `b`: before what follows it in the same toggle, else at the toggle's end. */
+    const after = (b) => {
+      const next = blockAfterLine(state, b.last);
+      if (b.box === null) return next?.first ?? null;
+      return next && next.box === b.box ? next.first : toggleOpening(state.doc, b.box).close;
+    };
     let before = null;
-    if (block?.type === 'item') {
-      before = n === block.first && y < row.top + row.height / 2 ? block.first : blockAfterLine(state, n)?.first ?? null;
+    let box = null;
+    const toggle = block?.type === 'details' && toggleOpening(state.doc, block.first);
+    const moving = toggle && toggle.open >= range.first && toggle.open <= range.last;
+    if (toggle && !moving) {
+      const title = view.lineBlockAt(state.doc.line(toggle.sum).from);
+      const inside = pointer.x > col.left + (boxDepth(state.doc, toggle.sum) + 1) * LEVEL_PX;
+      box = block.box;
+      if (y < title.top + title.height / 2) before = block.first;
+      else if (isOpen(state, toggle) || inside) {
+        // Into the toggle: before its first block, or at the end when it is closed or empty.
+        before = isOpen(state, toggle) && toggle.first <= toggle.last ? toggle.first : toggle.close;
+        box = toggle.open;
+      } else before = after(block);
     } else if (block) {
       const top = view.lineBlockAt(block.from).top;
       const bottom = view.lineBlockAt(block.to).bottom;
-      before = y < (top + bottom) / 2 ? block.first : blockAfterLine(state, block.last)?.first ?? null;
+      const above = block.type === 'item' ? n === block.first && y < row.top + row.height / 2 : y < (top + bottom) / 2;
+      box = block.box;
+      if (above) before = block.first;
+      else {
+        // Below the last block of a toggle: the pointer's distance from the left says whether
+        // the place is inside it or after it.
+        let last = block;
+        while (last.box !== null && pointer.x < col.left + boxDepth(state.doc, last.first) * LEVEL_PX
+          && blockAfterLine(state, last.last)?.box !== last.box) {
+          last = blockOfLine(state, last.box);
+        }
+        box = last.box;
+        before = block.type === 'item' && last === block
+          ? blockAfterLine(state, n)?.first ?? null : after(last);
+        if (block.type === 'item' && last === block && box !== null && blockOfLine(state, before ?? 1)?.box !== box) {
+          before = toggleOpening(state.doc, box).close;
+        }
+      }
     }
-    const head = blockOfLine(state, range.first);
+    const depth = box === null ? 0 : boxDepth(state.doc, toggleOpening(state.doc, box).sum) + 1;
     const level = (head?.depth ?? 0) + Math.round((pointer.x - this.press.x) / LEVEL_PX);
     const place = dropPlace(state, range, before, level);
-    return place && { ...place, range };
+    return place && { ...place, range, box: depth };
   }
 
   showDrop() {
@@ -490,13 +627,14 @@ class BlockHandles {
     const { state } = view;
     let y;
     if (place.before !== null) {
+      // Before a toggle's closing tag is under its last line.
       y = view.lineBlockAt(state.doc.line(place.before).from).top;
     } else {
       y = view.lineBlockAt(state.doc.line(prevText(state.doc, state.doc.lines) ?? 1).to).bottom;
     }
     const box = view.scrollDOM.getBoundingClientRect();
     const col = column(view);
-    const left = col.left + place.level * LEVEL_PX;
+    const left = col.left + (place.level + place.box) * LEVEL_PX;
     Object.assign(drag.line.style, {
       left: `${left - box.left + view.scrollDOM.scrollLeft}px`,
       top: `${view.documentTop + y - box.top + view.scrollDOM.scrollTop - 1}px`,

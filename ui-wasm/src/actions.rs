@@ -794,6 +794,7 @@ impl Store {
 
     /// "New Page": an `Untitled.md` page in `parent`, ready for typing its title.
     pub async fn new_page(self, root: u32, parent: &str) {
+        crate::typeahead::start();
         self.need_tree(root).await;
         let name = free_name("Untitled", &self.names_in(root, parent));
         let args = json!({"root": root, "parent": parent, "name": name, "kind": "page"});
@@ -802,12 +803,16 @@ impl Store {
                 // An earlier "Untitled" may have had this name: its cursor is not this one's.
                 crate::viewstate::forget(root, &path);
                 crate::viewers::text_util::forget_line(root, &path);
+                crate::typeahead::page(root, &path);
                 self.load_tree(root).await;
                 self.reveal_in_tree(root, &path);
                 self.pin_tab(root, &path);
                 self.open_entry(root, &path, Some(true)).await;
             }
-            Err(e) => toast_err(e),
+            Err(e) => {
+                crate::typeahead::cancel();
+                toast_err(e);
+            }
         }
     }
 

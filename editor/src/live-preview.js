@@ -12,7 +12,12 @@ import { syntaxTree } from '@codemirror/language';
 import { cycleHeading, insertLink, toggleInlineWrap } from './format.js';
 import { blockInfo, frontMatter, isGapLine, isPictureTarget, pageModeFacet, titleLineNumber } from './page-mode.js';
 import { blockSelection, detailsEnd, mathEnd, setBlockSelection, tableEnd } from './blocks.js';
-import { CLASSES, NAV_LINE, colorWrappers, tagPairs } from './formats.js';
+import { CLASSES, NAV_LINE, colorWrappers, tagPairs, wrapperAt } from './formats.js';
+import { pageTableEnd } from './tables.js';
+import { boxDepth, flip, isOpen, setToggle, showSource, sourceState, toggles } from './toggles.js';
+import { insertChild } from './toggle-commands.js';
+import { PageTableWidget } from './table-view.js';
+import { analyze } from './inline.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
@@ -485,6 +490,119 @@ class DetailsWidget extends WidgetType {
       return false;
     }
     return true;
+  }
+}
+
+/** The triangle before the title of a toggle of a page. */
+class ToggleMark extends WidgetType {
+  constructor(open) {
+    super();
+    this.open = open;
+  }
+
+  eq(other) {
+    return other.open === this.open;
+  }
+
+  toDOM(view) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `nd-toggle-mark${this.open ? ' is-open' : ''}`;
+    button.setAttribute('aria-expanded', String(this.open));
+    button.setAttribute('aria-label', this.open ? 'Close toggle' : 'Open toggle');
+    button.title = 'Open or close (Ctrl+Enter)';
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => {
+      const n = view.state.doc.lineAt(view.posAtDOM(button)).number;
+      const t = toggles(view.state.doc).find((x) => x.sum === n);
+      if (t) view.dispatch(flip(view.state, t));
+    });
+    return button;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** What an open toggle with nothing in it shows. */
+class EmptyToggle extends WidgetType {
+  constructor(readOnly) {
+    super();
+    this.readOnly = readOnly;
+  }
+
+  eq(other) {
+    return other.readOnly === this.readOnly;
+  }
+
+  toDOM(view) {
+    const box = document.createElement('div');
+    box.className = 'nd-block-space';
+    const button = box.appendChild(document.createElement('button'));
+    button.type = 'button';
+    button.className = 'nd-toggle-empty';
+    button.textContent = this.readOnly ? 'Empty toggle.' : 'Empty toggle. Click to add a block.';
+    button.disabled = this.readOnly;
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => {
+      const pos = view.posAtDOM(box);
+      const t = toggles(view.state.doc).filter((x) => x.from <= pos && view.state.doc.line(x.close).to >= pos).pop();
+      if (!t || view.state.readOnly) return;
+      view.dispatch(insertChild(view.state, t));
+      view.focus();
+    });
+    return box;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** A block widget inside a toggle or a coloured block: moved in, and coloured. */
+class Placed extends WidgetType {
+  constructor(widget, indent, cls) {
+    super();
+    this.widget = widget;
+    this.indent = indent;
+    this.cls = cls;
+  }
+
+  eq(other) {
+    return other.indent === this.indent && other.cls === this.cls
+      && other.widget.constructor === this.widget.constructor && this.widget.eq(other.widget);
+  }
+
+  get estimatedHeight() {
+    return this.widget.estimatedHeight;
+  }
+
+  place(dom) {
+    dom.style.marginLeft = this.indent ? `${this.indent}px` : '';
+    for (const c of [...dom.classList]) {
+      if (/^nd-(c|bg)-/.test(c) || c === 'nd-colored-widget') dom.classList.remove(c);
+    }
+    if (this.cls) dom.classList.add('nd-colored-widget', ...this.cls.split(' '));
+    return dom;
+  }
+
+  toDOM(view) {
+    return this.place(this.widget.toDOM(view));
+  }
+
+  updateDOM(dom, view) {
+    if (!this.widget.updateDOM(dom, view)) return false;
+    this.place(dom);
+    return true;
+  }
+
+  ignoreEvent(event) {
+    return this.widget.ignoreEvent(event);
+  }
+
+  destroy(dom) {
+    this.widget.destroy(dom);
   }
 }
 
@@ -1165,9 +1283,33 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     blockReplaced.push({ from, to });
   };
 
+  // Toggles of a page are edited where they stand: only their tags are put away.
+  const source = page ? state.field(sourceState, false) : null;
+  const inSource = (from, to) => source && source.from <= to && source.to >= from;
+  const inPlace = new Map();
+  const closing = new Map();
+  if (page) {
+    for (const t of toggles(doc)) {
+      if (inSource(t.from, doc.line(t.close).to)) continue;
+      inPlace.set(t.open, t);
+    }
+  }
+
   while (lineNo <= doc.lines) {
     const line = doc.line(lineNo);
     const text = line.text;
+
+    const ending = closing.get(lineNo);
+    if (ending) {
+      hideLines(lineNo, ending.close);
+      lineNo = ending.close + 1;
+      continue;
+    }
+    const toggle = inPlace.get(lineNo);
+    if (toggle && !inFence) {
+      lineNo = drawToggle(state, toggle, { decos, atomic, hide, hideLines, blockReplaced, closing });
+      continue;
+    }
 
     const wrapper = !inFence && wrappers.get(lineNo);
     if (wrapper) {
@@ -1314,7 +1456,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
     // Collapsible <details><summary>...</summary>...</details> block
     {
-      const endNo = detailsEnd(doc, lineNo, page);
+      const endNo = inSource(line.from, line.to) ? null : detailsEnd(doc, lineNo, page);
       if (endNo !== null) {
         const endLine = doc.line(endNo);
         const rawBlock = doc.sliceString(line.from, endLine.to);
@@ -1339,8 +1481,25 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       }
     }
 
+    // A table of a page is edited in its cells.
+    if (page) {
+      const endNo = pageTableEnd(doc, lineNo);
+      if (endNo !== null) {
+        const to = doc.line(endNo).to;
+        if (!inSource(line.from, to)) {
+          const widget = new PageTableWidget(doc.sliceString(line.from, to), state.readOnly);
+          const deco = Decoration.replace({ widget, block: true }).range(line.from, to);
+          decos.push(deco);
+          atomic.push(deco);
+          blockReplaced.push({ from: line.from, to });
+        }
+        lineNo = endNo + 1;
+        continue;
+      }
+    }
+
     // GFM Table: header row with `|` followed by separator row `| --- | --- |`
-    {
+    if (!page) {
       const endNo = tableEnd(doc, lineNo);
       if (endNo !== null) {
         const headers = parseTableRow(text);
@@ -1703,9 +1862,83 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
   }
 
-  if (page) decoratePage(state, codeBlockLines, blockReplaced, decos);
+  if (page) {
+    decoratePage(state, codeBlockLines, blockReplaced, decos);
+    placeInToggles(state, decos, atomic);
+  }
 
   return { decos: Decoration.set(decos, true), atomic: Decoration.set(atomic, true) };
+}
+
+/** The decorations of the toggle that starts at line `t.open`; returns the line to go on from. */
+function drawToggle(state, t, { decos, atomic, hide, hideLines, blockReplaced, closing }) {
+  const { doc } = state;
+  const open = isOpen(state, t);
+  const sum = doc.line(t.sum);
+  if (t.open !== t.sum) hideLines(t.open, t.open);
+  decos.push(Decoration.line({ class: `nd-toggle-title${t.level ? ` nd-heading nd-h${t.level}` : ''}` }).range(sum.from));
+  hide(sum.from, t.titleFrom, { widget: new ToggleMark(open) });
+  hide(t.titleTo, sum.to);
+  if (t.titleFrom === t.titleTo) {
+    const words = new PlaceholderWidget(t.level ? `Heading ${t.level}` : 'Toggle');
+    decos.push(Decoration.widget({ widget: words, side: 1 }).range(t.titleFrom));
+  }
+  if (t.level) titleMarks(state, t, decos, hide);
+  if (!open) {
+    hideLines(t.sum + 1, t.close);
+    return t.close + 1;
+  }
+  if (t.first > t.last) {
+    const from = doc.line(t.sum + 1).from;
+    const to = doc.line(t.close).to;
+    const deco = Decoration.replace({ widget: new EmptyToggle(state.readOnly), block: true }).range(from, to);
+    decos.push(deco);
+    atomic.push(deco);
+    blockReplaced.push({ from, to });
+    return t.close + 1;
+  }
+  if (t.first > t.sum + 1) hideLines(t.sum + 1, t.first - 1);
+  closing.set(t.last + 1, t);
+  return t.first;
+}
+
+/** The title of a toggle heading is Markdown: style it and hide its marks. */
+function titleMarks(state, t, decos, hide) {
+  for (const w of analyze(state.doc.sliceString(t.titleFrom, t.titleTo)).wraps) {
+    // Underline and colour are drawn with those of every line.
+    if (!['strong', 'em', 'del', 'code'].includes(w.tag)) continue;
+    const at = t.titleFrom;
+    decos.push(Decoration.mark({ class: w.cls }).range(at + w.a, at + w.b));
+    hide(at + w.from, at + w.a);
+    hide(at + w.b, at + w.to);
+  }
+}
+
+/** What a toggle holds is moved in under its title; widgets also take the colour around them. */
+function placeInToggles(state, decos, atomic) {
+  const { doc } = state;
+  const hasToggles = toggles(doc).length > 0;
+  if (!hasToggles && !colorWrappers(doc).length) return;
+  for (let i = 0; i < decos.length; i++) {
+    const { from, to, value } = decos[i];
+    if (!value.spec.block || !value.spec.widget) continue;
+    const n = doc.lineAt(from).number;
+    const depth = hasToggles ? boxDepth(doc, n) + (value.spec.widget instanceof EmptyToggle ? 1 : 0) : 0;
+    const cls = wrapperAt(doc, n)?.cls ?? '';
+    if (!depth && !cls) continue;
+    const deco = Decoration.replace({ widget: new Placed(value.spec.widget, depth * 24, cls), block: true }).range(from, to);
+    const at = atomic.indexOf(decos[i]);
+    if (at >= 0) atomic[at] = deco;
+    decos[i] = deco;
+  }
+  if (!hasToggles) return;
+  let n = 0;
+  for (let pos = 0; n < doc.lines;) {
+    const line = doc.line(++n);
+    pos = line.from;
+    const depth = boxDepth(doc, n);
+    if (depth) decos.push(Decoration.line({ attributes: { style: `margin-left:${depth * 24}px` } }).range(pos));
+  }
 }
 
 /** Placeholders, and less room for the blank lines that only separate blocks. */
@@ -1757,8 +1990,10 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
     update(value, tr) {
       const enabled = tr.state.field(modeField);
       if (!enabled) return off;
-      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect) || e.is(setBlockSelection))
-        || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet);
+      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect) || e.is(setBlockSelection)
+        || e.is(setToggle) || e.is(showSource))
+        || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet)
+        || tr.startState.readOnly !== tr.state.readOnly;
       // Long notes are parsed in steps; links and marks appear when their part is done.
       const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState);
       if (tr.docChanged || tr.selection || modeChanged || parsed) {
@@ -1837,7 +2072,8 @@ const BUBBLE_ACTIONS = [
  * Floating selection bubble toolbar for Markdown modes (`live` and `raw`).
  * Stays clamped within the editor viewport bounds and flips below selection near top edge.
  */
-export function createSelectionBubbleExtension(getMode, custom = null) {
+export function createSelectionBubbleExtension(getMode, custom = null, host = null) {
+  // `host`: the editor the toolbar is drawn in and kept inside (a table cell is too small).
   return ViewPlugin.fromClass(
     class SelectionBubblePlugin {
       constructor(view) {
@@ -1869,7 +2105,7 @@ export function createSelectionBubbleExtension(getMode, custom = null) {
           this.dom.appendChild(btn);
         });
 
-        view.dom.appendChild(this.dom);
+        (host ?? view).dom.appendChild(this.dom);
 
         this.rafId = null;
         this.onScroll = () => this.schedulePosition();
@@ -1935,7 +2171,7 @@ export function createSelectionBubbleExtension(getMode, custom = null) {
           return;
         }
 
-        const editorRect = view.dom.getBoundingClientRect();
+        const editorRect = (host ?? view).dom.getBoundingClientRect();
         const boundsTop = Math.max(4, editorRect.top + 6);
         const boundsBottom = Math.min(window.innerHeight - 4, editorRect.bottom - 6);
         const boundsLeft = Math.max(4, editorRect.left + 8);

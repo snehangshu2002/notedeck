@@ -26,6 +26,8 @@ import {
   historyKeymap,
   indentWithTab,
   isolateHistory,
+  deleteCharBackward,
+  insertNewline,
 } from '@codemirror/commands';
 import {
   HighlightStyle,
@@ -76,6 +78,9 @@ import { pageFormatKeymap, pageToolbar } from './page-toolbar.js';
 import { initialCursor, pageExtension, pictureInsert } from './page-mode.js';
 import { blockSelectExtension } from './block-select.js';
 import { blockGutterExtension } from './block-gutter.js';
+import { pageTableExtension, tableContext } from './table-view.js';
+import { openLines, restoreOpen } from './toggles.js';
+import { pageBackspace, pageEnter, pageInput } from './page-mode.js';
 import { latexCompletion } from './latex-complete.js';
 import { startCollab } from './collab.js';
 import {
@@ -298,6 +303,8 @@ export function create(container, options = {}) {
     if (!pageActive()) return [];
     // Picked blocks come first: they take the arrows, Enter and Backspace over.
     return [blockSelectExtension, blockGutterExtension, pageFormatKeymap,
+      pageTableExtension,
+      tableContext.of(cellContext),
       createSelectionBubbleExtension(() => currentMode, pageToolbar), pageExtension({
       onTitleLeave: (title) => {
         if (typeof callbacks.onTitleLeave === 'function' && !view.state.readOnly) callbacks.onTitleLeave(title);
@@ -330,6 +337,13 @@ export function create(container, options = {}) {
     queryLinks: callbacks.onQueryLinks,
   });
   const pageSources = [wikilinkSource, createPageSlashSource(pageContext), createMentionSource(pageContext), emojiSource];
+  /** What the editor of a table cell shares with the page. */
+  const cellContext = () => ({
+    baseUrl: () => baseUrl,
+    openLink: callbacks.onOpenLink,
+    sources: [wikilinkSource, createMentionSource(pageContext), emojiSource],
+    extensions: (main) => [pageFormatKeymap, createSelectionBubbleExtension(() => currentMode, pageToolbar, main)],
+  });
 
   function buildAutocompleteExtension(mode) {
     if (mode === 'live' && currentPage) {
@@ -771,6 +785,31 @@ export function create(container, options = {}) {
     },
 
     getTopLine: topLine,
+
+    /** The toggles that are open, by the line of their title; and putting them back. */
+    openToggles() {
+      return pageActive() ? openLines(view.state) : [];
+    },
+
+    setOpenToggles(lines) {
+      if (pageActive() && Array.isArray(lines)) view.dispatch(restoreOpen(view.state, lines));
+    },
+
+    /** Keys typed before the editor was there, as `Enter`, `Backspace` or the text. */
+    replayKeys(keys) {
+      for (const key of keys) {
+        if (view.state.readOnly) return;
+        const { from, to } = view.state.selection.main;
+        if (key === 'Enter' || key === 'Backspace') {
+          const spec = pageActive() && (key === 'Enter' ? pageEnter : pageBackspace)(view.state);
+          if (spec) view.dispatch(spec);
+          else (key === 'Enter' ? insertNewline : deleteCharBackward)(view);
+        } else {
+          const spec = pageActive() && pageInput(view.state, from, to, key);
+          view.dispatch(spec || { ...view.state.replaceSelection(key), userEvent: 'input.type', scrollIntoView: true });
+        }
+      }
+    },
 
     /** Scroll so that `line` (may be fractional) is at the top; the cursor stays. */
     scrollToLine(line) {

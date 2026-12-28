@@ -55,7 +55,7 @@ test('blocks of every kind', () => {
   const doc = '# Title\n\npara one\ncontinued\n\n## H2\n> quote\n> more\n\n> [!NOTE]\n> body\n\n```js\n# not a heading\n\n- x\n```\n\n$$\na\n\nb\n$$\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n<details>\n<summary>S</summary>\n\nhidden\n\n</details>\n\n<div>\nhtml\n</div>\n\n---\n\n![](a.png)\n\n![[b.jpg]]';
   assert.deepEqual(blocks(doc), [
     'heading 1-1', 'paragraph 3-4', 'heading 6-6', 'quote 7-8', 'callout 10-11', 'code 13-17',
-    'math 19-23', 'table 25-27', 'details 29-34', 'html 36-38', 'divider 40-40', 'picture 42-42',
+    'math 19-23', 'table 25-27', 'details 29-34', 'paragraph 32-32', 'html 36-38', 'divider 40-40', 'picture 42-42',
     'picture 44-44',
   ]);
 });
@@ -93,7 +93,7 @@ test('blank lines: separators are no block, an extra one is an empty paragraph',
 
 test('text the tree joins to maths or a toggle stays its own block', () => {
   assert.deepEqual(blocks('before\n$$\nx\n$$\nafter'), ['paragraph 1-1', 'math 2-4', 'paragraph 5-5']);
-  assert.deepEqual(blocks('<details>\n<summary>a</summary>\n<details>\n</details>\n</details>\ntail'), ['details 1-5', 'html 6-6']);
+  assert.deepEqual(blocks('<details>\n<summary>a</summary>\n<details>\n</details>\n</details>\ntail'), ['details 1-5', 'details 3-4', 'html 6-6']);
 });
 
 const move = (first, before, indent) => (s) => {
@@ -571,4 +571,11 @@ test('a numbered item under a nested bullet stays an item', () => {
   assert.equal(blocks(moved).filter((b) => b.startsWith('item')).length, 5);
   // Inside a list of numbers nothing changes.
   assert.equal(text('1. a\n   - b\n2. c\n3. d', (s) => moveBlocks(s, 4, 4, { before: 3, indent: '' })), '1. a\n   - b\n2. d\n3. c');
+});
+
+test('a numbered item nested under a bullet starts at 1', () => {
+  const doc = '- a\n  - b\n- c\n\nx\n\n2. second\n   1. inner\n\nend';
+  const moved = text(doc, (s) => moveBlocks(s, 7, 8, { before: 3, indent: '    ' }));
+  assert.equal(moved, '- a\n  - b\n    1. second\n       1. inner\n- c\n\nx\n\nend');
+  assert.equal(blocks(moved).filter((b) => b.startsWith('item')).length, 5);
 });

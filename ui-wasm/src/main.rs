@@ -38,6 +38,7 @@ mod tabs;
 mod tasks;
 mod tauri;
 mod theme;
+mod typeahead;
 mod toolbar;
 mod updates;
 mod util;

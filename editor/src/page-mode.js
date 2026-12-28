@@ -13,6 +13,15 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { completionStatus } from '@codemirror/autocomplete';
 import { NAV_LINE, colorWrappers, isWrapperLine, tagPairs, wrapperAt } from './formats.js';
+import {
+  guardChanges, isHandEdit, isSourced, isTagLine, loosen, toggleOfSummary, toggleState, toggles,
+} from './toggles.js';
+import {
+  keepLineShown, outsideTags, toggleBackspace, toggleDelete, toggleEnter, toggleFlip, toggleTab, titleStep,
+} from './toggle-commands.js';
+import { blockEdit } from './block-commands.js';
+import { analyze } from './inline.js';
+import { tableBackspace, tableDelete, tableStep } from './table-nav.js';
 
 export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
 
@@ -183,6 +192,16 @@ export function inlineSpans(state, from, to = from) {
   });
   for (let n = first.number; n <= last.number; n++) {
     const line = doc.line(n);
+    // The title of a toggle heading is Markdown inside HTML, which the tree does not read.
+    const toggle = toggleOfSummary(doc, n);
+    if (toggle?.level) {
+      for (const w of analyze(doc.sliceString(toggle.titleFrom, toggle.titleTo)).wraps) {
+        const type = { strong: 'StrongEmphasis', em: 'Emphasis', del: 'Strikethrough', code: 'InlineCode' }[w.tag];
+        if (!type) continue;
+        const at = toggle.titleFrom;
+        spans.push({ type, open: { from: at + w.from, to: at + w.a }, close: { from: at + w.b, to: at + w.to } });
+      }
+    }
     for (const m of line.text.matchAll(HIGHLIGHT_RE)) {
       const a = line.from + m.index;
       const b = a + m[0].length;
@@ -510,6 +529,8 @@ export function pageBackspace(state) {
   if (state.readOnly) return null;
   const sel = state.selection.main;
   if (!sel.empty) return deleteSelection(state);
+  const special = toggleBackspace(state) ?? tableBackspace(state);
+  if (special) return special;
   const { doc } = state;
   const body = bodyStart(doc);
   const line = doc.lineAt(sel.head);
@@ -575,6 +596,8 @@ export function pageDelete(state) {
   if (state.readOnly) return null;
   const sel = state.selection.main;
   if (!sel.empty) return deleteSelection(state);
+  const special = toggleDelete(state) ?? tableDelete(state);
+  if (special) return special;
   const { doc } = state;
   const line = doc.lineAt(sel.head);
   if (sel.head < bodyStart(doc)) return NOTHING;
@@ -645,6 +668,8 @@ export function pageEnter(state) {
   if (state.readOnly) return null;
   const sel = state.selection.main;
   if (!sel.empty) return null;
+  const toggled = toggleEnter(state);
+  if (toggled) return toggled;
   const { doc } = state;
   let pos = sel.head;
   const line = doc.lineAt(pos);
@@ -738,6 +763,13 @@ function unwrapChanges(state, w) {
  * reads it as nested: to where the text of the item above begins.
  */
 export function pageTab(state, dir) {
+  const list = listTab(state, dir);
+  // What no list takes goes into the toggle before it, or out of the one it is in.
+  if (list && list.changes) return list;
+  return toggleTab(state, dir) ?? list;
+}
+
+function listTab(state, dir) {
   if (state.readOnly || !state.selection.main.empty) return null;
   const { doc } = state;
   const head = state.selection.main.head;
@@ -892,6 +924,8 @@ export function pageInput(state, from, to, text) {
 export function pageMove(state, dir, extend = false) {
   const sel = state.selection.main;
   if (!sel.empty && !extend) return null;
+  const step = !extend && titleStep(state, dir);
+  if (step) return step;
   const { doc } = state;
   const head = sel.head;
   const line = doc.lineAt(head);
@@ -929,6 +963,22 @@ const fromFilter = Annotation.define();
 export const pageFilter = EditorState.transactionFilter.of((tr) => {
   if (tr.annotation(fromFilter)) return tr;
   let { selection } = tr;
+  // Deleting and typing never halve the tags of a toggle.
+  if (tr.docChanged && isHandEdit(tr) && !tr.annotation(blockEdit)) {
+    const changes = [];
+    tr.changes.iterChanges((from, to, _a, _b, inserted) => changes.push({ from, to, insert: inserted.toString() }));
+    const safe = guardChanges(tr.startState, changes);
+    if (safe) {
+      const at = safe.length ? safe[0].from + safe[0].insert.length : tr.startState.selection.main.head;
+      const set = tr.startState.changes(safe);
+      return {
+        changes: set,
+        selection: { anchor: Math.min(at, set.newLength) },
+        annotations: [Transaction.userEvent.of(tr.annotation(Transaction.userEvent))],
+        scrollIntoView: true,
+      };
+    }
+  }
   const oldBody = frontMatter(tr.startState.doc);
   // Only what is typed or deleted here: reloads, undo and co-editing may change anything.
   if (tr.docChanged && oldBody && (tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move'))) {
@@ -952,6 +1002,20 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
     }
   }
   const { newDoc } = tr;
+  // In a toggle: the blank lines that let Markdown read its content, and no hidden cursor line.
+  if (tr.docChanged && (tr.isUserEvent('input') || tr.isUserEvent('delete')) && toggles(newDoc).length) {
+    const ranges = [];
+    tr.changes.iterChanges((_a, _b, from, to) => ranges.push([from, to]));
+    const loose = tr.annotation(blockEdit) ? [] : loosen(tr.startState, newDoc, ranges);
+    if (loose.length) {
+      return [tr, { changes: loose, sequential: true, annotations: fromFilter.of(true) }];
+    }
+    const { head } = tr.newSelection.main;
+    const shown = !isSourced(tr.startState, head, head) && keepLineShown(newDoc, head);
+    if (shown) {
+      return [tr, { changes: shown.changes, selection: { anchor: shown.anchor }, sequential: true, annotations: fromFilter.of(true) }];
+    }
+  }
   const body = bodyStart(newDoc);
   const next = selection ?? tr.newSelection;
   const clamp = (pos) => Math.max(pos, body);
@@ -976,8 +1040,20 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
     let head = clamp(range.head);
     if (moved) {
       const empty = anchor === head;
+      const walking = (tr.isUserEvent('select') && !tr.isUserEvent('select.search'));
       head = outside(head);
+      if (empty && !isSourced(tr.startState, head, head)) head = outsideTags(tr.startState, head, before, walking);
       anchor = empty ? head : outside(anchor);
+    } else if (tr.docChanged && anchor === head && toggles(newDoc).length && !isSourced(tr.startState, head, head)
+      && (tr.isUserEvent('input') || tr.isUserEvent('delete') || tr.isUserEvent('move'))) {
+      // A command that left the cursor on a tag: to the title beside it.
+      const n = newDoc.lineAt(head).number;
+      const t = toggleOfSummary(newDoc, n);
+      if (t) anchor = head = Math.max(t.titleFrom, Math.min(t.titleTo, head));
+      else if (isTagLine(newDoc, n)) {
+        const tag = toggles(newDoc).filter((x) => x.open <= n && x.close >= n).pop();
+        anchor = head = n < tag.first || tag.first > tag.last ? tag.titleTo : newDoc.line(tag.last).to;
+      }
     }
     // A click or an arrow key never stops in front of a hidden block mark.
     if (!tr.docChanged && selection && anchor === head) {
@@ -1006,8 +1082,20 @@ const vertical = (forward, extend) => (view) => {
   if (view.composing || completionStatus(state) === 'active') return false;
   const range = state.selection.main;
   if (!range.empty && !extend) return false;
+  // A table next to the cursor is walked into, cell by cell.
+  if (!extend) {
+    const last = view.moveVertically(range, forward).head;
+    if (state.doc.lineAt(last).number !== state.doc.lineAt(range.head).number || last === range.head) {
+      const into = tableStep(state, forward);
+      if (into) {
+        view.dispatch(into);
+        return true;
+      }
+    }
+  }
   const gap = (pos) => {
     const line = state.doc.lineAt(pos);
+    if (isTagLine(state.doc, line.number) && !isSourced(state, line.from, line.to)) return true;
     if (!isGapLine(state.doc, line.number) || isRawLine(state, line.number)) return false;
     // The last lines of a note stay reachable: there is nothing to step over to.
     return forward ? state.sliceDoc(line.to).trim() !== '' : line.from > bodyStart(state.doc);
@@ -1080,12 +1168,14 @@ function titleWatcher(onTitleLeave) {
 export function pageExtension({ onTitleLeave } = {}) {
   return [
     pageModeFacet.of(true),
+    toggleState,
     pageFilter,
     Prec.highest(keymap.of([
       { key: 'Backspace', run: run(pageBackspace) },
       { key: 'Delete', run: run(pageDelete) },
       { key: 'Enter', run: run(pageEnter) },
       { key: 'Tab', run: run((s) => pageTab(s, 1)), shift: run((s) => pageTab(s, -1)) },
+      { key: 'Mod-Enter', run: run(toggleFlip) },
       { key: 'ArrowLeft', run: run((s) => pageMove(s, -1)), shift: run((s) => pageMove(s, -1, true)) },
       { key: 'ArrowUp', run: vertical(false, false), shift: vertical(false, true) },
       { key: 'ArrowDown', run: vertical(true, false), shift: vertical(true, true) },

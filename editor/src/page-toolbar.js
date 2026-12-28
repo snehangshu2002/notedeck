@@ -10,6 +10,7 @@ import { TURN_KINDS, dispatchBlock, turnInto, turnKinds } from './block-commands
 import { isActive, setColor, stylesAt, toggleMark, toggleUnderline } from './format-commands.js';
 import { COLORS } from './formats.js';
 import { LAST_COLOR } from './page-slash.js';
+import { cellFacet } from './table-view.js';
 import { stored, store } from './pickers.js';
 
 const run = (command) => (view) => {
@@ -63,7 +64,7 @@ function button(parent, cls, label, title, press) {
   return el;
 }
 
-const colorName = (name) => name[0].toUpperCase() + name.slice(1);
+export const colorName = (name) => name[0].toUpperCase() + name.slice(1);
 
 function colorPanel(view, panel, close) {
   const pick = (choice) => {
@@ -92,6 +93,8 @@ function colorPanel(view, panel, close) {
 
 /** The blocks under the selection, when they can be turned into something. */
 function turnable(state) {
+  // Words in a table cell are no block.
+  if (state.facet(cellFacet)) return null;
   const { from, to } = state.selection.main;
   const first = blockOfLine(state, state.doc.lineAt(from).number);
   const last = blockOfLine(state, state.doc.lineAt(to).number);

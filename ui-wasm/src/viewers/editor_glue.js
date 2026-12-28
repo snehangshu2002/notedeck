@@ -151,6 +151,10 @@ export class EditorCore {
     this.handle?.format(name);
   }
 
+  replayKeys(keys) {
+    this.handle?.replayKeys(Array.from(keys ?? []));
+  }
+
   beginInsert(x, y) {
     return this.handle ? this.handle.beginInsert(x, y) : 0;
   }
@@ -195,6 +199,7 @@ export class EditorCore {
       offset: el.scrollTop - block.top,
       left: el.scrollLeft,
       ratio: max > 0 ? Math.min(1, el.scrollTop / max) : 0,
+      toggles: this.handle.openToggles(),
     };
   }
 
@@ -204,6 +209,7 @@ export class EditorCore {
     if (!v || !s) return;
     const len = v.state.doc.length;
     const at = (n) => Math.max(0, Math.min(len, n || 0));
+    this.handle.setOpenToggles(s.toggles);
     if (typeof s.anchor === "number") v.dispatch({ selection: { anchor: at(s.anchor), head: at(s.head) } });
     const moved = typeof s.place === "number" && Math.abs(s.place - (s.ratio ?? -1)) > 0.02;
     if (!moved && typeof s.line !== "number") return;

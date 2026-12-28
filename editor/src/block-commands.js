@@ -14,6 +14,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { GFM } from '@lezer/markdown';
 import { blockInfo, titleLineNumber } from './page-mode.js';
 import { colorWrappers } from './formats.js';
+import { toggleAt, toggleOpening } from './toggles.js';
 import { blockOfLine, firstBodyLine, isVerbatim, nextText, prevText, sibling, wholeBlocks } from './blocks.js';
 
 /** Marks a command on blocks, which co-editing must keep as an undo step of its own too. */
@@ -151,6 +152,9 @@ function renumber(state, lines, touched) {
     let number = known.length
       ? Math.min(...known.map((k) => k.start))
       : Number(ORDERED_RE.exec(lines[run[0]].text)[2]);
+    // Moved right under the text of another item, only `1.` starts a list.
+    const first = run[0];
+    if (touched.has(lines[first]) && indentOf(lines[first].text) > 0 && !blank(lines[first - 1])) number = 1;
     for (const i of run) {
       const m = ORDERED_RE.exec(lines[i].text);
       if (Number(m[2]) !== number) {
@@ -283,7 +287,10 @@ function put(state, lines, at, block) {
     : looseAt(state, lines[i]?.origin) || block.some((l) => looseAt(state, l.origin)));
   const want = (a, b, i) => (itemsTouch(a, b) && !loose(i) ? 0 : 1);
   let above = p < 0 ? 0 : want(kindOf(state, lines[p]), head, p);
-  if (p >= 0 && head.list === 'number' && !goesOnNumbers(lines, p, block[0].text)) above = 1;
+  if (p >= 0 && head.list === 'number') {
+    if (!goesOnNumbers(lines, p, block[0].text)) above = 1;
+    else if (kindOf(state, lines[p]).type === 'item' && !loose(p)) above = 0;
+  }
   let below = n < 0 ? 0 : want(tail, kindOf(state, lines[n]), n);
   if (n >= 0 && tail.type === 'item' && kindOf(state, lines[n]).list === 'number') {
     const before = [...lines.slice(0, p + 1), ...block];
@@ -327,9 +334,13 @@ function spec(state, lines, touched, userEvent, at, count) {
   const to = startOf(lines, at + Math.max(1, count) - 1);
   const head = lines[at]?.text ?? '';
   const info = blockInfo(head);
+  // The first line of a toggle is hidden: the cursor goes to its title.
+  const toggle = /^<details/i.test(head)
+    && toggleOpening(state.changes(changes).apply(state.doc), at + 1);
   return {
     changes,
-    selection: EditorSelection.cursor(Math.min(from + (info.type === 'hr' ? head.length : info.contentFrom), startOf(lines, lines.length) - 1)),
+    selection: EditorSelection.cursor(toggle ? toggle.titleTo
+      : Math.min(from + (info.type === 'hr' ? head.length : info.contentFrom), startOf(lines, lines.length) - 1)),
     blocks: { from, to },
     scrollIntoView: true,
     userEvent,
@@ -393,6 +404,9 @@ export function moveBlocks(state, first, last, { before = null, indent = null } 
   if (blockOfLine(state, range.first)?.type === 'empty' && range.first === range.last) return null;
   const title = titleLineNumber(doc);
   if (before !== null) before = nextText(doc, Math.max(before, title ? title + 1 : firstBodyLine(doc)));
+  // Nothing goes between the tags of a toggle: before its title is before all of it.
+  const into = before !== null && toggleAt(doc, before);
+  if (into && before <= into.sum) before = into.open;
   if (before !== null && before > range.first && before <= range.last) return null;
   const head = blockOfLine(state, range.first);
   const level = indent ?? head.indent;

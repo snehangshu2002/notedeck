@@ -1340,4 +1340,26 @@ mod tests {
         }
         assert!(include_str!("../../editor/src/editor.css").starts_with("@import \"../../ui/nd-colors.css\";"));
     }
+
+    /// What a page writes into toggles and table cells is drawn by the reading view.
+    #[test]
+    fn toggles_with_blocks_and_cells_of_a_page() {
+        let md = "---\neditor: page\n---\n\n<details>\n<summary>Plain</summary>\n\n- item\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n<details><summary><h2>Inner</h2></summary>\n\n**deep**\n\n</details>\n\n</details>\n";
+        let html = render(md);
+        for part in ["<summary>Plain</summary>", "<li", "<table", "<strong", "<h2 id=\"toggle-inner\""] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        assert_eq!(html.matches("</details>").count(), 2, "{html}");
+
+        let cells = "| h<br>two | b |\n| :--- | --: |\n| <span class=\"nd-c-red\">red</span> | `x\\|y` |\n| [[Note\\|alias]] | a\\|b |\n";
+        for html in [render(cells), render_inert(cells)] {
+            assert_eq!(html.matches("<td").count(), 4, "{html}");
+            assert!(html.contains("h<br>two") && html.contains("<span class=\"nd-c-red\">red</span>"), "{html}");
+            assert!(html.contains("x|y</code>") && html.contains("a|b"), "{html}");
+        }
+        assert!(render(cells).contains("data-wikilink=\"Note\">alias</a>"), "{}", render(cells));
+        assert!(!adds_active_content("", cells));
+        // A line break is nothing more than that.
+        assert!(adds_active_content("", "a<br onclick=x>b\n"));
+    }
 }

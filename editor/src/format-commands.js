@@ -9,6 +9,7 @@ import { syntaxTree, ensureSyntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { blockInfo, frontMatter, inlineSpans } from './page-mode.js';
 import { blockOfLine, isVerbatim } from './blocks.js';
+import { toggleOfSummary } from './toggles.js';
 import {
   NAV_LINE, TOGGLE_HEADING, classOf, codeRanges, colorWrappers, parseClasses, tagPairs, wrapperAt,
 } from './formats.js';
@@ -31,6 +32,8 @@ function lineParts(state, n) {
   const { text } = doc.line(n);
   if (fm && n <= fm.last) return [];
   if (!text.trim() || NAV_LINE.test(text) || /^\s*(`{3,}|~{3,}|\$\$)/.test(text) || isVerbatim(state, n)) return [];
+  const title = toggleOfSummary(doc, n);
+  if (title) return [[title.titleFrom - doc.line(n).from, title.titleTo - doc.line(n).from]];
   const toggle = TOGGLE_HEADING.exec(text);
   if (toggle) {
     const from = text.indexOf('<h') + 4;
@@ -288,7 +291,8 @@ export function toggleMark(state, name) {
   if (state.readOnly) return null;
   const sel = selectionOrWord(state);
   const [type, mark] = MD_MARKS[name];
-  const segs = segments(state, sel.from, sel.to).map((s) => {
+  const plain = (n) => toggleOfSummary(state.doc, n)?.level === 0;
+  const segs = segments(state, sel.from, sel.to).filter((s) => !plain(s.n)).map((s) => {
     const line = state.doc.line(s.n);
     let { a, b } = s;
     const span = enclosing(state, type, line.from + a, line.from + b);

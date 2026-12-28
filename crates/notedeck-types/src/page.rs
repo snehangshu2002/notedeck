@@ -103,7 +103,7 @@ fn color_classes(value: &str) -> bool {
 pub fn is_format_tag(tag: &str) -> bool {
     if matches!(
         tag,
-        "<u>" | "</u>" | "</span>" | "</div>" | "</nav>" | "<details>" | "</details>" | "<summary>" | "</summary>"
+        "<br>" | "<u>" | "</u>" | "</span>" | "</div>" | "</nav>" | "<details>" | "</details>" | "<summary>" | "</summary>"
             | "<h1>" | "</h1>" | "<h2>" | "</h2>" | "<h3>" | "</h3>"
             | "<nav class=\"nd-toc\">" | "<nav class=\"nd-breadcrumb\">"
     ) {
@@ -136,7 +136,7 @@ fn ticks(s: &str) -> usize {
 /// splits a word. Code keeps its text, and other HTML stays as it is. Lines are not added or
 /// removed.
 pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
-    if !["<u>", "class=\"nd-", "<details><summary><h"].iter().any(|t| text.contains(t)) {
+    if !["<br>", "<u>", "class=\"nd-", "<details><summary><h"].iter().any(|t| text.contains(t)) {
         return text.into();
     }
     let mut out = String::with_capacity(text.len());
@@ -193,6 +193,12 @@ pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
             let tag = &rest[..=end];
             let name = tag.trim_start_matches(['<', '/']).split([' ', '>', '/', '\t', '\n']).next().unwrap_or("");
             let closes = tag.starts_with("</");
+            // A line break in a table cell keeps the words on its sides apart.
+            if tag == "<br>" {
+                out.push(' ');
+                rest = &rest[end + 1..];
+                continue;
+            }
             let remove = match name {
                 "u" => tag == "<u>" || tag == "</u>",
                 "span" | "div" | "nav" | "details" => {

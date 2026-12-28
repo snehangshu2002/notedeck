@@ -10,6 +10,10 @@ What changed in each version of NoteDeck, newest first.
 - **A page writes like a page:** the Markdown signs stay hidden, empty blocks show what to type, the front matter is out of the way, and Backspace and Enter work on blocks.
 - **Open as page** and **Open as normal note** in a Markdown file's menu. The only change to the file is the line `editor: page` in its front matter.
 - **Blocks can be handled like blocks:** **+** and **⋮⋮** beside each one, a menu to turn it into something else, duplicate, move or delete it, and dragging to move it or nest a list item.
+- **Tables are edited in their cells:** `Tab`, `Enter` and the arrows move between them, rows and columns are added, moved, aligned and deleted with the mouse, and cells pasted from a spreadsheet fill the table. Untouched rows of the file stay as they were.
+- **Toggles are edited where they stand,** with blocks inside that can be typed, dragged in and out and nested. Open or closed is never written into the file.
+- **Colour** in a block's menu, and **Edit source** for tables, toggles, math and diagrams.
+- What you type right after **New Page**, before the page is there, is no longer lost.
 - **Select whole blocks** with `Escape`, then move, copy, duplicate or delete them. `Alt+Shift+Up` / `Down` moves the block you are in.
 - In a page a picture always shows as a picture, and a pasted one gets a line of its own.
 - **A grouped `/` menu** with recently used blocks: headings, lists, **sub-pages**, images, video, audio and files, table of contents, breadcrumb, toggle headings, dates, emoji, colours and block actions. `@` links pages and dates; `:smile` completes emoji.

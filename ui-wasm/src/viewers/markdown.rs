@@ -1001,6 +1001,11 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     }
                 };
                 *st.editor.borrow_mut() = Some(ed.clone());
+                // A new page: what was typed while it was being made and loaded.
+                if let Some(keys) = crate::typeahead::take(ctx.root, &st.path.borrow()) {
+                    ed.focus();
+                    ed.replay_keys(&keys);
+                }
                 if st.disk.editable() {
                     if let Some(area) = el.closest(".md-editor-wrap").ok().flatten() {
                         let me = Rc::downgrade(&st);

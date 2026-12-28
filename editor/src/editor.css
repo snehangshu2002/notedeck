@@ -934,3 +934,107 @@
 .nd-emojipick-grid { display: grid; grid-template-columns: repeat(8, 1fr); }
 .nd-emojipick-item { border: 0; border-radius: 5px; background: none; font-size: 20px; padding: 2px; cursor: pointer; }
 .nd-emojipick-item:hover, .nd-emojipick-item:focus-visible { background: var(--bg-hover, #8883); }
+
+/* Toggles edited in place */
+.nd-editor-host[data-page] .cm-line.nd-toggle-title { font-weight: 600; }
+.nd-editor-host[data-page] .cm-line.nd-toggle-title.nd-heading { font-weight: 700; }
+.nd-editor-host .nd-toggle-mark {
+  display: inline-block;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nd-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.nd-editor-host .nd-toggle-mark::before { content: "\25B8"; display: inline-block; width: 16px; text-align: center; border-radius: 4px; }
+.nd-editor-host .nd-toggle-mark.is-open::before { content: "\25BE"; }
+.nd-editor-host .nd-toggle-mark:hover::before { background: var(--nd-code-bg); color: var(--nd-fg); }
+.nd-editor-host .nd-toggle-empty {
+  display: block;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 0;
+  background: none;
+  color: var(--nd-muted);
+  font: inherit;
+  cursor: text;
+  opacity: 0.75;
+}
+.nd-editor-host .nd-toggle-empty:hover:not(:disabled) { background: var(--nd-code-bg); }
+
+/* Tables edited in place. The handles sit on the table's border. */
+.nd-editor-host .nd-table2 { position: relative; }
+.nd-editor-host .nd-table-scroll { overflow-x: auto; overflow-y: hidden; padding: 8px 0 2px 8px; margin-left: -8px; }
+.nd-editor-host .nd-table-frame { position: relative; display: inline-block; padding: 0 20px 20px 0; vertical-align: top; }
+.nd-editor-host .nd-table2 table { border-collapse: collapse; min-width: 240px; font-size: 0.93em; }
+.nd-editor-host .nd-table2 th,
+.nd-editor-host .nd-table2 td {
+  border: 1px solid var(--nd-border);
+  padding: 5px 10px;
+  min-width: 90px;
+  max-width: 360px;
+  height: 1.5em;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.nd-editor-host .nd-table2 th { background: var(--nd-code-bg); font-weight: 600; }
+.nd-editor-host .nd-table2 .is-editing { outline: 2px solid var(--nd-accent); outline-offset: -2px; }
+.nd-editor-host .nd-table2 .is-editing .cm-editor { height: auto; background: transparent; outline: 0; }
+.nd-editor-host .nd-table2 .is-editing .cm-scroller { font: inherit; line-height: inherit; overflow: visible; }
+.nd-editor-host .nd-table2 .is-editing .cm-content { padding: 0; min-height: 0; caret-color: var(--nd-fg); }
+.nd-editor-host .nd-table2 .is-editing .cm-line { padding: 0; }
+.nd-editor-host .nd-table2 .nd-image { max-width: 240px; max-height: 160px; }
+.nd-editor-host .nd-table-addcol,
+.nd-editor-host .nd-table-addrow,
+.nd-editor-host .nd-table-rowh,
+.nd-editor-host .nd-table-colh {
+  position: absolute;
+  padding: 0;
+  border: 1px solid var(--nd-border);
+  border-radius: 4px;
+  background: var(--nd-surface);
+  color: var(--nd-muted);
+  font: 13px/1 var(--nd-font-sans);
+  cursor: pointer;
+  opacity: 0;
+}
+.nd-editor-host .nd-table-addcol { top: 0; bottom: 20px; right: 2px; width: 16px; }
+.nd-editor-host .nd-table-addrow { left: 0; right: 20px; bottom: 2px; height: 16px; }
+.nd-editor-host .nd-table-rowh { width: 14px; height: 20px; top: 0; left: 0; touch-action: none; cursor: grab; }
+.nd-editor-host .nd-table-colh { width: 20px; height: 14px; top: 0; left: 0; touch-action: none; cursor: grab; }
+.nd-editor-host .nd-table2:hover .nd-table-addcol,
+.nd-editor-host .nd-table2:hover .nd-table-addrow,
+.nd-editor-host .nd-table-addcol:focus-visible,
+.nd-editor-host .nd-table-addrow:focus-visible,
+.nd-editor-host .has-handles .nd-table-rowh,
+.nd-editor-host .has-handles .nd-table-colh,
+.nd-editor-host .nd-table-rowh:focus-visible,
+.nd-editor-host .nd-table-colh:focus-visible { opacity: 1; }
+.nd-editor-host .nd-table-addcol:hover, .nd-editor-host .nd-table-addrow:hover,
+.nd-editor-host .nd-table-rowh:hover, .nd-editor-host .nd-table-colh:hover { color: var(--nd-fg); border-color: var(--nd-accent); }
+.nd-editor-host .nd-table-dropline { position: absolute; background: var(--nd-accent); pointer-events: none; z-index: 5; }
+.nd-editor-host .nd-table-dropline.is-row { left: 0; right: 20px; height: 3px; }
+.nd-editor-host .nd-table-dropline.is-col { top: 0; bottom: 20px; width: 3px; }
+/* The note's own cursor and selection are behind the cell that is edited. */
+.nd-editor-host .cm-editor.nd-in-cell > .cm-scroller > .cm-selectionLayer,
+.nd-editor-host .cm-editor.nd-in-cell > .cm-scroller > .cm-cursorLayer { display: none; }
+.nd-table-menu { z-index: 60; }
+.nd-table-menu .ctx-item.is-active { color: var(--accent); }
+.nd-table-menu .ctx-item:disabled { opacity: 0.45; cursor: default; }
+
+/* Blocks drawn inside a coloured block. */
+.nd-editor-host .nd-colored-widget[class*="nd-bg-"] { padding: 2px 8px; }
+.nd-editor-host .nd-colored-widget[class*="nd-c-"] th,
+.nd-editor-host .nd-colored-widget[class*="nd-c-"] td,
+.nd-editor-host .nd-colored-widget[class*="nd-c-"] .katex { color: inherit; }
+
+/* The colours of the block menu. */
+.ctx-menu.nd-color-flyout { min-width: 220px; max-height: min(420px, 70vh); overflow-y: auto; }
+.nd-color-flyout .ctx-item { flex: none; justify-content: flex-start; gap: 8px; }
+.nd-color-flyout .ctx-item .nd-sample { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; overflow: visible; border: 1px solid var(--border, #8884); border-radius: 4px; font-weight: 700; }

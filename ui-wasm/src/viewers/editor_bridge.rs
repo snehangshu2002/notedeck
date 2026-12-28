@@ -38,6 +38,9 @@ extern "C" {
     fn set_theme(this: &EditorCore, theme: &str);
     #[wasm_bindgen(method)]
     fn focus(this: &EditorCore);
+    #[wasm_bindgen(method, js_name = replayKeys)]
+    fn replay_keys(this: &EditorCore, keys: &js_sys::Array);
+
     #[wasm_bindgen(method, js_name = revealLine)]
     fn reveal_line(this: &EditorCore, line: u32);
     #[wasm_bindgen(method, js_name = revealPlace)]
@@ -358,6 +361,13 @@ impl EditorHandle {
     pub fn focus(&self) {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.focus();
+        }
+    }
+
+    /// Keys typed before the editor was there (see `typeahead`).
+    pub fn replay_keys(&self, keys: &[String]) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.replay_keys(&names_array(keys));
         }
     }
 

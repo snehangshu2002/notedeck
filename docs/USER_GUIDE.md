@@ -389,7 +389,8 @@ and a number is added if the name is taken. A file you named yourself is never r
 - `Backspace` at the start of a heading, list item, to-do or quote makes it plain text.
 - `Ctrl+Z` takes an automatic change back.
 - `/` opens the block menu of a page and selecting text shows its toolbar (both below).
-- Tables, toggles, math, code, diagrams and callouts show their Markdown while the cursor is in them.
+- Tables and toggles are written in where they are (below). Math, code, diagrams and callouts show their
+  Markdown while the cursor is in them.
 - A picture always shows as a picture. The cursor stands before or after it, and `Backspace` or `Delete`
   beside it removes it. A pasted picture gets a line of its own.
 
@@ -397,11 +398,43 @@ and a number is added if the name is taken. A file you named yourself is never r
 table, a toggle, a divider and a picture are each a block. Point at one and two buttons appear beside it:
 
 - **+** adds an empty block below (`Alt`+click: above) and opens the `/` menu. In a list it adds an item.
-- **⋮⋮** opens the block's menu: **Turn into**, **Duplicate**, **Move up**, **Move down** and **Delete**.
+- **⋮⋮** opens the block's menu: **Turn into**, **Colour** (text or background, the last used on top),
+  **Duplicate**, **Move up**, **Move down** and **Delete**. For a table, a toggle, math or a diagram it also
+  has **Edit source**, which shows the Markdown until the cursor leaves it.
 - **Drag ⋮⋮** to move the block; a coloured line shows where it lands. In a list, drag right or left to
   nest the item or bring it out. `Escape` cancels.
 
 The title stays at the top. Moving a heading moves only the heading, not the text under it.
+
+**Toggles** open and close with the triangle, or `Ctrl+Enter`. The title and everything inside are
+ordinary text and blocks, with their own **+**, **⋮⋮** and `/` menu. Open or closed is only how you are
+looking at it: nothing is written into the file (a toggle written as `<details open>` starts open).
+
+- `Enter` at the end of the title of an open toggle starts its first block; on a closed one it adds
+  another toggle below.
+- `Tab` puts a block into the toggle above it, `Shift+Tab` takes it out. Dragging does both: drop on the
+  title, or between the blocks inside; below the last one, move the pointer left to drop after the toggle.
+- `Backspace` at the start of the title turns the toggle into text and keeps what was in it.
+- Deleting part of a toggle never leaves half of its tags behind.
+
+A toggle written in another way (the title and text on one line, or indented inside a list) is shown as
+a box; click **Edit** to see its Markdown.
+
+**Tables.** `/table` makes one of three columns and rows. Click a cell and type.
+
+| Keys (in a cell) | What they do |
+|---|---|
+| `Tab` / `Shift+Tab` | Next or previous cell; `Tab` in the last one adds a row |
+| `Enter` | The cell below |
+| `Shift+Enter` | A new line in the cell |
+| Arrow keys | Within the text, then on to the next cell or out of the table |
+| `Escape` | Selects the whole table as a block |
+
+The toolbar and the formatting keys work on selected words in a cell. **+** at the right and bottom
+edges adds a column or row. Point at a cell and use the handle at the top of its column or the left of
+its row: click it to insert, duplicate, clear, delete, move or align, or drag it to reorder. The first
+row is always the header. Cells copied from a spreadsheet paste as cells, and the table grows to fit.
+Changing a cell rewrites only that part of the file; a `|` is saved as `\|` and a new line as `<br>`.
 
 | Keys | What they do |
 |---|---|
