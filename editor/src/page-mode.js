@@ -12,6 +12,7 @@ import { EditorView, ViewPlugin, keymap } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
 import { completionStatus } from '@codemirror/autocomplete';
+import { NAV_LINE, colorWrappers, isWrapperLine, tagPairs, wrapperAt } from './formats.js';
 
 export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
 
@@ -188,6 +189,18 @@ export function inlineSpans(state, from, to = from) {
       if (code.some((c) => a >= c.from && a < c.to)) continue;
       spans.push({ type: 'Highlight', open: { from: a, to: a + 2 }, close: { from: b - 2, to: b } });
     }
+    // Underline and colour tags act like marks too.
+    for (const pair of tagPairs(line.text)) {
+      const [a, b] = pair.open;
+      const [c, d] = pair.close;
+      if (code.some((x) => line.from + a >= x.from && line.from + a < x.to)) continue;
+      spans.push({
+        type: pair.type,
+        cls: pair.cls,
+        open: { from: line.from + a, to: line.from + b },
+        close: { from: line.from + c, to: line.from + d },
+      });
+    }
   }
   return spans;
 }
@@ -213,9 +226,14 @@ function cluster(state, pos, dir) {
 // Pictures: in a page they are always shown, so the cursor is before or after one
 // ---------------------------------------------------------------------------
 
-const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
-/** `![[target|label]]` that shows a picture. */
-export const isPictureTarget = (target) => PICTURE_FILE_RE.test(target.split('#')[0].trim());
+const EXTENSION_RE = /\.([A-Za-z0-9]{1,8})$/;
+/** Files whose embed shows their content as text; the rest are objects: pictures, players, cards. */
+const TEXT_EMBEDS = new Set(['md', 'markdown', 'mdown', 'mkd', 'pdf', 'csv', 'tsv', 'xlsx', 'xlsm', 'xls', 'ods', 'tex', 'html', 'htm', 'xhtml']);
+/** `![[target|label]]` that shows a picture, a player or a file card. */
+export function isPictureTarget(target) {
+  const ext = EXTENSION_RE.exec(target.split('#')[0].trim())?.[1].toLowerCase();
+  return Boolean(ext) && !TEXT_EMBEDS.has(ext);
+}
 const EMBED_RE = /!\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
 /** An address the preview shows a picture from: nothing from the web. */
 export const isLocalAddress = (href) => !/^[a-z][a-z0-9+.-]*:|^\/|^\\/i.test(href);
@@ -223,6 +241,8 @@ export const isLocalAddress = (href) => !/^[a-z][a-z0-9+.-]*:|^\/|^\\/i.test(hre
 /** The pictures on a line, as `{from, to}`. */
 export function pictureRanges(state, lineNo) {
   const line = state.doc.line(lineNo);
+  // A table of contents or breadcrumb is one object, like a picture.
+  if (NAV_LINE.test(line.text)) return [{ from: line.from, to: line.to }];
   if (!line.text.includes('![')) return [];
   const found = [];
   const code = [];
@@ -327,6 +347,8 @@ export function pictureInsert(state, from, to, links) {
 // Deleting
 // ---------------------------------------------------------------------------
 
+/** A line that starts with HTML that is not a tag around words. */
+const BLOCK_HTML = /^\s*<(?!u>|\/u>|span\b|\/span>)/;
 const change = (from, to, insert = '') => ({ from, to, insert });
 const edit = (changes, anchor, userEvent) => ({
   changes,
@@ -343,7 +365,7 @@ const isBlank = (line) => !line.text.trim();
 function isPlainText(state, lineNo) {
   const { text } = state.doc.line(lineNo);
   if (!text.trim() || blockInfo(text).type !== 'paragraph') return false;
-  return !/^\s*(\||<|\$\$|```|~~~)/.test(text) && !isRawLine(state, lineNo);
+  return !/^\s*(\||\$\$|```|~~~)/.test(text) && !BLOCK_HTML.test(text) && !isRawLine(state, lineNo);
 }
 
 /** Whether a paragraph right after this line would become part of it. */
@@ -393,6 +415,9 @@ function unmark(state, line, info) {
   return edit(changes, line.from + before.length, 'delete.format');
 }
 
+/** Marks that may begin or end with a space. */
+const NO_SPACE_RULE = new Set(['Link', 'InlineCode', 'Underline', 'Color']);
+
 /** Delete the visible character from `a` to `b` without leaving a mark on its own behind. */
 function deleteChar(state, spans, a, b, cursorAfter) {
   // The whole of a span's text: its marks go with it.
@@ -406,7 +431,7 @@ function deleteChar(state, spans, a, b, cursorAfter) {
   const space = (from, to) => from < to && /^[ \t]+$/.test(state.sliceDoc(from, to));
   // Bold text can't begin or end with a space: the space moves outside the marks.
   for (const s of spans) {
-    if (s.type === 'Link' || s.type === 'InlineCode') continue;
+    if (NO_SPACE_RULE.has(s.type)) continue;
     if (b === s.close.from && a > s.open.to) {
       const kept = state.sliceDoc(s.open.to, a);
       const tail = kept.length - kept.trimEnd().length;
@@ -431,6 +456,16 @@ function deleteChar(state, spans, a, b, cursorAfter) {
 /** `from`..`to` as deletions that keep half-selected pairs of marks whole. */
 export function cleanDelete(state, from, to) {
   const spans = inlineSpans(state, from, to);
+  // The tags of a coloured block are kept whole, or go with all of its content.
+  const { doc } = state;
+  for (const w of colorWrappers(doc)) {
+    // With the blank line outside each tag: text never ends up on a tag's line.
+    const above = w.open > 2 && !doc.line(w.open - 1).text.trim() ? doc.line(w.open - 1).from - 1 : doc.line(w.open).from;
+    const below = w.close + 1 < doc.lines && !doc.line(w.close + 1).text.trim() ? doc.line(w.close + 1).to + 1 : doc.line(w.close).to;
+    const open = { from: above, to: doc.line(w.first).from };
+    const close = { from: doc.line(w.last).to, to: below };
+    if (from < close.to && to > open.from) spans.push({ type: 'Wrapper', open, close });
+  }
   const keep = [];
   let start = from;
   let end = to;
@@ -504,6 +539,12 @@ export function pageBackspace(state) {
     if (line.number === titleLineNumber(doc)) return NOTHING;
     return unmark(state, line, info);
   }
+  const wrapper = wrapperAt(doc, line.number);
+  // At the start of a coloured block the colour goes.
+  if (wrapper && pos === line.from && line.number === wrapper.first) {
+    const open = doc.line(wrapper.open);
+    return edit(unwrapChanges(state, wrapper), open.from, 'delete.format');
+  }
   if (pos === line.from) {
     if (line.number === 1 || line.from <= body) return NOTHING;
     const prev = doc.line(line.number - 1);
@@ -514,8 +555,14 @@ export function pageBackspace(state) {
     if (isBlank(prev) && prev.from > body && !isRawLine(state, line.number)) {
       const above = doc.line(line.number - 2);
       const joinable = above.from >= body && !isBlank(above) && blockInfo(above.text).type !== 'hr'
-        && !isRawLine(state, above.number) && !/^\s*(<|\$\$)/.test(above.text);
+        && !isRawLine(state, above.number) && !BLOCK_HTML.test(above.text) && !above.text.startsWith('$$');
       if (joinable) return edit(change(above.to, line.from), above.to, 'delete');
+      // Text is never joined onto a closing tag, which would take it into that block.
+      if (/^<\/(div|details)>\s*$/.test(above.text)) {
+        if (isBlank(line)) return edit(change(prev.from, line.from), above.to, 'delete');
+        const ended = wrapperAt(doc, above.number);
+        return ended ? goTo(doc.line(ended.last).to) : NOTHING;
+      }
     }
     return pos === sel.head ? null : edit(change(line.from - 1, line.from), line.from - 1, 'delete');
   }
@@ -542,6 +589,7 @@ export function pageDelete(state) {
   const spans = inlineSpans(state, sel.head);
   const marks = marksOf(spans);
   const pos = skipMarks(marks, sel.head, 1);
+  if (pos === line.to && wrapperAt(doc, line.number)?.last === line.number) return NOTHING;
   if (pos === line.to) {
     if (line.number === doc.lines) return pos === sel.head ? null : NOTHING;
     const next = doc.line(line.number + 1);
@@ -601,6 +649,9 @@ export function pageEnter(state) {
   let pos = sel.head;
   const line = doc.lineAt(pos);
   if (pos < bodyStart(doc)) return NOTHING;
+  if (NAV_LINE.test(line.text)) {
+    return pos === line.from ? edit(change(pos, pos, '\n\n'), pos, 'input') : blockAfter(state, line);
+  }
   if (isRawLine(state, line.number) || isCalloutLine(doc, line.number)) return null;
   const info = blockInfo(line.text);
   if (info.type === 'hr') {
@@ -661,10 +712,104 @@ export function pageEnter(state) {
   }
 
   if (empty) return null;
+  const wrapper = wrapperAt(doc, line.number);
   if (pos === line.from) return edit(change(pos, pos, '\n\n'), pos + 2, 'input');
+  // After a coloured block comes an ordinary one; split in the middle, both keep the colour.
+  if (wrapper && pos === line.to && line.number === wrapper.last) return blockAfter(state, doc.line(wrapper.close));
   if (pos === line.to) return blockAfter(state, line);
-  const s = split('\n\n');
+  const s = split(wrapper ? `\n\n</div>\n\n<div class="${wrapper.cls}">\n\n` : '\n\n');
   return edit(s.changes, s.anchor, 'input');
+}
+
+/** Take the tags of a coloured block away, with the blank lines inside them. */
+function unwrapChanges(state, w) {
+  const { doc } = state;
+  const inside = doc.sliceString(doc.line(w.first).from, doc.line(w.last).to);
+  return change(doc.line(w.open).from, doc.line(w.close).to, inside);
+}
+
+// ---------------------------------------------------------------------------
+// Nesting
+// ---------------------------------------------------------------------------
+
+/**
+ * Tab and Shift+Tab on a list item: one level in, under the item above, or out to the list
+ * around it. The item goes with what is nested in it. An item goes in only as far as Markdown
+ * reads it as nested: to where the text of the item above begins.
+ */
+export function pageTab(state, dir) {
+  if (state.readOnly || !state.selection.main.empty) return null;
+  const { doc } = state;
+  const head = state.selection.main.head;
+  const line = doc.lineAt(head);
+  const info = blockInfo(line.text);
+  if (!LIST_TYPES.has(info.type) || info.quote || isRawLine(state, line.number)) return null;
+  const width = info.indent.length;
+  let indent = null;
+  let number = 1;
+  if (dir < 0) {
+    if (!width) return NOTHING;
+    indent = outerIndent(state, line.number, info.indent);
+  } else {
+    for (let n = line.number - 1; n >= 1; n--) {
+      const { text } = doc.line(n);
+      if (!text.trim()) continue;
+      const other = blockInfo(text);
+      const depth = /^[ \t]*/.exec(text)[0].length;
+      if (!LIST_TYPES.has(other.type)) {
+        if (depth > width) continue;
+        break;
+      }
+      if (other.indent.length > width) {
+        // The last item already nested: go in beside it.
+        indent ??= other.indent;
+        if (other.type === 'ordered' && other.indent === indent && number === 1) number = other.number + 1;
+        continue;
+      }
+      if (other.indent.length === width) {
+        indent ??= ' '.repeat(width + (other.type === 'ordered' ? String(other.number).length + 2 : 2));
+      } else indent = null;
+      break;
+    }
+    if (indent === null || indent.length <= width) return NOTHING;
+  }
+  const delta = indent.length - width;
+  const changes = [];
+  let landed = number;
+  if (info.type === 'ordered') {
+    const at = line.from + width;
+    let next = number;
+    if (dir < 0) {
+      for (let n = line.number - 1; n >= 1; n--) {
+        const other = blockInfo(doc.line(n).text);
+        if (other.type !== 'ordered' || other.indent.length < indent.length) break;
+        if (other.indent === indent) {
+          next = other.number + 1;
+          break;
+        }
+      }
+    }
+    changes.push(change(at, at + String(info.number).length, String(next)));
+    landed = next;
+  }
+  for (let n = line.number; n <= doc.lines; n++) {
+    const next = doc.line(n);
+    if (n > line.number && next.text.trim() && /^[ \t]*/.exec(next.text)[0].length <= width) break;
+    if (!next.text.trim()) continue;
+    changes.push(delta > 0 ? change(next.from, next.from, ' '.repeat(delta)) : change(next.from, next.from - delta));
+  }
+  // The items that follow: after it in the list it joins, or closing the gap it left.
+  if (info.type === 'ordered') {
+    changes.push(...(dir < 0 ? renumber(state, line, { ...info, indent }, landed + 1) : renumber(state, line, info, info.number)));
+  }
+  const set = state.changes(changes);
+  return {
+    changes: set,
+    selection: EditorSelection.cursor(set.mapPos(head, 1)),
+    scrollIntoView: true,
+    userEvent: 'input.indent',
+    annotations: isolateHistory.of('full'),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -690,7 +835,7 @@ export function pageInput(state, from, to, text) {
   const after = line.text.slice(from - line.from);
 
   // Typing beside a picture that is a block of its own starts a new paragraph.
-  if (line.text.includes('![') && text.trim() && isPictureLine(state, line.number)) {
+  if ((line.text.includes('![') || NAV_LINE.test(line.text)) && text.trim() && isPictureLine(state, line.number)) {
     if (!after.trim()) {
       const tail = line.number < doc.lines && isPlainText(state, line.number + 1) ? '\n' : '';
       return edit(change(line.to, line.to, `\n\n${text}${tail}`), line.to + 2 + text.length, 'input.type');
@@ -728,7 +873,7 @@ export function pageInput(state, from, to, text) {
   }
   if (/^[ \t]+$/.test(text)) {
     // A space at the edge of bold text goes outside it, or the marks would stop working.
-    const spans = inlineSpans(state, from).filter((s) => s.type !== 'Link' && s.type !== 'InlineCode');
+    const spans = inlineSpans(state, from).filter((s) => !NO_SPACE_RULE.has(s.type));
     let pos = from;
     for (let s; (s = spans.find((x) => x.close.from === pos && x.open.to < from));) pos = s.close.to;
     if (pos === from) {
@@ -811,9 +956,29 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
   const next = selection ?? tr.newSelection;
   const clamp = (pos) => Math.max(pos, body);
   let changed = false;
+  const moved = !tr.docChanged && selection;
+  const before = tr.startState.selection.main.head;
+  /** A click or an arrow key never stops on the hidden tags of a coloured block. */
+  const outside = (pos) => {
+    let at = pos;
+    for (let i = 0; i < 4; i++) {
+      const n = newDoc.lineAt(at).number;
+      if (!isWrapperLine(newDoc, n)) break;
+      const w = wrapperAt(newDoc, n);
+      const up = at < before;
+      if (n < w.first) at = up && w.open > 1 && newDoc.line(w.open).from > body ? newDoc.line(w.open).from - 1 : newDoc.line(w.first).from;
+      else at = !up && w.close < newDoc.lines && at > before ? newDoc.line(w.close).to + 1 : newDoc.line(w.last).to;
+    }
+    return at;
+  };
   const ranges = next.ranges.map((range) => {
     let anchor = clamp(range.anchor);
     let head = clamp(range.head);
+    if (moved) {
+      const empty = anchor === head;
+      head = outside(head);
+      anchor = empty ? head : outside(anchor);
+    }
     // A click or an arrow key never stops in front of a hidden block mark.
     if (!tr.docChanged && selection && anchor === head) {
       const line = newDoc.lineAt(head);
@@ -920,6 +1085,7 @@ export function pageExtension({ onTitleLeave } = {}) {
       { key: 'Backspace', run: run(pageBackspace) },
       { key: 'Delete', run: run(pageDelete) },
       { key: 'Enter', run: run(pageEnter) },
+      { key: 'Tab', run: run((s) => pageTab(s, 1)), shift: run((s) => pageTab(s, -1)) },
       { key: 'ArrowLeft', run: run((s) => pageMove(s, -1)), shift: run((s) => pageMove(s, -1, true)) },
       { key: 'ArrowUp', run: vertical(false, false), shift: vertical(false, true) },
       { key: 'ArrowDown', run: vertical(true, false), shift: vertical(true, true) },

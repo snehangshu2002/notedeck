@@ -262,6 +262,7 @@ async fn mount(st: Rc<Split>, el: Element) {
         theme: ctx.theme.get_untracked(),
         page: false,
         collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, path.clone())),
+        ..Default::default()
     };
     if !st.disk.editable() {
         (ctx.set_status)(NOT_UTF8.into());

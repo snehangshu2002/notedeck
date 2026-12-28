@@ -242,6 +242,9 @@ enum ByteRange {
     Unsatisfiable,
 }
 
+/// The most of a video or sound file answered at once.
+const MEDIA_PIECE: u64 = 4 * 1024 * 1024;
+
 /// Parse `bytes=a-b`, `bytes=a-` and `bytes=-n` for a file of `len` bytes. Multi-part ranges
 /// count as `Full`.
 fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
@@ -277,7 +280,11 @@ fn serve_range(
     let (status, body, content_range) = match parse_range(range, len) {
         ByteRange::Full => return None,
         ByteRange::Unsatisfiable => (StatusCode::RANGE_NOT_SATISFIABLE, Vec::new(), format!("bytes */{len}")),
-        ByteRange::Part(first, last) => {
+        ByteRange::Part(first, mut last) => {
+            // A player asks for "everything from here": give it in pieces, not a whole film at once.
+            if mime.starts_with("video/") || mime.starts_with("audio/") {
+                last = last.min(first.saturating_add(MEDIA_PIECE - 1));
+            }
             let mut buf = vec![0; usize::try_from(last - first + 1).ok()?];
             file.seek(SeekFrom::Start(first)).ok()?;
             file.read_exact(&mut buf).ok()?;
@@ -438,6 +445,19 @@ mod tests {
         }
         let plain = respond(StatusCode::OK, "image/png", vec![], None);
         assert!(plain.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+    }
+
+    #[test]
+    fn media_comes_in_pieces_and_other_files_as_asked() {
+        let dir = crate::fsutil::tests::temp_dir("media-range");
+        let file = dir.join("a.mp4");
+        std::fs::write(&file, vec![7u8; MEDIA_PIECE as usize + 100]).unwrap();
+        let get = |mime: &str| serve_range(&file, Some("bytes=0-"), mime, None).unwrap();
+        let media = get("video/mp4");
+        assert_eq!(media.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(media.body().len() as u64, MEDIA_PIECE);
+        assert_eq!(media.headers()[header::CONTENT_RANGE], format!("bytes 0-{}/{}", MEDIA_PIECE - 1, MEDIA_PIECE + 100).as_str());
+        assert_eq!(get("application/pdf").body().len() as u64, MEDIA_PIECE + 100);
     }
 
     #[test]

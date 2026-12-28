@@ -628,6 +628,12 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The name of a folder as the sidebar shows it, or nothing.
+pub fn folder_name(state: &AppState, id: u32) -> String {
+    let config = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    config.roots.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

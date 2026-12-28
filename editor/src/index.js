@@ -69,6 +69,10 @@ import {
 } from './live-preview.js';
 import { formatKeymap, runFormat } from './format.js';
 import { slashCommandSource } from './slash-menu.js';
+import {
+  createMentionSource, createPageSlashSource, emojiSource, pageCompletionConfig,
+} from './page-slash.js';
+import { pageFormatKeymap, pageToolbar } from './page-toolbar.js';
 import { initialCursor, pageExtension, pictureInsert } from './page-mode.js';
 import { blockSelectExtension } from './block-select.js';
 import { blockGutterExtension } from './block-gutter.js';
@@ -265,7 +269,10 @@ export function create(container, options = {}) {
     onEmbed: options.onEmbed || null,
     onPasteImage: options.onPasteImage || null,
     onTitleLeave: options.onTitleLeave || null,
+    onCommand: options.onCommand || null,
   };
+  // The folders and the name a breadcrumb shows.
+  let crumbs = Array.isArray(options.crumbs) ? options.crumbs : [];
   let baseUrl = options.baseUrl || null;
   const isMarkdown = () => currentMode === 'live' || currentMode === 'raw';
 
@@ -290,7 +297,8 @@ export function create(container, options = {}) {
   function buildPageExtension() {
     if (!pageActive()) return [];
     // Picked blocks come first: they take the arrows, Enter and Backspace over.
-    return [blockSelectExtension, blockGutterExtension, pageExtension({
+    return [blockSelectExtension, blockGutterExtension, pageFormatKeymap,
+      createSelectionBubbleExtension(() => currentMode, pageToolbar), pageExtension({
       onTitleLeave: (title) => {
         if (typeof callbacks.onTitleLeave === 'function' && !view.state.readOnly) callbacks.onTitleLeave(title);
       },
@@ -301,14 +309,32 @@ export function create(container, options = {}) {
   function applyPage(effects) {
     const active = pageActive();
     hostEl.toggleAttribute('data-page', active);
-    view.dispatch({ effects: [...effects, pageCompartment.reconfigure(buildPageExtension())] });
+    view.dispatch({
+      effects: [...effects, pageCompartment.reconfigure(buildPageExtension()),
+        autocompleteCompartment.reconfigure(buildAutocompleteExtension(currentMode))],
+    });
     // The cursor may not stay where a page hides the text.
     if (active) view.dispatch({ selection: view.state.selection });
   }
 
   const wikilinkSource = createWikilinkSource(() => callbacks.onQueryLinks);
 
+  /** What the menus of a page can ask of the app. */
+  const pageContext = () => ({
+    files: Boolean(options.files) && !view.state.readOnly && typeof callbacks.onCommand === 'function',
+    command: (name) => {
+      const at = view.state.selection.main.head;
+      const id = beginInsert(at);
+      if (id) callbacks.onCommand(name, id);
+    },
+    queryLinks: callbacks.onQueryLinks,
+  });
+  const pageSources = [wikilinkSource, createPageSlashSource(pageContext), createMentionSource(pageContext), emojiSource];
+
   function buildAutocompleteExtension(mode) {
+    if (mode === 'live' && currentPage) {
+      return autocompletion({ override: pageSources, activateOnTyping: true, closeOnBlur: true, ...pageCompletionConfig });
+    }
     if (mode === 'live' || mode === 'raw') {
       return autocompletion({
         override: [wikilinkSource, slashCommandSource],
@@ -434,14 +460,16 @@ export function create(container, options = {}) {
     pending.delete(id);
     if (!at || destroyed || view.state.readOnly) return false;
     if (!dests.length) return true;
-    const insert = dests.map((d) => `![](${d})`).join('\n\n');
+    // Embeds and links come written; the rest are addresses of pictures.
+    const links = dests.map((d) => (/^!?\[/.test(d) ? d : `![](${d})`));
+    const insert = links.join('\n\n');
     // Selected text is replaced only if it is still what was selected.
     const from = view.state.sliceDoc(at.from, at.to) === at.text ? at.from : at.to;
     const sel = view.state.selection.main;
     const follow = sel.from === at.from && sel.to === at.to;
     let put = { from, to: at.to, insert, end: from + insert.length };
     // In a page a picture is a block of its own.
-    if (pageActive()) put = pictureInsert(view.state, from, at.to, dests.map((d) => `![](${d})`));
+    if (pageActive()) put = pictureInsert(view.state, from, at.to, links);
     view.dispatch({
       changes: { from: put.from, to: put.to, insert: put.insert },
       selection: follow ? { anchor: put.end } : undefined,
@@ -561,6 +589,7 @@ export function create(container, options = {}) {
         onDiagram: callbacks.onDiagram,
         onEmbed: callbacks.onEmbed,
         baseUrl,
+        crumbs,
       })),
       createSelectionBubbleExtension(() => currentMode),
       createWikilinkClickExtension(() => callbacks.onOpenLink, () => currentMode),
@@ -777,6 +806,11 @@ export function create(container, options = {}) {
 
     setBaseUrl(url) {
       baseUrl = url;
+    },
+
+    setCrumbs(names) {
+      crumbs = Array.isArray(names) ? names : [];
+      view.dispatch({ effects: setLivePreviewModeEffect.of(currentMode === 'live') });
     },
 
     getCursorLine() {

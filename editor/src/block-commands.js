@@ -9,7 +9,11 @@
 
 import { Annotation, EditorSelection, Facet } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
+import { EditorState } from '@codemirror/state';
+import { markdown } from '@codemirror/lang-markdown';
+import { GFM } from '@lezer/markdown';
 import { blockInfo, titleLineNumber } from './page-mode.js';
+import { colorWrappers } from './formats.js';
 import { blockOfLine, firstBodyLine, isVerbatim, nextText, prevText, sibling, wholeBlocks } from './blocks.js';
 
 /** Marks a command on blocks, which co-editing must keep as an undo step of its own too. */
@@ -542,6 +546,8 @@ export function turnKinds(block) {
   if (!block || block.title) return [];
   const all = TURN_KINDS.map(([kind]) => kind);
   if (block.type === 'code' || block.type === 'details') return ['text'];
+  // What is inside a coloured block is turned; the colour stays.
+  if (block.type === 'color') return all;
   if (!['paragraph', 'heading', 'item', 'quote', 'callout', 'empty'].includes(block.type)) return [];
   return all.filter((kind) => kind !== currentKind(block) && !(block.type === 'empty' && kind === 'text'));
 }
@@ -588,7 +594,8 @@ function contentOf(state, block) {
     const summary = /<summary[^>]*>([\s\S]*?)<\/summary>/i.exec(all);
     const rest = summary ? all.slice(summary.index + summary[0].length) : all.replace(/^[\s\S]*?<details[^>]*>/i, '');
     const inner = trimBlank(rest.replace(/<\/details>\s*$/i, '').split('\n'));
-    body = [summary ? summary[1].trim() : '', ...(inner.length ? ['', ...inner] : [])];
+    const words = summary ? summary[1].trim().replace(/^<h([1-6])>(.*)<\/h\1>$/, '$2') : '';
+    body = [words, ...(inner.length ? ['', ...inner] : [])];
   } else if (block.type === 'paragraph') {
     body = lines.map((t) => t.replace(/^[ \t]+/, ''));
   } else if (block.type === 'empty') body = [''];
@@ -629,6 +636,7 @@ function written(body, kind) {
 function turned(state, block, kind) {
   const lines = [];
   for (let n = block.first; n <= block.last; n++) lines.push(state.doc.line(n).text);
+  if (block.type === 'color') return turnedInside(state, block, kind, lines);
   if (block.type === 'item' && isList(kind)) {
     // Another list marker: only the marker changes, and what is inside follows it.
     const info = blockInfo(lines[0]);
@@ -643,6 +651,19 @@ function turned(state, block, kind) {
   const out = written(body, kind);
   if (nested.length) out.push('', ...nested);
   return out.map((t) => (t.trim() ? indent + t : ''));
+}
+
+/** A coloured block with what is in it turned into `kind`; unchanged when that can't be. */
+function turnedInside(state, block, kind, lines) {
+  const w = colorWrappers(state.doc).find((x) => x.open === block.first);
+  if (!w) return lines;
+  const inner = lines.slice(w.first - w.open, w.last - w.open + 1);
+  // A line above keeps the first heading from counting as a title.
+  const alone = EditorState.create({ doc: `x\n\n${inner.join('\n')}`, extensions: [markdown({ extensions: [GFM] })] });
+  const spec = turnInto(alone, 3, alone.doc.lines, kind);
+  if (!spec) return lines;
+  const next = alone.update({ changes: spec.changes }).state.doc.toString().split('\n').slice(2);
+  return [...lines.slice(0, w.first - w.open), ...next, ...lines.slice(w.last - w.open + 1)];
 }
 
 export function turnInto(state, first, last, kind) {

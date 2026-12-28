@@ -12,6 +12,7 @@ import { blockInfo } from './page-mode.js';
 import {
   blockAfterLine, blockAt, blockOfLine, blockSelection, firstBodyLine, nextText, prevText, selectedLines, wholeBlocks,
 } from './blocks.js';
+import { wrapperAt } from './formats.js';
 import {
   TURN_KINDS, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertEmpty, moveBlocks,
   moveStep, turnInto, turnKinds,
@@ -20,7 +21,7 @@ import { runBlocks, selectBlocks } from './block-select.js';
 
 const GRIP = '<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.4"/><circle cx="8" cy="3" r="1.4"/><circle cx="2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="2" cy="13" r="1.4"/><circle cx="8" cy="13" r="1.4"/></svg>';
 const PLUS = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
-const LEVEL_PX = 28;
+const LEVEL_PX = 24; // one level of a list, as live-preview.js indents it
 
 function element(tag, cls, text) {
   const el = document.createElement(tag);
@@ -289,7 +290,10 @@ class BlockHandles {
       key: this,
       read: (view) => {
         if (this.block === null || this.block > view.state.doc.length) return null;
-        const line = view.state.doc.lineAt(this.block);
+        let line = view.state.doc.lineAt(this.block);
+        // A coloured block starts with hidden tags: stand beside its first words.
+        const wrapper = wrapperAt(view.state.doc, line.number);
+        if (wrapper?.open === line.number) line = view.state.doc.line(wrapper.first);
         const info = blockInfo(line.text);
         const row = view.lineBlockAt(line.from);
         const at = view.coordsAtPos(Math.min(line.to, line.from + info.contentFrom), 1);

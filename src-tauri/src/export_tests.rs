@@ -216,3 +216,26 @@ fn a_stand_in_pandoc_is_run_retried_and_stopped() {
     assert!(slow.contains("too long"), "{slow}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn page_blocks_are_kept_and_players_become_links() {
+    let md = "---\neditor: page\n---\n\n# T\n\n<u>u</u> <span class=\"nd-c-red\">red</span>\n\n<div class=\"nd-bg-blue\">\n\nblue\n\n</div>\n\n<nav class=\"nd-toc\"></nav>\n\n<nav class=\"nd-breadcrumb\"></nav>\n\n<details><summary><h2>Head</h2></summary>\n\nin\n\n</details>\n";
+    let body = notedeck_types::page::fill_breadcrumb(&crate::markdown::render(md), &notedeck_types::page::crumbs("Lib", "a/T.md"));
+    let player = "<video class=\"nd-video\" controls preload=\"metadata\" src=\"http://notefile.localhost/3/a/assets/my%20clip.mp4\"></video>";
+    let read: ImageReader = Arc::new(|_| Err("no".into()));
+    let card = format!("<span class=\"nd-embed-card nd-media\"><header title=\"Open x\">CARD</header>{player}</span>");
+    let (html, problems) = clean(&format!("{body}{card}"), 3, "a", read);
+    assert!(!html.contains("CARD") && !html.contains("nd-embed-card"), "{html}");
+    for part in [
+        "<u>u</u>", "class=\"nd-c-red\"", "<div class=\"nd-bg-blue\"", "<a href=\"#toggle-head\"", "<span>Lib</span>",
+        "<details>", "<h2 id=\"toggle-head\"", "<a class=\"nd-media-link\" href=\"assets/my%20clip.mp4\" rel=\"noopener noreferrer\">my clip.mp4</a>",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    assert!(!html.contains("<video"));
+    assert!(problems.iter().any(|p| p.starts_with("my clip.mp4: can't play")), "{problems:?}");
+    let page = document("T", &html, false);
+    assert!(page.contains(".nd-c-red {") && page.contains("nav.nd-toc"));
+    assert_eq!(relative("a/b", "a/c.mp3"), "../c.mp3");
+}
+

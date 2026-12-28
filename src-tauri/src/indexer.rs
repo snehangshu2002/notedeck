@@ -288,7 +288,7 @@ fn read_content(rel: &str, abs: &Path, kind: &str) -> Content {
     let is_text = matches!(kind, "markdown" | "text" | "latex");
     #[cfg(test)]
     assert!(!rel.ends_with("panics-in-tests.txt"));
-    let raw_text = if is_text { read_string(abs) } else { String::new() };
+    let mut raw_text = if is_text { read_string(abs) } else { String::new() };
     let (props, links, inline_tags) = match kind {
         "markdown" => {
             let (props, fm_tags, md_body) = parse_frontmatter(&raw_text);
@@ -297,6 +297,10 @@ fn read_content(rel: &str, abs: &Path, kind: &str) -> Content {
                 if !tags.contains(&t) {
                     tags.push(t);
                 }
+            }
+            // Search and its snippets see the words, not the underline and colour tags.
+            if let std::borrow::Cow::Owned(plain) = notedeck_types::page::strip_format_tags(&raw_text) {
+                raw_text = plain;
             }
             (props, links, tags)
         }
@@ -345,7 +349,8 @@ pub fn locate_terms(path: &Path, terms: &[String]) -> (Option<u32>, Option<u32>)
         any
     }
     match kind_of(path) {
-        "markdown" | "text" | "latex" => (None, first(read_string(path).lines(), terms)),
+        "markdown" => (None, first(notedeck_types::page::strip_format_tags(&read_string(path)).lines(), terms)),
+        "text" | "latex" => (None, first(read_string(path).lines(), terms)),
         "pdf" => {
             let pages = pdftext::read(path).pages;
             (first(pages.iter().map(String::as_str), terms), None)

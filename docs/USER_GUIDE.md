@@ -388,7 +388,7 @@ and a number is added if the name is taken. A file you named yourself is never r
 - `Enter` goes on with a list; on an empty item it leaves the list. After a heading it starts a paragraph.
 - `Backspace` at the start of a heading, list item, to-do or quote makes it plain text.
 - `Ctrl+Z` takes an automatic change back.
-- `/` opens the block menu and selecting text shows the formatting buttons, as in any note.
+- `/` opens the block menu of a page and selecting text shows its toolbar (both below).
 - Tables, toggles, math, code, diagrams and callouts show their Markdown while the cursor is in them.
 - A picture always shows as a picture. The cursor stands before or after it, and `Backspace` or `Delete`
   beside it removes it. A pasted picture gets a line of its own.
@@ -416,6 +416,51 @@ The title stays at the top. Moving a heading moves only the heading, not the tex
 Typing does nothing while blocks are selected. Each of these is one `Ctrl+Z` step.
 - To change a link's address, or anything else a page hides, switch to **Source** (`Ctrl+E`). A page
   opens in **Live** again the next time.
+
+**The `/` menu of a page** is grouped under **Basic**, **Media**, **Advanced**, **Inline**, **Turn
+into**, **Colours** and **Actions**, with the ones you used last at the top. Type after the `/` to
+filter (`/todo`, `/h2`, `/red`). In an empty block the choice takes its place; in a block with text it
+goes below, keeping lists, quotes and indentation. One `Ctrl+Z` takes it back.
+
+- **Page** makes a page inside this one: `Untitled.md` in a folder named after this page
+  (`Trip plan/` for `Trip plan.md`), with a `[[link]]` here. Give it a title and the file and the link
+  follow. (In an SSH folder links are not rewritten on renaming.)
+- **Image**, **Video**, **Audio** and **File** ask for files and copy them beside the note or into its
+  `assets` folder, as pasted pictures are (see Settings). Video and sound get a player, other files a
+  card that opens them. Not offered for a file opened on its own.
+- **Date** inserts a date such as `28 Dec 2026`; in a to-do it inserts the due date `📅 2026-12-28`.
+- **Emoji** opens a picker; typing `:smile` also offers it.
+- **Table of contents**, **Breadcrumb** and **Toggle heading 1-3** are blocks of their own (below).
+
+Type `@` for today, tomorrow, another date or a link to a page.
+
+**The toolbar** over selected text has **Turn into**, bold, italic, underline, strikethrough, code,
+link, equation and **colour** (text and background, with the last used on top).
+
+| Keys (in a page) | What they do |
+|---|---|
+| `Ctrl+B`, `Ctrl+I`, `Ctrl+U` | Bold, italic, underline |
+| `Ctrl+Shift+S` | Strikethrough |
+| ``Ctrl+` `` | Code (`Ctrl+E` still switches between Live, Split and Source) |
+| `Ctrl+K` | Link |
+| `Ctrl+Shift+H` | The last used colour |
+| `Tab` / `Shift+Tab` | Nest a list item under the one above, or bring it out |
+
+**How these are saved.** What Markdown has no sign for is written as a little HTML, which other
+programs show or ignore:
+
+| You see | In the file |
+|---|---|
+| Underline | `<u>text</u>` |
+| Text or background colour | `<span class="nd-c-red">text</span>`, `<span class="nd-bg-red">text</span>`, both: `class="nd-c-red nd-bg-blue"` |
+| A whole block in colour | `<div class="nd-c-red">`, a blank line, the block, a blank line, `</div>`. A list item is coloured with a `span` |
+| Toggle heading | `<details><summary><h2>Title</h2></summary>`, a blank line, the content, a blank line, `</details>` |
+| Table of contents, breadcrumb | `<nav class="nd-toc"></nav>`, `<nav class="nd-breadcrumb"></nav>` |
+| Video, sound, file | `![[folder/assets/clip.mp4]]` |
+
+Colours are gray, brown, orange, yellow, green, blue, purple, pink and red; **Default** removes them.
+Search looks at the words and not at these tags. **Export**: HTML and print keep them; video and sound
+become links to the files; Word keeps underline but not colours.
 
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
 normal note** switches it back. Only the line in the front matter changes. This is not offered for a file

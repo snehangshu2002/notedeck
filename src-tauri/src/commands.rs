@@ -291,6 +291,32 @@ pub async fn pick_file(app: AppHandle) -> Option<String> {
     .flatten()
 }
 
+/// The files to put into a page: `kind` is "image", "video", "audio" or "file".
+#[tauri::command]
+pub async fn pick_attachments(app: AppHandle, kind: String) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (title, name, extensions): (&str, &str, &[&str]) = match kind.as_str() {
+            "image" => ("Add a picture", "Pictures", &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]),
+            "video" => ("Add a video", "Videos", &["mp4", "webm", "m4v", "mov", "ogv"]),
+            "audio" => ("Add sound", "Sound", &["mp3", "wav", "ogg", "oga", "m4a", "flac", "aac", "opus"]),
+            _ => ("Attach a file", "", &[]),
+        };
+        let mut dialog = app.dialog().file().set_title(title);
+        if !extensions.is_empty() {
+            dialog = dialog.add_filter(name, extensions);
+        }
+        dialog
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn pick_files(app: AppHandle) -> Vec<String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -897,6 +923,77 @@ fn create_note_sync(state: &AppState, root: u32, parent: String, name: String, k
     })?;
     std::io::Write::write_all(&mut f, content.as_bytes()).map_err(e)?;
     Ok(to_rel(&state.root_path(root)?, &target).unwrap_or_default())
+}
+
+/// "/page": a new page inside the page `note`, in a folder named after it beside it.
+#[tauri::command]
+pub async fn create_subpage(app: AppHandle, root: u32, note: String) -> R<SubPage> {
+    blocking(move || create_subpage_sync(&app.state::<AppState>(), root, &note)).await
+}
+
+#[derive(serde::Serialize)]
+pub struct SubPage {
+    pub path: String,
+    /// The `[[link]]` to it for the parent page.
+    pub link: String,
+}
+
+fn create_subpage_sync(state: &AppState, root: u32, note: &str) -> R<SubPage> {
+    let (dir, name) = note.rsplit_once('/').unwrap_or(("", note));
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    // Without the characters a folder or a `[[link]]` can't hold.
+    let folder = notedeck_types::page::file_stem(stem).unwrap_or_else(|| "Page".into());
+    let parent = join_rel(dir, &folder);
+    let names = (1..1000).map(|n| if n == 1 { "Untitled".to_string() } else { format!("Untitled {n}") });
+    let done = |stem: String| SubPage { path: format!("{parent}/{stem}.md"), link: format!("[[{folder}/{stem}]]") };
+    if let Some(lib) = state.remote(root) {
+        lib.mkdir(&parent)?;
+        for name in names {
+            let (file, content) = build_note_file(&name, "page");
+            let rel = join_rel(&parent, &file);
+            if !lib.exists(&rel)? {
+                lib.create(&rel, content.as_bytes())?;
+                return Ok(done(name));
+            }
+        }
+    } else {
+        let beside = state.resolve(root, dir)?;
+        match fs::create_dir(beside.join(&folder)) {
+            Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("Cannot make the folder “{folder}”: {err}")),
+            _ => {}
+        }
+        // Checked once it is there: it may be a link that leads out of the library.
+        let inside = state.resolve(root, &parent)?;
+        if !inside.is_dir() {
+            return Err(format!("“{folder}” is a file, so the page can't have a folder of that name"));
+        }
+        for name in names {
+            let (file, content) = build_note_file(&name, "page");
+            match fs::OpenOptions::new().write(true).create_new(true).open(inside.join(&file)) {
+                Ok(mut f) => {
+                    std::io::Write::write_all(&mut f, content.as_bytes()).map_err(e)?;
+                    return Ok(done(name));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+    }
+    Err("No free name for the page".into())
+}
+
+/// Index a note that was just saved, so that what renaming needs to know of its links is there.
+#[tauri::command]
+pub async fn index_note(state: State<'_, AppState>, root: u32, path: String) -> R<()> {
+    if state.remote(root).is_some() {
+        return Ok(());
+    }
+    let (library, abs, db) = (state.root_path(root)?, state.resolve(root, &path)?, state.db(root)?);
+    blocking(move || {
+        indexer::index_file(&library, &db, &abs);
+        Ok(())
+    })
+    .await
 }
 
 /// What is known by path outside the library's database, after `old` became `new`: earlier
@@ -2957,6 +3054,32 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].path.as_str(), r[0].rank.0, r[0].kind), ("Physics/waves.pdf", 1, "pdf"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sub_page_gets_a_folder_and_renaming_it_updates_the_link() {
+        let lib = crate::fsutil::tests::temp_dir("subpage");
+        let data = crate::fsutil::tests::temp_dir("subpage-data");
+        let dirs = crate::state::AppDirs { config: data.clone(), data: data.clone(), cache: data };
+        let mut config = Config::default();
+        let id = enter_root(&mut config, fs::canonicalize(&lib).unwrap().to_string_lossy().into_owned(), 1).0.id;
+        let state = AppState::with(config, &dirs);
+        fs::write(lib.join("Trip plan.md"), "---\neditor: page\n---\n\n# Trip plan\n").unwrap();
+        let first = create_subpage_sync(&state, id, "Trip plan.md").unwrap();
+        assert_eq!((first.path.as_str(), first.link.as_str()), ("Trip plan/Untitled.md", "[[Trip plan/Untitled]]"));
+        assert!(notedeck_types::page::is_page(&fs::read_to_string(lib.join(&first.path)).unwrap()));
+        let second = create_subpage_sync(&state, id, "Trip plan.md").unwrap();
+        assert_eq!(second.path, "Trip plan/Untitled 2.md");
+
+        fs::write(lib.join("Trip plan.md"), format!("# Trip plan\n\n{}\n", first.link)).unwrap();
+        let db = state.db(id).unwrap();
+        indexer::index_root(&lib, &db, false);
+        fs::rename(lib.join(&first.path), lib.join("Trip plan/Packing.md")).unwrap();
+        let mut conn = db.lock().unwrap();
+        db::rename_path(&mut conn, &first.path, "Trip plan/Packing.md").unwrap();
+        links::rewrite_links_on_rename(&mut conn, &lib, &first.path, "Trip plan/Packing.md", false, None).unwrap();
+        let text = fs::read_to_string(lib.join("Trip plan.md")).unwrap();
+        assert!(text.contains("[[Trip plan/Packing]]") || text.contains("[[Packing]]"), "{text}");
     }
 
     #[test]

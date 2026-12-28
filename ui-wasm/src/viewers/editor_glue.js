@@ -159,6 +159,10 @@ export class EditorCore {
     return this.handle ? this.handle.finishInsert(id, links) : false;
   }
 
+  setCrumbs(names) {
+    this.handle?.setCrumbs(Array.from(names ?? []));
+  }
+
   setBaseUrl(url) {
     this.handle?.setBaseUrl(url);
   }

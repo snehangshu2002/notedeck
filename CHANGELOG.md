@@ -12,6 +12,10 @@ What changed in each version of NoteDeck, newest first.
 - **Blocks can be handled like blocks:** **+** and **⋮⋮** beside each one, a menu to turn it into something else, duplicate, move or delete it, and dragging to move it or nest a list item.
 - **Select whole blocks** with `Escape`, then move, copy, duplicate or delete them. `Alt+Shift+Up` / `Down` moves the block you are in.
 - In a page a picture always shows as a picture, and a pasted one gets a line of its own.
+- **A grouped `/` menu** with recently used blocks: headings, lists, **sub-pages**, images, video, audio and files, table of contents, breadcrumb, toggle headings, dates, emoji, colours and block actions. `@` links pages and dates; `:smile` completes emoji.
+- **A selection toolbar** with Turn into, underline, strikethrough, equation and **text and background colours**. New keys: `Ctrl+U`, `Ctrl+Shift+S`, `Ctrl+Shift+H`.
+- Nested lists are indented a full step for each level, and `Tab` / `Shift+Tab` nest and un-nest items (numbered lists too).
+- **Reading, search and export** know the new blocks: video and sound play in the note, search ignores the colour and underline tags, and exported files keep the colours (Word does not).
 
 ### Opening files and folders
 

@@ -1,0 +1,61 @@
+/* Text and background colours of notes: the one definition, used by the editor
+   (editor/src/editor.css imports it) and by rendered notes (markdown.rs includes it). */
+:root, [data-theme="light"] {
+  --ndc-gray: #6b6b67;
+  --ndbg-gray: rgba(120,119,116, 0.18);
+  --ndc-brown: #94603f;
+  --ndbg-brown: rgba(159,107,83, 0.18);
+  --ndc-orange: #b35c0a;
+  --ndbg-orange: rgba(217,115,13, 0.18);
+  --ndc-yellow: #8d6a0c;
+  --ndbg-yellow: rgba(223,171,1, 0.18);
+  --ndc-green: #2f7152;
+  --ndbg-green: rgba(68,131,97, 0.18);
+  --ndc-blue: #2a6c93;
+  --ndbg-blue: rgba(51,126,169, 0.18);
+  --ndc-purple: #7c4f9c;
+  --ndbg-purple: rgba(144,101,176, 0.18);
+  --ndc-pink: #ae3a77;
+  --ndbg-pink: rgba(193,76,138, 0.18);
+  --ndc-red: #c23b38;
+  --ndbg-red: rgba(212,76,71, 0.18);
+}
+[data-theme="dark"] {
+  --ndc-gray: #a3a3a3;
+  --ndbg-gray: rgba(120,119,116, 0.3);
+  --ndc-brown: #c49079;
+  --ndbg-brown: rgba(159,107,83, 0.3);
+  --ndc-orange: #dd8a45;
+  --ndbg-orange: rgba(217,115,13, 0.3);
+  --ndc-yellow: #d4a852;
+  --ndbg-yellow: rgba(223,171,1, 0.3);
+  --ndc-green: #62b186;
+  --ndbg-green: rgba(68,131,97, 0.3);
+  --ndc-blue: #6f9fdc;
+  --ndbg-blue: rgba(51,126,169, 0.3);
+  --ndc-purple: #ad7fdc;
+  --ndbg-purple: rgba(144,101,176, 0.3);
+  --ndc-pink: #df6ea9;
+  --ndbg-pink: rgba(193,76,138, 0.3);
+  --ndc-red: #e86b69;
+  --ndbg-red: rgba(212,76,71, 0.3);
+}
+.nd-c-gray { color: var(--ndc-gray); }
+.nd-c-brown { color: var(--ndc-brown); }
+.nd-c-orange { color: var(--ndc-orange); }
+.nd-c-yellow { color: var(--ndc-yellow); }
+.nd-c-green { color: var(--ndc-green); }
+.nd-c-blue { color: var(--ndc-blue); }
+.nd-c-purple { color: var(--ndc-purple); }
+.nd-c-pink { color: var(--ndc-pink); }
+.nd-c-red { color: var(--ndc-red); }
+.nd-bg-gray { background-color: var(--ndbg-gray); }
+.nd-bg-brown { background-color: var(--ndbg-brown); }
+.nd-bg-orange { background-color: var(--ndbg-orange); }
+.nd-bg-yellow { background-color: var(--ndbg-yellow); }
+.nd-bg-green { background-color: var(--ndbg-green); }
+.nd-bg-blue { background-color: var(--ndbg-blue); }
+.nd-bg-purple { background-color: var(--ndbg-purple); }
+.nd-bg-pink { background-color: var(--ndbg-pink); }
+.nd-bg-red { background-color: var(--ndbg-red); }
+span[class*="nd-bg-"] { border-radius: 3px; }

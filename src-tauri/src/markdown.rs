@@ -21,6 +21,11 @@ use syntect::util::LinesWithEndings;
 
 pub use notedeck_types::{HeadingItem, Rendered, WordStats};
 
+use notedeck_types::page;
+
+/// Text and background colours; the editor imports the same file.
+const COLOR_CSS: &str = include_str!("../../ui/nd-colors.css");
+
 const CLASS_STYLE: ClassStyle = ClassStyle::Spaced;
 const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
 const MAX_HIGHLIGHT_LINES: usize = 10_000;
@@ -256,8 +261,19 @@ fn active_parts(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for node in root.descendants() {
         let part = match &node.data.borrow().value {
-            NodeValue::HtmlInline(html) => Some(html.clone()),
-            NodeValue::HtmlBlock(block) => Some(block.literal.clone()),
+            // The tags pages are saved with run and load nothing.
+            NodeValue::HtmlInline(html) => (!page::is_format_tag(html)).then(|| html.clone()),
+            NodeValue::HtmlBlock(block) => {
+                if page::only_format_tags(&block.literal) {
+                    // The title of a toggle heading is drawn as Markdown.
+                    if let Some(toggle) = toggle_heading(&block.literal) {
+                        out.extend(active_parts(toggle.title));
+                    }
+                    None
+                } else {
+                    Some(block.literal.clone())
+                }
+            }
             NodeValue::Image(link) => Some(format!("image {}", link.url)),
             NodeValue::Link(link) => {
                 let url = link.url.trim().to_ascii_lowercase();
@@ -308,13 +324,32 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
         text
     };
 
+    // For the app's own page: the exact formatting tags stay tags, all other HTML stays text.
+    // Each is put in after drawing, for a mark with a number that the text can't guess.
+    let secret = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
+    let mark = |i: usize| format!("\u{e000}{secret:016x}-{i}\u{e001}");
     let arena = Arena::new();
     let root = parse_document(&arena, source, o);
+    let mut tags = Vec::new();
+    if !live_blocks {
+        for node in root.descendants() {
+            let mut data = node.data.borrow_mut();
+            let tag = match &data.value {
+                NodeValue::HtmlInline(html) if page::is_format_tag(html) => html.clone(),
+                NodeValue::HtmlBlock(block) if page::only_format_tags(&block.literal) => block.literal.clone(),
+                _ => continue,
+            };
+            data.value = NodeValue::Text(mark(tags.len()));
+            tags.push(tag);
+        }
+    }
     enrich(&arena, root);
 
     // comrak anchorizes every heading in document order; doing the same with a fresh
     // Anchorizer reproduces its ids exactly, including the -1, -2 suffixes of duplicates.
     let mut anchorizer = Anchorizer::new();
+    // Toggle headings are HTML to comrak, so their ids are a series of their own.
+    let mut toggles = Anchorizer::new();
     let mut outline = Vec::new();
     for node in root.descendants() {
         let mut live_html: Option<String> = None;
@@ -354,6 +389,19 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
                     html.push_str("</code></pre></div>\n");
                     live_html = Some(html);
                 }
+                NodeValue::HtmlBlock(block) if live_blocks => {
+                    if let Some(toggle) = toggle_heading(&block.literal) {
+                        let (words, shown) = heading_title(toggle.title, o);
+                        let slug = format!("toggle-{}", toggles.anchorize(words.clone()));
+                        let line = data.sourcepos.start.line;
+                        let level = toggle.level;
+                        live_html = Some(format!(
+                            "{}<summary><h{level} id=\"{slug}\" data-sourcepos=\"{line}:1-{line}:1\">{shown}</h{level}></summary>\n",
+                            toggle.open
+                        ));
+                        outline.push(HeadingItem { level, text: words, slug, line: line.saturating_sub(1), index: outline.len() });
+                    }
+                }
                 NodeValue::Heading(h) => {
                     let mut raw = String::new();
                     collect_text(node, &mut raw);
@@ -379,11 +427,77 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
         }
     }
     let mut out = Vec::with_capacity(text.len() * 2);
-    let html = match format_html_with_plugins(root, o, &mut out, &plugins) {
+    let mut html = match format_html_with_plugins(root, o, &mut out, &plugins) {
         Ok(()) => String::from_utf8(out).unwrap_or_default(),
         Err(_) => markdown_to_html_with_plugins(source, o, &plugins),
     };
+    for (i, tag) in tags.iter().enumerate() {
+        html = html.replace(&mark(i), tag);
+    }
+    if live_blocks && html.contains(page::TOC) {
+        // The title of a page is its name, not a part of it.
+        let title = usize::from(page::is_page(text) && page::title(text).is_some() && outline.first().is_some_and(|h| h.level == 1));
+        html = html.replace(page::TOC, &contents(&outline[title..]));
+    }
     Rendered { html, outline, stats: word_stats(text, true) }
+}
+
+struct ToggleHeading<'a> {
+    open: &'a str,
+    level: u8,
+    title: &'a str,
+}
+
+/// An HTML block that is the first line of a toggle heading, `<details><summary><h2>…`.
+fn toggle_heading(literal: &str) -> Option<ToggleHeading<'_>> {
+    let rest = literal.trim();
+    let (open, rest) = match rest.strip_prefix("<details>") {
+        Some(rest) => ("<details>", rest),
+        None => ("<details open>", rest.strip_prefix("<details open>")?),
+    };
+    let rest = rest.trim_start().strip_prefix("<summary><h")?.strip_suffix("></summary>")?;
+    let level = rest.chars().next()?.to_digit(10).filter(|n| (1..=3).contains(n))? as u8;
+    let title = rest[1..].strip_prefix('>')?.strip_suffix(format!("</h{level}").as_str())?;
+    (!title.contains('\n')).then_some(ToggleHeading { open, level, title })
+}
+
+/// The words of a toggle heading's title, and the title drawn.
+fn heading_title(title: &str, o: &Options) -> (String, String) {
+    let mut o = o.clone();
+    o.render.sourcepos = false;
+    o.extension.header_ids = None;
+    let arena = Arena::new();
+    let root = parse_document(&arena, title, &o);
+    let mut words = String::new();
+    collect_text(root, &mut words);
+    let paragraph = root.first_child().filter(|c| matches!(c.data.borrow().value, NodeValue::Paragraph) && c.next_sibling().is_none());
+    let shown = paragraph.and_then(|_| {
+        let mut out = Vec::new();
+        comrak::format_html(root, &o, &mut out).ok()?;
+        let html = String::from_utf8(out).ok()?;
+        Some(html.trim_end().strip_prefix("<p>")?.strip_suffix("</p>")?.to_string())
+    });
+    let shown = shown.unwrap_or_else(|| {
+        let mut out = String::new();
+        push_escaped(&mut out, title);
+        out
+    });
+    (words.trim().to_string(), shown)
+}
+
+/// The list that fills a table of contents block.
+fn contents(headings: &[HeadingItem]) -> String {
+    let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+    let mut out = String::from("<nav class=\"nd-toc\"><ul>");
+    for h in headings {
+        out.push_str(&format!("<li class=\"lvl-{}\"><a href=\"#", h.level - top + 1));
+        push_escaped(&mut out, &h.slug);
+        out.push_str("\">");
+        push_escaped(&mut out, &h.text);
+        out.push_str("</a></li>");
+    }
+    out.push_str("</ul></nav>");
+    out
 }
 
 /// Whether a code fence's info string names a Mermaid diagram.
@@ -730,7 +844,7 @@ pub fn page_css() -> &'static str {
     CSS.get_or_init(|| {
         let light = scoped_syntect_css("pre.nd-hl", pick_theme("light"));
         let dark = scoped_syntect_css("html[data-theme=dark] pre.nd-hl", pick_theme("dark"));
-        format!("{BASE_CSS}\n{light}\n{dark}")
+        format!("{BASE_CSS}\n{COLOR_CSS}\n{BLOCK_CSS}\n{light}\n{dark}")
     })
     .as_str()
 }
@@ -874,6 +988,29 @@ html[data-nd-wide] body { max-width: none; }
 img.nd-diagram { display: block; margin: 0 auto; max-width: 100%; height: auto; }
 "#;
 
+/// Underline, coloured blocks, table of contents, breadcrumb, toggle headings and players.
+const BLOCK_CSS: &str = r#"
+u { text-underline-offset: 2px; }
+div[class*="nd-bg-"] { padding: .5em .8em; margin: 1em 0; border-radius: 6px; }
+div[class*="nd-c-"] > :first-child, div[class*="nd-bg-"] > :first-child { margin-top: 0; }
+div[class*="nd-c-"] > :last-child, div[class*="nd-bg-"] > :last-child { margin-bottom: 0; }
+[class*="nd-c-"] blockquote, [class*="nd-c-"] th, [class*="nd-c-"] li { color: inherit; }
+nav.nd-toc ul { list-style: none; margin: 1em 0; padding: 0; }
+nav.nd-toc li { margin: .2em 0; }
+nav.nd-toc li.lvl-2 { padding-left: 24px; }
+nav.nd-toc li.lvl-3 { padding-left: 48px; }
+nav.nd-toc li.lvl-4 { padding-left: 72px; }
+nav.nd-toc a { color: var(--muted); }
+nav.nd-breadcrumb { display: flex; flex-wrap: wrap; gap: .45em; margin: .6em 0; font-size: .9em; color: var(--muted); }
+.nd-crumb-sep { opacity: .6; }
+summary > h1, summary > h2, summary > h3 { display: inline; margin: 0; }
+summary { cursor: pointer; }
+.nd-embed-card.nd-media, .nd-embed-card.nd-file { max-height: none; overflow: visible; }
+.nd-media video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
+.nd-media audio { display: block; width: 420px; max-width: 100%; }
+.nd-file-info { display: block; padding: .5em .8em; font-size: .9em; color: var(--muted); cursor: pointer; }
+"#;
+
 pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
     let base_tag = base.map(|b| format!("<base href=\"{b}\">")).unwrap_or_default();
     let theme = if theme == "dark" { "dark" } else { "light" };
@@ -889,6 +1026,15 @@ pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The marks that stand for tags while a page is drawn can't be written by the text itself.
+    #[test]
+    fn text_cannot_put_a_tag_into_an_attribute() {
+        let md = "</div>\" onmouseover=\"alert(1)\" x=\"\n\n[a](http://b \"&#xE000;0&#xE001;\") ![a](http://b/&#xE000;0&#xE001;) &#xE000;0&#xE001; `\u{e000}0\u{e001}`\n";
+        let html = render_inert(md);
+        assert_eq!(html.matches("onmouseover").count(), 1, "{html}");
+        assert_eq!(html.matches("</div>").count(), 1, "{html}");
+    }
 
     #[test]
     fn markdown_for_the_app_page_has_no_live_html() {
@@ -1113,5 +1259,85 @@ mod tests {
             assert!(html.to_lowercase().contains("12"), "{md:?}: {html}");
         }
         assert!(!render_inert("- [ ] a ^gt-ab12cd").contains("ab12cd"));
+    }
+
+    #[test]
+    fn underline_colours_and_coloured_blocks_are_drawn() {
+        let md = "<u>a</u> <span class=\"nd-c-red nd-bg-blue\">**b**</span>\n\n<div class=\"nd-bg-red\">\n\n## Head\n\n- item\n\n</div>\n";
+        let html = render(md);
+        for part in ["<u>a</u>", "<span class=\"nd-c-red nd-bg-blue\"><strong", "<div class=\"nd-bg-red\">", "<h2", "<li", "</div>"] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_table_of_contents_lists_the_headings_and_toggle_headings() {
+        let md = "---\neditor: page\n---\n\n# Title\n\n<nav class=\"nd-toc\"></nav>\n\n## One\n\n<details><summary><h3>Two **bold** <u>u</u></h3></summary>\n\nin\n\n</details>\n\n## Three <x>\n";
+        let r = render_full(md);
+        let texts: Vec<_> = r.outline.iter().map(|h| (h.level, h.text.as_str())).collect();
+        assert_eq!(texts[..3], [(1, "Title"), (2, "One"), (3, "Two bold u")]);
+        assert!(r.html.contains("<h3 id=\"toggle-two-bold-u\" data-sourcepos=\"11:1-11:1\">Two <strong>bold</strong> <u>u</u></h3></summary>"), "{}", r.html);
+        let toc = &r.html[r.html.find("<nav class=\"nd-toc\">").unwrap()..r.html.find("</nav>").unwrap()];
+        assert!(toc.contains("<li class=\"lvl-1\"><a href=\"#one\">One</a></li><li class=\"lvl-2\"><a href=\"#toggle-two-bold-u\">"), "{toc}");
+        assert!(!toc.contains("Title"), "{toc}");
+        // An ordinary toggle stays as it is.
+        assert!(render("<details>\n<summary>S</summary>\n\nx\n\n</details>\n").contains("<summary>S</summary>"));
+    }
+
+    #[test]
+    fn the_app_page_takes_only_the_exact_tags() {
+        let good = render_inert("<u>a</u> <span class=\"nd-c-red\">b</span>\n\n<div class=\"nd-bg-red\">\n\nc\n\n</div>\n");
+        assert!(good.contains("<u>a</u> <span class=\"nd-c-red\">b</span>") && good.contains("<div class=\"nd-bg-red\">") && good.contains("</div>"), "{good}");
+        for bad in [
+            "<span class=\"nd-c-red\" onclick=\"x()\">b</span>",
+            "<span class=\"nd-c-red\" style=\"a\">b</span>",
+            "<span class=\"other\">b</span>",
+            "<span class=\"nd-c-red other\">b</span>",
+            "<u onmouseover=\"x()\">b</u>",
+            "<div class=\"nd-bg-red\" id=\"app\">\n\nc\n\n</div>",
+            "<div class=\"nd-bg-red\"><script>x()</script></div>",
+            "<nav class=\"nd-toc\"><img src=x onerror=y></nav>",
+            "<details open>\n<summary onclick=x>S</summary>\n</details>",
+            "<<u>script>x",
+            "<div class=\"nd-c-red\">\n<iframe src=a></iframe>",
+        ] {
+            let html = render_inert(bad);
+            for tag in ["<span class=\"nd-c-red\" ", "<span class=\"other", "<span class=\"nd-c-red other", "<u on", "<div class=\"nd-bg-red\" ", "<script", "<img", "<iframe", "onclick=\"x", "<details open", "<summary on"] {
+                assert!(!html.contains(tag), "{bad}: {html}");
+            }
+        }
+        // Unclosed and nested tags, and the private marks used on the way, can't make anything.
+        let odd = render_inert("\u{e000}0\u{e001} <span class=\"nd-c-red\"><span class=\"nd-bg-red\">x\n\n<span onclick=y>z</span>");
+        assert!(odd.contains("<span class=\"nd-c-red\"><span class=\"nd-bg-red\">x") && !odd.contains("<span onclick"), "{odd}");
+    }
+
+    #[test]
+    fn formatting_tags_are_not_active_content() {
+        let new = "<u>a</u> <span class=\"nd-c-red\">b</span>\n\n<div class=\"nd-bg-red\">\n\n<nav class=\"nd-toc\"></nav>\n\n<details><summary><h2>T</h2></summary>\n\n</details>\n\n</div>\n";
+        assert!(!adds_active_content("", new));
+        for bad in [
+            "<span class=\"nd-c-red\" onclick=\"x\">b</span>",
+            "<span class=\"nd-c-red\">b<img src=x></span>",
+            "<div class=\"evil\">\n\n</div>",
+            "<div class=\"nd-c-red\">\n<script>x</script>",
+            "<details><summary><h2>![a](http://t.example/p.png)</h2></summary>",
+            "<details><summary><h2><img src=x></h2></summary>",
+            "<details><summary><h2>[a](javascript:x)</h2></summary>",
+            "<u onclick=x>",
+        ] {
+            assert!(adds_active_content("", bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_editor_and_rendered_notes_share_the_colours() {
+        for color in page::COLORS {
+            for rule in [format!(".nd-c-{color} {{"), format!(".nd-bg-{color} {{")] {
+                assert!(page_css().contains(&rule), "{rule}");
+            }
+            // Once for the light theme and once for the dark one.
+            assert_eq!(COLOR_CSS.matches(&format!("--ndc-{color}:")).count(), 2);
+        }
+        assert!(include_str!("../../editor/src/editor.css").starts_with("@import \"../../ui/nd-colors.css\";"));
     }
 }

@@ -793,6 +793,8 @@ pub struct EmbedContent {
     pub annot_comment: Option<String>,
     pub iframe_path: Option<String>,
     pub error: Option<String>,
+    /// Bytes of a video, sound or other file.
+    pub size: Option<u64>,
 }
 
 /// Return value of `refresh_latex_tables`.

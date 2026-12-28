@@ -355,7 +355,14 @@
   }
   function scrollToName(name) {
     var el = headingFor(name);
-    if (el) (el.closest("h1, h2, h3, h4, h5, h6") || el).scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!el) return;
+    var target = el.closest("h1, h2, h3, h4, h5, h6") || el;
+    // A heading inside a folded toggle can't be scrolled to: open the toggles around it.
+    for (var d = target.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) {
+      var head = d.querySelector(":scope > summary");
+      if (!head || !head.contains(target)) d.open = true;
+    }
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
   }
   function wireNote() {
     if (!MD) return;
@@ -404,7 +411,7 @@
       if (!a) return;
       var wiki = a.getAttribute("data-wikilink") || a.getAttribute("data-embed");
       if (wiki) {
-        if (a.hasAttribute("data-embed") && t.closest("a[href]") !== a && !t.closest("header, img, .nd-embed-missing")) return;
+        if (a.hasAttribute("data-embed") && t.closest("a[href]") !== a && !t.closest("header, img, .nd-embed-missing, .nd-file-info")) return;
         e.preventDefault();
         if (wiki[0] === "#") scrollToName(wiki.slice(1));
         else send({ type: "open-wiki", target: wiki });

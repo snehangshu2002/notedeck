@@ -171,6 +171,16 @@ fn parse_pdf_fragment(frag: &str) -> (Option<i64>, Option<String>) {
     (page, annot)
 }
 
+/// "video" or "audio" for what the web view can play, else "file".
+fn media_kind(path: &Path) -> &'static str {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "webm" | "m4v" | "mov" | "ogv" => "video",
+        "mp3" | "wav" | "ogg" | "oga" | "m4a" | "flac" | "aac" | "opus" => "audio",
+        _ => "file",
+    }
+}
+
 pub fn resolve_embed(
     conn: &Connection,
     root_path: &Path,
@@ -288,11 +298,12 @@ pub fn resolve_embed(
             iframe_path: (kind == "html").then_some(resolved_rel),
             ..Default::default()
         }),
+        // Sound and video play where they are; anything else is a card that opens the file.
         _ => Ok(EmbedContent {
-            kind: "missing".into(),
+            kind: media_kind(&abs).into(),
+            size: fs::metadata(&abs).ok().map(|m| m.len()),
             target: resolved_rel,
             fragment: eff_frag,
-            error: Some("This file type can't be shown inside a note".into()),
             ..Default::default()
         }),
     }
@@ -370,6 +381,12 @@ mod tests {
         let h = resolve_embed(&conn, &root, "sim.html", None).unwrap();
         assert_eq!(h.kind, "html");
         assert_eq!(h.iframe_path.as_deref(), Some("sim.html"));
+
+        for (name, kind) in [("clip.MP4", "video"), ("song.mp3", "audio"), ("data.zip", "file")] {
+            fs::write(root.join(name), b"1234").unwrap();
+            let e = resolve_embed(&conn, &root, name, None).unwrap();
+            assert_eq!((e.kind.as_str(), e.size), (kind, Some(4)), "{name}");
+        }
 
         let miss = resolve_embed(&conn, &root, "nope.pdf", None).unwrap();
         assert_eq!(miss.kind, "missing");

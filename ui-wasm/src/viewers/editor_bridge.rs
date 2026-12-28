@@ -60,6 +60,8 @@ extern "C" {
     fn begin_insert(this: &EditorCore, x: f64, y: f64) -> u32;
     #[wasm_bindgen(method, js_name = finishInsert)]
     fn finish_insert(this: &EditorCore, id: u32, links: js_sys::Array) -> bool;
+    #[wasm_bindgen(method, js_name = setCrumbs)]
+    fn set_crumbs(this: &EditorCore, names: js_sys::Array);
     #[wasm_bindgen(method, js_name = setBaseUrl)]
     fn set_base_url(this: &EditorCore, url: &str);
     #[wasm_bindgen(method, js_name = openSearch)]
@@ -107,6 +109,8 @@ pub struct EditorCallbacks {
     pub on_paste_image: Option<Rc<dyn Fn(String, js_sys::Uint8Array) -> LocalFuture<String>>>,
     /// Page mode: the cursor or the focus left the title, which reads like this.
     pub on_title_leave: Option<Rc<dyn Fn(String)>>,
+    /// Page mode: the "/" menu asks for a sub-page or a file (name, place to put the link).
+    pub on_command: Option<Rc<dyn Fn(String, u32)>>,
 }
 
 pub struct EditorConfig {
@@ -121,6 +125,10 @@ pub struct EditorConfig {
     pub page: bool,
     /// (library, path): edit live together with others who have the file open.
     pub collab: Option<(u32, String)>,
+    /// Sub-pages and files can be added from the "/" menu.
+    pub files: bool,
+    /// What a breadcrumb block shows.
+    pub crumbs: Vec<String>,
 }
 
 impl Default for EditorConfig {
@@ -135,8 +143,14 @@ impl Default for EditorConfig {
             theme: "dark".into(),
             page: false,
             collab: None,
+            files: false,
+            crumbs: Vec::new(),
         }
     }
+}
+
+fn names_array(names: &[String]) -> js_sys::Array {
+    names.iter().map(|n| JsValue::from_str(n)).collect()
 }
 
 struct Inner {
@@ -177,6 +191,8 @@ impl EditorHandle {
         set("readOnly", JsValue::from_bool(cfg.read_only));
         set("theme", JsValue::from_str(&cfg.theme));
         set("page", JsValue::from_bool(cfg.page));
+        set("files", JsValue::from_bool(cfg.files));
+        set("crumbs", names_array(&cfg.crumbs).into());
         if let Some((root, path)) = cfg.collab {
             let c = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&c, &JsValue::from_str("root"), &JsValue::from_f64(root as f64));
@@ -193,6 +209,11 @@ impl EditorHandle {
         if let Some(f) = cbs.on_change {
             let cb = Closure::<dyn FnMut(String)>::new(move |v: String| f(v));
             set("onChange", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_command {
+            let cb = Closure::<dyn FnMut(String, u32)>::new(move |name: String, id: u32| f(name, id));
+            set("onCommand", cb.as_ref().clone());
             keep.push(Box::new(cb));
         }
         if let Some(f) = cbs.on_save {
@@ -404,6 +425,12 @@ impl EditorHandle {
         let list: js_sys::Array = links.iter().map(|l| JsValue::from_str(l)).collect();
         let core = self.0.core.borrow();
         core.as_ref().is_some_and(|c| c.finish_insert(id, list))
+    }
+
+    pub fn set_crumbs(&self, names: &[String]) {
+        if let Some(core) = self.0.core.borrow().as_ref() {
+            core.set_crumbs(names_array(names));
+        }
     }
 
     pub fn set_base_url(&self, url: &str) {

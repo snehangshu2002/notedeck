@@ -358,6 +358,7 @@ fn TextEditor(ctx: ViewerCtx) -> impl IntoView {
                     theme: ctx.theme.get_untracked(),
                     page: false,
                     collab: (ctx.remote && disk.editable()).then(|| (ctx.root, p.clone())),
+                    ..Default::default()
                 };
 
                 if !disk.editable() {

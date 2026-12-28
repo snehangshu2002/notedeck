@@ -7,7 +7,7 @@ use std::rc::Rc;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use notedeck_types::{page, HeadingItem};
+use notedeck_types::{page, HeadingItem, ImageImport};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
@@ -24,8 +24,20 @@ use super::text_util::{
 use super::{FindCount, LocalFuture, ViewerApi, ViewerCtx};
 use crate::image_drop;
 use crate::state::{use_store, Store};
-use crate::tauri::list_link_targets;
+use crate::tauri::{invoke, invoke_unit, list_link_targets};
 use crate::util::{base_name, icon, parent_path, sleep, spawn, storage_get, storage_set, toast_err};
+
+/// What a breadcrumb of the note `path` shows.
+fn crumbs(store: Store, root: u32, path: &str) -> Vec<String> {
+    let folder = store.config.with_untracked(|c| c.roots.iter().find(|r| r.id == root).map(|r| r.name.clone()));
+    page::crumbs(&folder.unwrap_or_default(), path)
+}
+
+#[derive(serde::Deserialize)]
+struct SubPage {
+    path: String,
+    link: String,
+}
 
 /// Message `type: "theme"` with the app theme and the custom-theme preview colours.
 pub fn theme_msg(theme: &str, vars: Option<serde_json::Value>) -> serde_json::Value {
@@ -142,7 +154,8 @@ impl Tasks {
         *self.text.borrow_mut() = text.clone();
         if let Ok(r) = render_md(&text).await {
             if let Some(f) = self.pf.borrow().as_ref() {
-                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, r.html, self.store.key_of_untracked("view-edit"))}));
+                let html = page::fill_breadcrumb(&r.html, &crumbs(self.store, root, &path));
+                post(f, &self.token, serde_json::json!({"type": "html", "html": body_or_empty(&text, html, self.store.key_of_untracked("view-edit"))}));
             }
             (self.ctx.on_stats)(r.stats);
             (self.ctx.on_outline)(r.outline.clone());
@@ -226,7 +239,8 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
 
                 let theme = ctx.theme.get_untracked();
                 let base = dir_url(ctx.root, &path.borrow());
-                let doc = build_md_doc(&body_or_empty(&text, r.html, store.key_of_untracked("view-edit")), &css, &theme, &base, &token, !ctx.remote);
+                let html = page::fill_breadcrumb(&r.html, &crumbs(store, ctx.root, &path.borrow()));
+                let doc = build_md_doc(&body_or_empty(&text, html, store.key_of_untracked("view-edit")), &css, &theme, &base, &token, !ctx.remote);
                 let f = frame(None, Some(&doc));
                 {
                     let (f2, token, ctx2, path2) = (f.clone(), token.clone(), ctx.clone(), path.clone());
@@ -469,7 +483,7 @@ impl MdEd {
         }
         let Some(pv) = self.pv.borrow().clone() else { return };
         let base = dir_url(self.ctx.root, &self.path.borrow());
-        let body = r.html;
+        let body = page::fill_breadcrumb(&r.html, &crumbs(self.store, self.ctx.root, &self.path.borrow()));
         let missing = self.pf.borrow().is_none();
         if missing || force_init {
             let css = markdown_css().await.unwrap_or_default();
@@ -569,6 +583,61 @@ impl MdEd {
             }
         }
         self.store.name_after_title(self.ctx.root, &path, &title).await;
+    }
+
+    /// What the "/" menu of a page asks the app for: a sub-page, or files to put in. `id` is
+    /// the place in the text that waits for the link.
+    async fn command(self: Rc<Self>, name: String, id: u32) {
+        let Some(ed) = self.editor.borrow().clone() else { return };
+        let (root, note, store) = (self.ctx.root, self.path.borrow().clone(), self.store);
+        if name == "page" {
+            let sub: SubPage = match invoke("create_subpage", &serde_json::json!({ "root": root, "note": note })).await {
+                Ok(sub) => sub,
+                Err(e) => return toast_err(e),
+            };
+            if self.destroyed.get() || !ed.finish_insert(id, std::slice::from_ref(&sub.link)) {
+                return toast_err(format!("The page was made as {}, but the note was closed before the link was put in", sub.path));
+            }
+            // The link must be saved and indexed, so that renaming the new page rewrites it.
+            if let Err(e) = self.clone().save().await {
+                return toast_err(format!("The page was made, but this note could not be saved: {e}"));
+            }
+            let _ = invoke_unit("index_note", &serde_json::json!({ "root": root, "path": note })).await;
+            crate::viewstate::forget(root, &sub.path);
+            crate::viewers::text_util::forget_line(root, &sub.path);
+            store.load_tree(root).await;
+            store.reveal_in_tree(root, &sub.path);
+            store.pin_current();
+            store.pin_tab(root, &sub.path);
+            store.open_entry(root, &sub.path, Some(true)).await;
+            return;
+        }
+        let paths: Vec<String> = match invoke("pick_attachments", &serde_json::json!({ "kind": name })).await {
+            Ok(paths) => paths,
+            Err(e) => return toast_err(e),
+        };
+        let links = if paths.is_empty() {
+            Vec::new()
+        } else if name == "image" {
+            add_dropped_images(root, &note, paths).await
+        } else {
+            match invoke::<_, ImageImport>("add_attachments", &serde_json::json!({ "root": root, "note": note, "paths": paths })).await {
+                Ok(done) => {
+                    done.errors.into_iter().for_each(toast_err);
+                    done.links
+                }
+                Err(e) => {
+                    toast_err(format!("Cannot add the file: {e}"));
+                    Vec::new()
+                }
+            }
+        };
+        if links.is_empty() {
+            ed.finish_insert(id, &[]);
+            return;
+        }
+        self.insert_images(&ed, id, &links, &note);
+        store.load_tree(root).await;
     }
 
     /// The page is closed with the cursor still in its title: name it after the saved one.
@@ -789,6 +858,8 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     theme: ctx.theme.get_untracked(),
                     page: st.page.get(),
                     collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, p.clone())),
+                    files: st.disk.editable() && !store.is_loose(ctx.root),
+                    crumbs: crumbs(store, ctx.root, &p),
                 };
                 if !st.disk.editable() {
                     (ctx.set_status)(NOT_UTF8.into());
@@ -856,6 +927,14 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         Some(Rc::new(move |title: String| {
                             if let Some(st) = st.upgrade() {
                                 spawn_local(st.name_after_title(title));
+                            }
+                        }))
+                    },
+                    on_command: {
+                        let st = Rc::downgrade(&st);
+                        Some(Rc::new(move |name: String, id: u32| {
+                            if let Some(st) = st.upgrade() {
+                                spawn_local(st.command(name, id));
                             }
                         }))
                     },
@@ -991,6 +1070,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     *st_sp.path.borrow_mut() = p.clone();
                     if let Some(e) = st_sp.editor.borrow().as_ref() {
                         e.set_base_url(&dir_url(st_sp.ctx.root, &p));
+                        e.set_crumbs(&crumbs(store, st_sp.ctx.root, &p));
                     }
                     st_sp.post(serde_json::json!({"type": "base", "href": dir_url(st_sp.ctx.root, &p)}));
                 });

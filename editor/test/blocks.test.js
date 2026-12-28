@@ -446,6 +446,27 @@ inside
 
 ![](assets/x.png)
 
+<div class="nd-bg-red">
+
+red words
+and more
+
+</div>
+
+<details><summary><h2>Toggle heading</h2></summary>
+
+under it
+
+</details>
+
+<nav class="nd-toc"></nav>
+
+<div class="nd-c-blue">
+
+## Blue heading
+
+</div>
+
 
 
 last line

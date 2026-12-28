@@ -9,7 +9,7 @@ use super::text_util::{read_text, render_md};
 use crate::dialogs::{confirm_box, toast};
 use crate::state::Store;
 use crate::tauri::{add_image, invoke, invoke_unit, resolve_embed, resolve_link};
-use crate::util::{base_name, esc, ext_of, file_url, parent_path, sleep, toast_err};
+use crate::util::{base_name, esc, ext_of, file_url, fmt_size, parent_path, sleep, toast_err};
 
 /// `page=3` in `#page=3`.
 fn page_of(fragment: Option<&str>) -> Option<u32> {
@@ -148,6 +148,9 @@ pub async fn embed_html(root: u32, raw: &str, in_app: bool) -> String {
             esc(base_name(&ec.target))
         );
     }
+    if matches!(ec.kind.as_str(), "video" | "audio" | "file") {
+        return file_card(root, &ec);
+    }
     let body = match ec.kind.as_str() {
         "sheet" => format!("<div>{}</div>", ec.html.clone().unwrap_or_default()),
         "latex" => latex(ec.latex.as_deref().unwrap_or_default(), in_app),
@@ -177,6 +180,25 @@ pub async fn embed_html(root: u32, raw: &str, in_app: bool) -> String {
         esc(&ec.target),
         esc(&title)
     )
+}
+
+/// A player for a video or sound file, or a card with the name and size of any other file.
+fn file_card(root: u32, ec: &EmbedContent) -> String {
+    let name = esc(base_name(&ec.target));
+    let (class, body) = match ec.kind.as_str() {
+        // `export.rs` turns exactly this markup into a link.
+        kind @ ("video" | "audio") => (
+            "nd-media",
+            format!(r#"<{kind} class="nd-{kind}" controls preload="metadata" src="{}"></{kind}>"#, esc(&file_url(root, &ec.target, ""))),
+        ),
+        _ => {
+            let ext = ext_of(&ec.target).to_uppercase();
+            let kind = if ext.is_empty() { "File".to_string() } else { format!("{ext} file") };
+            let size = ec.size.map(|n| format!("{} \u{b7} ", fmt_size(n))).unwrap_or_default();
+            ("nd-file", format!(r#"<span class="nd-file-info">{size}{}</span>"#, esc(&kind)))
+        }
+    };
+    format!(r#"<span class="nd-embed-card {class}"><header title="Open {}">{name}</header>{body}</span>"#, esc(&ec.target))
 }
 
 fn latex(src: &str, in_app: bool) -> String {

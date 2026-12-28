@@ -48,7 +48,7 @@ const MAX_NAME: usize = 100;
 /// A file name (without ending) for a page titled `title`; None when nothing usable is left.
 /// Characters that file names or `[[links]]` can't hold are left out.
 pub fn file_stem(title: &str) -> Option<String> {
-    let mut text = title.to_string();
+    let mut text = strip_format_tags(title).into_owned();
     // [[note|label]] and [label](address) become their label.
     while let Some(open) = text.find("[[") {
         let Some(end) = text[open..].find("]]").map(|e| open + e) else { break };
@@ -77,6 +77,178 @@ pub fn file_stem(title: &str) -> Option<String> {
     let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT");
     Some(if device { format!("Page {name}") } else { name.to_string() })
+}
+
+// ---------------------------------------------------------------- formatting tags
+
+/// The nine colours of text and backgrounds (`nd-c-<name>`, `nd-bg-<name>`). The editor's list is
+/// `editor/src/formats.js`, the styles are `ui/nd-colors.css`.
+pub const COLORS: [&str; 9] = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
+
+/// The table of contents and breadcrumb blocks, as they are saved.
+pub const TOC: &str = "<nav class=\"nd-toc\"></nav>";
+pub const BREADCRUMB: &str = "<nav class=\"nd-breadcrumb\"></nav>";
+
+/// `nd-c-x`, `nd-bg-y` or `nd-c-x nd-bg-y`: the class values a colour is saved with.
+fn color_classes(value: &str) -> bool {
+    let one = |class: &str, prefix: &str| class.strip_prefix(prefix).is_some_and(|name| COLORS.contains(&name));
+    match value.split_once(' ') {
+        Some((text, back)) => one(text, "nd-c-") && one(back, "nd-bg-"),
+        None => one(value, "nd-c-") || one(value, "nd-bg-"),
+    }
+}
+
+/// Whether `tag` is one of the tags pages are saved with, written exactly: no other attribute,
+/// class, spelling or space. Nothing else counts as harmless.
+pub fn is_format_tag(tag: &str) -> bool {
+    if matches!(
+        tag,
+        "<u>" | "</u>" | "</span>" | "</div>" | "</nav>" | "<details>" | "</details>" | "<summary>" | "</summary>"
+            | "<h1>" | "</h1>" | "<h2>" | "</h2>" | "<h3>" | "</h3>"
+            | "<nav class=\"nd-toc\">" | "<nav class=\"nd-breadcrumb\">"
+    ) {
+        return true;
+    }
+    ["<span class=\"", "<div class=\""]
+        .iter()
+        .any(|open| tag.strip_prefix(open).and_then(|rest| rest.strip_suffix("\">")).is_some_and(color_classes))
+}
+
+/// Whether a piece of HTML holds no tag, comment or declaration other than the ones above.
+pub fn only_format_tags(html: &str) -> bool {
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        let Some(end) = rest[at..].find('>') else { return false };
+        if !is_format_tag(&rest[at..=at + end]) {
+            return false;
+        }
+        rest = &rest[at + end + 1..];
+    }
+    true
+}
+
+/// The lengths of the backtick run at the start of `s`.
+fn ticks(s: &str) -> usize {
+    s.bytes().take_while(|b| *b == b'`').count()
+}
+
+/// A note without the formatting tags, for search: the text inside stays, also where a tag
+/// splits a word. Code keeps its text, and other HTML stays as it is. Lines are not added or
+/// removed.
+pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
+    if !["<u>", "class=\"nd-", "<details><summary><h"].iter().any(|t| text.contains(t)) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    // For each open `<span>`, `<div>`, `<nav>`, `<details>`: whether it was taken out.
+    let mut open: Vec<(&str, bool)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let start = line.trim_start_matches([' ', '\t', '>']);
+        let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| start.chars().take_while(|c| *c == m).count());
+        if let Some((c, len)) = fence {
+            if mark == Some(c) && run >= len && start[run..].trim().is_empty() {
+                fence = None;
+            }
+            out.push_str(line);
+            continue;
+        }
+        if run >= 3 && (mark == Some('~') || !start[run..].contains('`')) {
+            fence = Some((mark.unwrap_or('`'), run));
+            out.push_str(line);
+            continue;
+        }
+        // A toggle heading is written on one line; a plain toggle stays as it is.
+        let heading_toggle = line.contains("<details><summary><h");
+        let mut rest = line;
+        while let Some(at) = rest.find(['<', '`']) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if rest.starts_with('`') {
+                let n = ticks(rest);
+                let mut from = n;
+                let mut end = None;
+                while let Some(next) = rest[from..].find('`') {
+                    let at = from + next;
+                    let m = ticks(&rest[at..]);
+                    if m == n {
+                        end = Some(at + m);
+                        break;
+                    }
+                    from = at + m;
+                }
+                let end = end.unwrap_or(n);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+                continue;
+            }
+            let Some(end) = rest.find('>') else { break };
+            // Another `<` first: this one is not a tag.
+            if rest[1..end].contains('<') {
+                out.push('<');
+                rest = &rest[1..];
+                continue;
+            }
+            let tag = &rest[..=end];
+            let name = tag.trim_start_matches(['<', '/']).split([' ', '>', '/', '\t', '\n']).next().unwrap_or("");
+            let closes = tag.starts_with("</");
+            let remove = match name {
+                "u" => tag == "<u>" || tag == "</u>",
+                "span" | "div" | "nav" | "details" => {
+                    if closes {
+                        match open.iter().rposition(|(n, _)| *n == name) {
+                            Some(i) => open.remove(i).1 && is_format_tag(tag),
+                            None => false,
+                        }
+                    } else {
+                        let ours = if name == "details" { heading_toggle && tag == "<details>" } else { is_format_tag(tag) };
+                        let name = match name {
+                            "span" => "span",
+                            "div" => "div",
+                            "nav" => "nav",
+                            _ => "details",
+                        };
+                        open.push((name, ours));
+                        ours
+                    }
+                }
+                "summary" | "h1" | "h2" | "h3" => heading_toggle && is_format_tag(tag),
+                _ => false,
+            };
+            if !remove {
+                out.push_str(tag);
+            }
+            rest = &rest[end + 1..];
+        }
+        out.push_str(rest);
+    }
+    out.into()
+}
+
+/// The names shown by a breadcrumb: the folder, the folders in it and the note.
+pub fn crumbs(folder: &str, path: &str) -> Vec<String> {
+    let mut parts: Vec<String> = path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+    if let Some(last) = parts.last_mut() {
+        if let Some((stem, _)) = last.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
+            *last = stem.to_string();
+        }
+    }
+    if !folder.is_empty() {
+        parts.insert(0, folder.to_string());
+    }
+    parts
+}
+
+/// Rendered HTML with its breadcrumb blocks filled in.
+pub fn fill_breadcrumb(html: &str, crumbs: &[String]) -> String {
+    if !html.contains(BREADCRUMB) {
+        return html.to_string();
+    }
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let items: Vec<String> = crumbs.iter().map(|c| format!("<span>{}</span>", escape(c))).collect();
+    let filled = format!("<nav class=\"nd-breadcrumb\">{}</nav>", items.join("<span class=\"nd-crumb-sep\">/</span>"));
+    html.replace(BREADCRUMB, &filled)
 }
 
 #[cfg(test)]
@@ -119,11 +291,60 @@ mod tests {
             ("...hidden.", "hidden"),
             ("con", "Page con"),
             ("v1.2 notes", "v1.2 notes"),
+            ("<span class=\"nd-c-red\">Red</span> <u>plan</u>", "Red plan"),
         ];
         for (from, to) in cases {
             assert_eq!(file_stem(from).as_deref(), Some(to), "{from:?}");
         }
         assert_eq!(file_stem(" ??? "), None);
         assert_eq!(file_stem(&"é".repeat(300)).unwrap().chars().count(), MAX_NAME);
+    }
+
+    #[test]
+    fn only_the_exact_tags_are_harmless() {
+        for yes in ["<u>", "</u>", "<span class=\"nd-c-red\">", "<span class=\"nd-bg-gray\">", "<div class=\"nd-c-blue nd-bg-pink\">", "<nav class=\"nd-toc\">", "<details>", "<h3>"] {
+            assert!(is_format_tag(yes), "{yes}");
+        }
+        for no in [
+            "<span class=\"nd-c-red\" onclick=\"x()\">", "<span onclick=x class=\"nd-c-red\">", "<span class=\"nd-c-red evil\">", "<span class=\"nd-c-black\">",
+            "<span class=\"nd-bg-red nd-c-red\">", "<span class='nd-c-red'>", "<span  class=\"nd-c-red\">", "<SPAN class=\"nd-c-red\">", "<span style=\"color:red\">",
+            "<u onmouseover=x>", "<div class=\"nd-c-red\" id=\"a\">", "<nav class=\"nd-toc\" hidden>", "<details open>", "<h4>", "<script>", "<img src=x>",
+            "<span class=\"nd-c-red\"><script>", "<a class=\"nd-c-red\">",
+        ] {
+            assert!(!is_format_tag(no), "{no}");
+        }
+        assert!(only_format_tags("<details><summary><h2>A title</h2></summary>\n"));
+        assert!(only_format_tags("<div class=\"nd-bg-red\">\n"));
+        for no in ["<<u>script>", "<u><img src=x onerror=y>", "<!-- c -->", "<u", "<div class=\"nd-c-red\"><iframe>"] {
+            assert!(!only_format_tags(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn search_text_has_no_formatting_tags() {
+        let s = |t: &str| strip_format_tags(t).into_owned();
+        assert_eq!(s("col<span class=\"nd-c-red\">our</span> <u>und</u>er"), "colour under");
+        assert_eq!(s("<div class=\"nd-bg-red\">\n\ntext\n\n</div>\n"), "\n\ntext\n\n\n");
+        assert_eq!(s("<details><summary><h2>Head</h2></summary>\n\nin\n\n</details>\n"), "Head\n\nin\n\n\n");
+        assert_eq!(s("<nav class=\"nd-toc\"></nav>"), "");
+        // Other HTML, a plain toggle and code stay as they are.
+        for same in [
+            "<span style=\"x\">a</span> <div>b</div>",
+            "<details>\n<summary>S</summary>\n\nx\n\n</details>",
+            "`<u>` and ``<span class=\"nd-c-red\">``",
+            "```html\n<u>x</u> <div class=\"nd-c-red\">\n```\n",
+            "a < b <u",
+        ] {
+            assert_eq!(s(same), same, "{same:?}");
+        }
+        assert_eq!(s("<span class=\"nd-c-red\"><span lang=\"de\">x</span></span>"), "<span lang=\"de\">x</span>");
+    }
+
+    #[test]
+    fn breadcrumbs_name_the_folders_and_the_note() {
+        let names = crumbs("Notes", "A & B/Trip.plan.md");
+        assert_eq!(names, ["Notes", "A & B", "Trip.plan"]);
+        let html = fill_breadcrumb(&format!("<p>x</p>\n{BREADCRUMB}\n"), &names);
+        assert!(html.contains("<span>A &amp; B</span>"), "{html}");
     }
 }

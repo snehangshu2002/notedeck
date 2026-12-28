@@ -12,6 +12,7 @@ import { syntaxTree } from '@codemirror/language';
 import { cycleHeading, insertLink, toggleInlineWrap } from './format.js';
 import { blockInfo, frontMatter, isGapLine, isPictureTarget, pageModeFacet, titleLineNumber } from './page-mode.js';
 import { blockSelection, detailsEnd, mathEnd, setBlockSelection, tableEnd } from './blocks.js';
+import { CLASSES, NAV_LINE, colorWrappers, tagPairs } from './formats.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
@@ -61,6 +62,8 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+const SIMPLE_SPAN_RE = new RegExp(`&lt;span class=&quot;(${CLASSES})&quot;&gt;((?:(?!&lt;span)[\\s\\S])*?)&lt;/span&gt;`, 'g');
+
 function renderInlineSimple(text) {
   // Lightweight safe HTML preview for table cells and <details> content.
   let out = escapeHtml(text);
@@ -68,6 +71,12 @@ function renderInlineSimple(text) {
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   out = out.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
+  // Only the exact underline and colour tags become tags again.
+  for (let before = ''; before !== out;) {
+    before = out;
+    out = out.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u>$1</u>')
+      .replace(SIMPLE_SPAN_RE, '<span class="$1">$2</span>');
+  }
   out = out.replace(
     /(!?)\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,
     (_m, bang, target, alias) => {
@@ -111,14 +120,15 @@ function spaced(el) {
 }
 
 class TaskCheckboxWidget extends WidgetType {
-  constructor(checked, bracketFrom) {
+  constructor(checked, bracketFrom, wide = false) {
     super();
     this.checked = checked;
     this.bracketFrom = bracketFrom;
+    this.wide = wide;
   }
 
   eq(other) {
-    return other.checked === this.checked && other.bracketFrom === this.bracketFrom;
+    return other.checked === this.checked && other.bracketFrom === this.bracketFrom && other.wide === this.wide;
   }
 
   toDOM(view) {
@@ -135,7 +145,11 @@ class TaskCheckboxWidget extends WidgetType {
         changes: { from: this.bracketFrom + 1, to: this.bracketFrom + 2, insert: next },
       });
     });
-    return input;
+    if (!this.wide) return input;
+    const box = document.createElement('span');
+    box.className = 'nd-li-mark';
+    box.appendChild(input);
+    return box;
   }
 
   ignoreEvent() {
@@ -255,7 +269,7 @@ class EmbedWidget extends WidgetType {
           img.addEventListener('load', () => view.requestMeasure());
           if (/^\d{1,4}(x\d{1,4})?$/.test(this.label)) img.style.width = `${parseInt(this.label, 10)}px`;
         }
-        for (const el of box.querySelectorAll('header, img, .nd-embed-missing')) {
+        for (const el of box.querySelectorAll('header, img, .nd-embed-missing, .nd-file-info')) {
           el.setAttribute('data-wikilink', this.target);
         }
         view.requestMeasure();
@@ -438,7 +452,9 @@ class DetailsWidget extends WidgetType {
     const sum = document.createElement('summary');
     sum.className = 'nd-details-summary';
     const sumText = document.createElement('span');
-    sumText.innerHTML = renderInlineSimple(this.summary);
+    const heading = /^<h([1-6])>([\s\S]*)<\/h\1>$/.exec(this.summary);
+    if (heading) sumText.className = `nd-toggle-h nd-toggle-h${heading[1]}`;
+    sumText.innerHTML = renderInlineSimple(heading ? heading[2] || 'Heading' : this.summary);
     sum.appendChild(sumText);
 
     const editBtn = document.createElement('button');
@@ -907,6 +923,149 @@ class WikilinkPillWidget extends WidgetType {
   }
 }
 
+/** A heading's words without their marks, for the table of contents. */
+const plainWords = (text) => text
+  .replace(/<[^>]*>/g, '')
+  .replace(/!?\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .replace(/\*\*|__|~~|==|[*`]/g, '')
+  .replace(/[ \t]+#+[ \t]*$/, '')
+  .trim();
+
+/** The headings of the note, toggle headings included: `{level, words, pos}`. */
+function headings(state, page) {
+  const { doc } = state;
+  const found = [];
+  const title = page ? titleLineNumber(doc) : 0;
+  const fm = frontMatter(doc);
+  let fence = null;
+  let n = 0;
+  let pos = 0;
+  for (const text of doc.iterLines()) {
+    n++;
+    const from = pos;
+    pos += text.length + 1;
+    const mark = /^\s*(`{3,}|~{3,})/.exec(text);
+    if (mark) {
+      if (!fence) fence = mark[1];
+      else if (mark[1][0] === fence[0] && mark[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence || n === title || (fm && n <= fm.last)) continue;
+    const m = /^ {0,3}(#{1,4})[ \t]+(.*)$/.exec(text) ?? /^<details><summary><h([1-4])>(.*)<\/h\1><\/summary>/.exec(text);
+    if (!m) continue;
+    const words = plainWords(m[2]);
+    if (words) found.push({ level: m[1].startsWith('#') ? m[1].length : Number(m[1]), words, pos: from });
+  }
+  return found;
+}
+
+/** `<nav class="nd-toc"></nav>`: the headings, which follow the text; a click goes there. */
+class TocWidget extends WidgetType {
+  constructor(items) {
+    super();
+    this.items = items;
+    this.key = items.map((i) => `${i.level}:${i.pos}:${i.words}`).join('\n');
+  }
+
+  eq(other) {
+    return other.key === this.key;
+  }
+
+  toDOM(view) {
+    const nav = document.createElement('div');
+    nav.className = 'nd-toc';
+    nav.setAttribute('role', 'navigation');
+    nav.setAttribute('aria-label', 'Table of contents');
+    if (!this.items.length) nav.textContent = 'Table of contents: add headings to fill it';
+    const top = Math.min(...this.items.map((i) => i.level));
+    for (const item of this.items) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'nd-toc-item';
+      link.style.paddingLeft = `${(item.level - top) * 24}px`;
+      link.textContent = item.words;
+      link.addEventListener('mousedown', (e) => e.preventDefault());
+      link.addEventListener('click', () => {
+        view.dispatch({ effects: EditorView.scrollIntoView(Math.min(item.pos, view.state.doc.length), { y: 'start', yMargin: 12 }) });
+      });
+      nav.appendChild(link);
+    }
+    return spaced(nav);
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** `<nav class="nd-breadcrumb"></nav>`: where the note is. */
+class CrumbWidget extends WidgetType {
+  constructor(names) {
+    super();
+    this.names = names;
+  }
+
+  eq(other) {
+    return other.names.join('/') === this.names.join('/');
+  }
+
+  toDOM() {
+    const nav = document.createElement('div');
+    nav.className = 'nd-breadcrumb';
+    nav.setAttribute('role', 'navigation');
+    nav.setAttribute('aria-label', 'Breadcrumb');
+    (this.names.length ? this.names : ['Breadcrumb']).forEach((name, i) => {
+      if (i) nav.appendChild(document.createElement('span')).className = 'nd-crumb-sep';
+      nav.appendChild(document.createElement('span')).textContent = name;
+    });
+    for (const sep of nav.querySelectorAll('.nd-crumb-sep')) sep.textContent = '/';
+    return spaced(nav);
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/** A list marker of a page, one level wide. */
+const pageMarker = (text, cls) => new TextWidget(`nd-li-mark ${cls}`, text);
+const BULLETS = ['\u2022', '\u25e6', '\u25aa'];
+
+/** `1.`, `a.`, `i.` by level, as the number of the item. */
+function numberLabel(number, depth, delimiter) {
+  let label = String(number);
+  if (depth % 3 === 1 && number > 0) {
+    label = '';
+    for (let n = number; n > 0; n = Math.floor((n - 1) / 26)) label = String.fromCharCode(97 + ((n - 1) % 26)) + label;
+  } else if (depth % 3 === 2 && number > 0 && number < 400) {
+    label = '';
+    let n = number;
+    for (const [value, roman] of [[100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]) {
+      for (; n >= value; n -= value) label += roman;
+    }
+  }
+  return `${label}${delimiter}`;
+}
+
+/** How deep in lists each line is (line number to 0, 1, ...). */
+function listDepths(state) {
+  const depths = new Map();
+  let depth = 0;
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name !== 'ListItem') return;
+      const last = state.doc.lineAt(node.to).number;
+      for (let n = state.doc.lineAt(node.from).number; n <= last; n++) depths.set(n, depth);
+      depth++;
+    },
+    leave(node) {
+      if (node.name === 'ListItem') depth--;
+    },
+  });
+  return depths;
+}
+
 // ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
@@ -995,9 +1154,48 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
   }
 
+  // Coloured blocks: the lines between the tags get the colour, and the tags are put away.
+  const wrappers = new Map(colorWrappers(doc).map((w) => [w.open, w]));
+  const hideLines = (first, last) => {
+    const from = doc.line(first).from;
+    const to = doc.line(last).to;
+    const deco = Decoration.replace({ block: true }).range(from, to);
+    decos.push(deco);
+    if (page) atomic.push(deco);
+    blockReplaced.push({ from, to });
+  };
+
   while (lineNo <= doc.lines) {
     const line = doc.line(lineNo);
     const text = line.text;
+
+    const wrapper = !inFence && wrappers.get(lineNo);
+    if (wrapper) {
+      for (let n = wrapper.first; n <= wrapper.last; n++) {
+        decos.push(Decoration.line({ class: `nd-colored ${wrapper.cls}` }).range(doc.line(n).from));
+      }
+      if (page || !selectionTouches(state, line.from, doc.line(wrapper.close).to)) {
+        hideLines(wrapper.open, wrapper.first - 1);
+        hideLines(wrapper.last + 1, wrapper.close);
+        lineNo = wrapper.first;
+        continue;
+      }
+    }
+
+    const nav = !inFence && NAV_LINE.exec(text);
+    if (nav) {
+      if (page || !selectionTouches(state, line.from, line.to)) {
+        const widget = nav[1] === 'toc'
+          ? new TocWidget(headings(state, page))
+          : new CrumbWidget(getCallbacks().crumbs ?? []);
+        const deco = Decoration.replace({ widget, block: true }).range(line.from, line.to);
+        decos.push(deco);
+        if (page) atomic.push(deco);
+        blockReplaced.push({ from: line.from, to: line.to });
+      }
+      lineNo++;
+      continue;
+    }
 
     // Fenced code block tracking (including sandboxed `html-live` blocks)
     const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(text);
@@ -1171,6 +1369,9 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     lineNo++;
   }
 
+  // A page indents lists by level and draws its own markers.
+  const depths = page ? listDepths(state) : null;
+
   // Pass 2: Line-level decorations (headings, tasks, callouts, blockquotes, horizontal rules)
   let activeCallout = null;
   for (let n = 1; n <= doc.lines; n++) {
@@ -1246,6 +1447,33 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       continue;
     }
 
+    // In a page a list item: its indentation is drawn, not typed, and the marker is one level wide.
+    const item = page ? blockInfo(text) : null;
+    if (item && item.indent !== undefined && !item.quote) {
+      const depth = depths.get(n) ?? 0;
+      const from = line.from + item.indent.length;
+      const to = line.from + item.contentFrom;
+      decos.push(Decoration.line({ class: 'nd-li', attributes: { style: `padding-left:${(depth + 1) * 24}px;text-indent:-24px` } }).range(line.from));
+      if (from > line.from) hide(line.from, from);
+      let widget;
+      if (item.type === 'task') {
+        const bracket = from + text.slice(item.indent.length).indexOf('[');
+        const checked = /[xX]/.test(doc.sliceString(bracket + 1, bracket + 2));
+        widget = new TaskCheckboxWidget(checked, bracket, true);
+        if (checked && to < line.to) decos.push(Decoration.mark({ class: 'nd-task-done' }).range(to, line.to));
+      } else if (item.type === 'bullet') widget = pageMarker(BULLETS[depth % 3], 'nd-bullet');
+      else widget = pageMarker(numberLabel(item.number, depth, item.delimiter), 'nd-ol-mark');
+      hide(from, to, { widget });
+      inlineReplaced.push({ from: line.from, to });
+      continue;
+    }
+    // A further line of an item lines up with its text.
+    const indented = page && depths.has(n) ? /^[ \t]+(?=\S)/.exec(text)?.[0].length : 0;
+    if (indented) {
+      decos.push(Decoration.line({ class: 'nd-li', attributes: { style: `padding-left:${(depths.get(n) + 1) * 24}px` } }).range(line.from));
+      hide(line.from, line.from + indented);
+    }
+
     // Task checkboxes (clickable even on active line unless cursor is right inside `[ ]`)
     const taskMatch = TASK_RE.exec(text);
     if (taskMatch) {
@@ -1260,7 +1488,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       const cursorInBracket = state.selection.ranges.some(
         (r) => r.from >= bracketFrom && r.to <= bracketTo && r.empty
       );
-      if (page || !cursorInBracket) {
+      if (!cursorInBracket || page) {
         // The list marker is hidden too, unless the cursor is on the line.
         const from = shown ? bracketFrom : markerFrom;
         hide(from, bracketTo, { widget: new TaskCheckboxWidget(checked, bracketFrom) });
@@ -1422,6 +1650,21 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       }
     }
 
+    // Underline and colour
+    for (const pair of tagPairs(text)) {
+      const from = line.from + pair.open[0];
+      const to = line.from + pair.close[1];
+      const inner = line.from + pair.open[1];
+      const end = line.from + pair.close[0];
+      if (inner < end) decos.push(Decoration.mark({ class: pair.cls }).range(inner, end));
+      if (!page && selectionTouches(state, from, to)) continue;
+      for (const [a, b] of [[from, inner], [end, to]]) {
+        if (overlapsRange(inlineReplaced, a, b)) continue;
+        hide(a, b);
+        inlineReplaced.push({ from: a, to: b });
+      }
+    }
+
     // Wikilinks & embeds
     WIKILINK_RE.lastIndex = 0;
     while ((m = WIKILINK_RE.exec(text)) !== null) {
@@ -1434,7 +1677,9 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
       const isEmbed = m[1] === '!';
       const target = (m[2] || '').trim();
-      const label = (m[3] && m[3].trim()) || target;
+      // A page shows the name of the note it links to, not the folders.
+      const short = page && !isEmbed ? target.split('/').pop().replace(/\.md$/i, '') : target;
+      const label = (m[3] && m[3].trim()) || short;
 
       const inPlace = isEmbed && typeof getHtmlLiveCallbacks === 'function' && getHtmlLiveCallbacks().onEmbed;
       const picture = page && inPlace && isPictureTarget(target);
@@ -1592,7 +1837,7 @@ const BUBBLE_ACTIONS = [
  * Floating selection bubble toolbar for Markdown modes (`live` and `raw`).
  * Stays clamped within the editor viewport bounds and flips below selection near top edge.
  */
-export function createSelectionBubbleExtension(getMode) {
+export function createSelectionBubbleExtension(getMode, custom = null) {
   return ViewPlugin.fromClass(
     class SelectionBubblePlugin {
       constructor(view) {
@@ -1603,7 +1848,9 @@ export function createSelectionBubbleExtension(getMode) {
         this.dom.setAttribute('aria-label', 'Text formatting');
         this.dom.hidden = true;
 
-        BUBBLE_ACTIONS.forEach((act) => {
+        // `custom`: the buttons of a page, which shows its own in place of these.
+        this.extra = custom?.build(view, this.dom) ?? null;
+        (custom ? [] : BUBBLE_ACTIONS).forEach((act) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = `nd-bubble-btn ${act.cls || ''}`.trim();
@@ -1653,6 +1900,7 @@ export function createSelectionBubbleExtension(getMode) {
       }
 
       hide() {
+        this.extra?.close();
         this.dom.hidden = true;
         this.dom.classList.remove('is-visible');
       }
@@ -1664,7 +1912,7 @@ export function createSelectionBubbleExtension(getMode) {
           this.hide();
           return;
         }
-        if (view.state.readOnly || !view.hasFocus) {
+        if (view.state.readOnly || !view.hasFocus || view.state.facet(pageModeFacet) !== Boolean(custom)) {
           this.hide();
           return;
         }
@@ -1731,6 +1979,7 @@ export function createSelectionBubbleExtension(getMode) {
         this.dom.style.top = `${Math.round(top)}px`;
         this.dom.style.visibility = 'visible';
         this.dom.classList.add('is-visible');
+        this.extra?.refresh();
       }
 
       destroy() {

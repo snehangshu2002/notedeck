@@ -10,6 +10,7 @@
 import { StateEffect, StateField } from '@codemirror/state';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { blockInfo, frontMatter, isGapLine, isPictureLine, titleLineNumber } from './page-mode.js';
+import { colorWrappers } from './formats.js';
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
@@ -66,6 +67,7 @@ function regions(doc) {
   found = [];
   const fm = frontMatter(doc);
   let fence = null;
+  const colored = new Map(colorWrappers(doc).map((w) => [w.open, w.close]));
   for (let n = fm ? fm.last + 1 : 1; n <= doc.lines; n++) {
     const text = doc.line(n).text;
     const mark = FENCE_RE.exec(text);
@@ -78,8 +80,13 @@ function regions(doc) {
       fence = mark[1];
       continue;
     }
-    let type = 'math';
-    let end = mathEnd(doc, n);
+    // A coloured block is one block, whatever it holds.
+    let type = 'color';
+    let end = colored.get(n) ?? null;
+    if (end === null) {
+      type = 'math';
+      end = mathEnd(doc, n);
+    }
     if (end === null) {
       type = 'details';
       end = detailsEnd(doc, n, true);

@@ -219,10 +219,58 @@ impl Inlined {
     }
 }
 
+/// The players the app draws for `![[sound and video]]`, as links to the files, and their names.
+/// A link is relative to the note's folder, so it works for a file saved beside the note.
+fn link_media(html: &str, root: u32, note_dir: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(html.len());
+    let mut names = Vec::new();
+    let mut rest = html;
+    loop {
+        let found = [("<video class=\"nd-video\"", "</video>"), ("<audio class=\"nd-audio\"", "</audio>")]
+            .into_iter()
+            .filter_map(|(open, close)| rest.find(open).map(|at| (at, close)))
+            .min();
+        let Some((at, close)) = found else { break };
+        let Some(end) = rest[at..].find(close).map(|e| at + e + close.len()) else { break };
+        let player = &rest[at..end];
+        out.push_str(&rest[..at]);
+        let mut end = end;
+        // The card around the player goes with it: the link names the file by itself.
+        if let Some(card) = out.rfind("<span class=\"nd-embed-card nd-media\">").filter(|_| out.ends_with("</header>") && rest[end..].starts_with("</span>")) {
+            out.truncate(card);
+            end += "</span>".len();
+        }
+        let src = player.split_once(" src=\"").and_then(|(_, s)| s.split_once('"')).map_or("", |(s, _)| s);
+        if let Ok(path) = image_path(&unescape(src), root, note_dir) {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            out.push_str(&format!("<a class=\"nd-media-link\" href=\"{}\">{}</a>", escape(&crate::mdlinks::encode_path(&relative(note_dir, &path))), escape(&name)));
+            names.push(name);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    (out, names)
+}
+
+/// `path` as seen from the folder `dir`, both relative to the library.
+fn relative(dir: &str, path: &str) -> String {
+    let from: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    let to: Vec<&str> = path.split('/').collect();
+    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec![".."; from.len() - same];
+    parts.extend(&to[same..]);
+    parts.join("/")
+}
+
 /// Remove everything that can run or load something, and put the pictures of the library inline.
 /// Returns the HTML and what could not be included.
 pub fn clean(html: &str, root: u32, note_dir: &str, read: ImageReader) -> (String, Vec<String>) {
     let state = Arc::new(Mutex::new(Inlined::default()));
+    let (html, linked) = link_media(html, root, note_dir);
+    let html = html.as_str();
+    for name in linked {
+        state.lock().unwrap_or_else(|e| e.into_inner()).problem(&name, "can't play in the file, so it is a link to it");
+    }
     for (tag, why) in [("<iframe", "embedded pages"), ("<video", "video"), ("<audio", "audio"), ("<object", "embedded objects")] {
         if html.to_ascii_lowercase().contains(tag) {
             state.lock().unwrap_or_else(|e| e.into_inner()).problem(why, "left out of the file");
@@ -660,11 +708,12 @@ fn title_of(path: &str) -> String {
 #[tauri::command]
 pub async fn export_body(state: State<'_, AppState>, root: u32, path: String) -> R<ExportBody> {
     let loc = state.loc(root)?;
+    let folder = crate::state::folder_name(&state, root);
     blocking(move || {
         let text = String::from_utf8_lossy(&loc.read(&path)?).into_owned();
         let mut problems = Vec::new();
         let html = match library::kind_of(Path::new(&path)) {
-            "markdown" => markdown::render(&text),
+            "markdown" => notedeck_types::page::fill_breadcrumb(&markdown::render(&text), &notedeck_types::page::crumbs(&folder, &path)),
             _ if path.to_ascii_lowercase().ends_with(".ipynb") => notebook_body(&notebook::load_str(&text)?, &mut problems),
             _ => return Err("Only Markdown notes and notebooks can be exported".into()),
         };
@@ -701,7 +750,10 @@ pub async fn export_clean(state: State<'_, AppState>, root: u32, path: String, h
             return Err("This note is too large to export or print".into());
         }
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
-        let (html, problems) = clean(&filled, root, dir, read);
+        let (html, mut problems) = clean(&filled, root, dir, read);
+        if word && (html.contains("class=\"nd-c-") || html.contains("class=\"nd-bg-")) {
+            problems.push("Text and background colours are not kept in Word files".into());
+        }
         if html.len() > MAX_BODY_BYTES {
             return Err("With its pictures this note is too large to export or print".into());
         }

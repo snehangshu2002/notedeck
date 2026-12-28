@@ -1,3 +1,4 @@
+@import "../../ui/nd-colors.css";
 /* NoteDeckEditor (CodeMirror 6) self-hosted styles */
 
 .nd-editor-host {
@@ -831,3 +832,105 @@
 
 /* Block widgets keep their space inside their box: CodeMirror does not measure margins. */
 .nd-editor-host .nd-block-space { display: flow-root; }
+
+/* Underline, colours and coloured blocks (colours: ui/nd-colors.css). */
+.nd-editor-host .nd-u { text-decoration: underline; text-underline-offset: 2px; }
+/* The colour wins over the colours of the syntax highlighting inside it. */
+.nd-editor-host [class*="nd-c-"] span:not([class*="nd-c-"]) { color: inherit; }
+.nd-editor-host .cm-line.nd-colored[class*="nd-bg-"] { padding-left: 8px; padding-right: 8px; border-radius: 0; }
+.nd-editor-host[data-page] .cm-line.nd-colored[class*="nd-bg-"] { padding-left: 8px; }
+
+/* Nested lists of a page: one level is 24px, the marker fills it. */
+/* The hanging indent is for the line only: boxes in it would inherit it. */
+.nd-editor-host .cm-line.nd-li * { text-indent: 0; }
+.nd-editor-host .nd-li-mark {
+  display: inline-block;
+  min-width: 24px;
+  text-indent: 0;
+  white-space: nowrap;
+}
+.nd-editor-host[data-page] .nd-li-mark.nd-bullet { width: 24px; padding-left: 6px; box-sizing: border-box; }
+.nd-editor-host .nd-li-mark .nd-task-checkbox { margin: 0; }
+
+/* Table of contents, breadcrumb, toggle headings, media. */
+.nd-editor-host .nd-toc { display: flex; flex-direction: column; align-items: stretch; padding: 4px 0; color: var(--nd-muted); }
+.nd-editor-host .nd-toc-item {
+  display: block;
+  border: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+  color: var(--nd-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--nd-border);
+  padding: 2px 0;
+  cursor: pointer;
+}
+.nd-editor-host .nd-toc-item:hover, .nd-editor-host .nd-toc-item:focus-visible { background: var(--nd-code-bg); color: var(--nd-fg); }
+.nd-editor-host .nd-breadcrumb { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.9em; color: var(--nd-muted); padding: 2px 0; }
+.nd-editor-host .nd-crumb-sep { opacity: 0.6; }
+.nd-editor-host .nd-toggle-h { font-weight: 700; }
+.nd-editor-host .nd-toggle-h1 { font-size: 1.875em; }
+.nd-editor-host .nd-toggle-h2 { font-size: 1.5em; }
+.nd-editor-host .nd-toggle-h3 { font-size: 1.25em; }
+.nd-editor-host .nd-embed-box video { display: block; max-width: 100%; max-height: 70vh; }
+.nd-editor-host .nd-embed-box audio { display: block; width: 100%; }
+.nd-editor-host .nd-embed-box .nd-media, .nd-editor-host .nd-embed-box .nd-file { display: block; max-height: none; overflow: visible; }
+.nd-editor-host .nd-file-info { display: block; padding: 6px 10px; color: var(--nd-muted); font-size: 0.9em; cursor: pointer; }
+
+/* The menus of a page */
+.cm-tooltip.cm-tooltip-autocomplete.nd-page-menu > ul { max-height: min(360px, 50vh); min-width: 300px; font-family: inherit; }
+.cm-tooltip.cm-tooltip-autocomplete.nd-page-menu > ul > li { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+.cm-tooltip.cm-tooltip-autocomplete.nd-page-menu > ul > completion-section {
+  display: list-item;
+  padding: 6px 8px 2px;
+  border: 0;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.65;
+}
+.nd-page-menu .nd-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border, #8884);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.nd-page-menu .cm-completionDetail { margin-left: auto; font-style: normal; opacity: 0.55; font-size: 12px; white-space: nowrap; }
+
+/* The page's selection toolbar and popups */
+.nd-bubble-btn.is-active { color: var(--nd-accent); background: var(--nd-accent-soft); }
+.nd-bubble-btn:disabled { opacity: 0.4; cursor: default; }
+.nd-bubble-underline { text-decoration: underline; }
+.nd-bubble-strike { text-decoration: line-through; }
+.nd-bubble-panel { position: absolute; top: calc(100% + 4px); max-height: 320px; overflow: auto; min-width: 210px; z-index: 30; }
+.nd-bubble-panel.is-above { top: auto; bottom: calc(100% + 4px); }
+.nd-bubble-turn-panel { left: 0; }
+.nd-bubble-turn-panel .ctx-item:disabled { opacity: 0.4; }
+.nd-bubble-color-panel { right: 0; }
+.nd-panel-title { padding: 4px 6px 2px; font-size: 11px; font-weight: 600; opacity: 0.65; }
+.nd-swatches { display: grid; grid-template-columns: repeat(5, 30px); gap: 4px; padding: 2px 6px; }
+.nd-swatches button { width: 30px; height: 30px; border: 1px solid var(--border, #8884); border-radius: 6px; font-weight: 700; cursor: pointer; }
+.nd-swatches button:not([class*="nd-bg-"]) { background-color: transparent; }
+.nd-swatches button:not([class*="nd-c-"]) { color: inherit; }
+.nd-swatches button.is-active { outline: 2px solid var(--nd-accent, var(--accent)); }
+.nd-picker { position: fixed; z-index: 60; }
+.nd-datepick { width: 232px; }
+.nd-datepick-quick { display: flex; gap: 2px; }
+.nd-datepick-head { display: flex; justify-content: space-between; align-items: center; padding: 4px; font-weight: 600; }
+.nd-datepick-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 12px; }
+.nd-datepick-name { opacity: 0.6; }
+.nd-datepick-step, .nd-datepick-day { border: 0; border-radius: 5px; background: none; color: inherit; cursor: pointer; padding: 4px 0; min-width: 24px; }
+.nd-datepick-step:hover, .nd-datepick-day:hover, .nd-datepick-day:focus-visible { background: var(--bg-hover, #8883); }
+.nd-datepick-day.is-today { font-weight: 700; color: var(--accent); }
+.nd-emojipick { width: 296px; }
+.nd-emojipick-search { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--border, #8884); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+.nd-emojipick-list { max-height: 260px; overflow: auto; }
+.nd-emojipick-title { padding: 6px 2px 2px; font-size: 11px; font-weight: 600; opacity: 0.65; }
+.nd-emojipick-grid { display: grid; grid-template-columns: repeat(8, 1fr); }
+.nd-emojipick-item { border: 0; border-radius: 5px; background: none; font-size: 20px; padding: 2px; cursor: pointer; }
+.nd-emojipick-item:hover, .nd-emojipick-item:focus-visible { background: var(--bg-hover, #8883); }
