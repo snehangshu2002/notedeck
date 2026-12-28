@@ -756,3 +756,78 @@
   pointer-events: none;
   user-select: none;
 }
+
+/* Block handles, menu, dragging and picked blocks (pages) */
+.nd-editor-host .cm-scroller { position: relative; }
+.nd-editor-host .nd-block-handles {
+  position: absolute;
+  z-index: 8;
+  display: flex;
+  gap: 2px;
+  height: 24px;
+  user-select: none;
+}
+.nd-editor-host .nd-block-handles[hidden] { display: none; }
+.nd-editor-host .nd-block-handles.is-dragging { opacity: 0; }
+.nd-editor-host .nd-block-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--nd-muted);
+  cursor: pointer;
+}
+.nd-editor-host .nd-block-handle[hidden] { display: none; }
+.nd-editor-host .nd-block-handle:hover,
+.nd-editor-host .nd-block-handle:focus-visible {
+  background: var(--nd-code-bg);
+  color: var(--nd-fg);
+}
+.nd-editor-host .nd-block-grip { width: 18px; cursor: grab; touch-action: none; }
+.nd-editor-host .nd-block-dropline {
+  position: absolute;
+  z-index: 9;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--nd-accent);
+  pointer-events: none;
+}
+.nd-editor-host .nd-block-ghost {
+  position: absolute;
+  z-index: 40;
+  max-width: 320px;
+  padding: 5px 10px;
+  border: 1px solid var(--nd-border);
+  border-radius: 6px;
+  background: var(--nd-surface);
+  color: var(--nd-fg);
+  font: 13px/1.4 var(--nd-font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.nd-editor-host .nd-block-count { margin-left: 8px; color: var(--nd-muted); font-size: 11px; }
+.nd-editor-host .nd-block-selected {
+  position: absolute;
+  border-radius: 4px;
+  background: var(--nd-selection);
+  pointer-events: none;
+}
+.nd-editor-host .cm-editor.nd-picking-blocks .cm-cursorLayer { display: none; }
+.nd-editor-host .cm-editor.nd-picking-blocks .cm-content { caret-color: transparent; }
+.nd-block-menu kbd { margin-left: 16px; color: var(--fg-muted); }
+.nd-block-menu .ctx-item:disabled { opacity: 0.45; cursor: default; }
+/* A picture in a page is a block the cursor stands beside. */
+.nd-editor-host[data-page] .cm-line .nd-image,
+.nd-editor-host[data-page] .nd-embed-box img { display: inline-block; vertical-align: bottom; }
+
+/* Block widgets keep their space inside their box: CodeMirror does not measure margins. */
+.nd-editor-host .nd-block-space { display: flow-root; }

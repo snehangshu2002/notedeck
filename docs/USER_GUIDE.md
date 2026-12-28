@@ -390,6 +390,30 @@ and a number is added if the name is taken. A file you named yourself is never r
 - `Ctrl+Z` takes an automatic change back.
 - `/` opens the block menu and selecting text shows the formatting buttons, as in any note.
 - Tables, toggles, math, code, diagrams and callouts show their Markdown while the cursor is in them.
+- A picture always shows as a picture. The cursor stands before or after it, and `Backspace` or `Delete`
+  beside it removes it. A pasted picture gets a line of its own.
+
+**Blocks.** A heading, a paragraph, a list item with what is under it, a quote, a callout, code, maths, a
+table, a toggle, a divider and a picture are each a block. Point at one and two buttons appear beside it:
+
+- **+** adds an empty block below (`Alt`+click: above) and opens the `/` menu. In a list it adds an item.
+- **⋮⋮** opens the block's menu: **Turn into**, **Duplicate**, **Move up**, **Move down** and **Delete**.
+- **Drag ⋮⋮** to move the block; a coloured line shows where it lands. In a list, drag right or left to
+  nest the item or bring it out. `Escape` cancels.
+
+The title stays at the top. Moving a heading moves only the heading, not the text under it.
+
+| Keys | What they do |
+|---|---|
+| `Escape` | Selects the block the cursor is in; press it again to go back |
+| `Up`, `Down` / with `Shift` | Selects the block above or below / selects more blocks |
+| `Enter` | Back to the text, at the end of the block |
+| `Delete` or `Backspace` | Deletes the selected blocks |
+| `Ctrl+D` | Duplicates them |
+| `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Copies or cuts their Markdown; pasting puts it under the selected blocks |
+| `Alt+Shift+Up` / `Down` (or `Ctrl+Shift`) | Moves the block, also while typing |
+
+Typing does nothing while blocks are selected. Each of these is one `Ctrl+Z` step.
 - To change a link's address, or anything else a page hides, switch to **Source** (`Ctrl+E`). A page
   opens in **Live** again the next time.
 

@@ -69,7 +69,9 @@ import {
 } from './live-preview.js';
 import { formatKeymap, runFormat } from './format.js';
 import { slashCommandSource } from './slash-menu.js';
-import { initialCursor, pageExtension } from './page-mode.js';
+import { initialCursor, pageExtension, pictureInsert } from './page-mode.js';
+import { blockSelectExtension } from './block-select.js';
+import { blockGutterExtension } from './block-gutter.js';
 import { latexCompletion } from './latex-complete.js';
 import { startCollab } from './collab.js';
 import {
@@ -287,11 +289,12 @@ export function create(container, options = {}) {
 
   function buildPageExtension() {
     if (!pageActive()) return [];
-    return pageExtension({
+    // Picked blocks come first: they take the arrows, Enter and Backspace over.
+    return [blockSelectExtension, blockGutterExtension, pageExtension({
       onTitleLeave: (title) => {
         if (typeof callbacks.onTitleLeave === 'function' && !view.state.readOnly) callbacks.onTitleLeave(title);
       },
-    });
+    })];
   }
 
   /** Put page mode on or off as the mode and the note ask; the text stays as it is. */
@@ -436,9 +439,12 @@ export function create(container, options = {}) {
     const from = view.state.sliceDoc(at.from, at.to) === at.text ? at.from : at.to;
     const sel = view.state.selection.main;
     const follow = sel.from === at.from && sel.to === at.to;
+    let put = { from, to: at.to, insert, end: from + insert.length };
+    // In a page a picture is a block of its own.
+    if (pageActive()) put = pictureInsert(view.state, from, at.to, dests.map((d) => `![](${d})`));
     view.dispatch({
-      changes: { from, to: at.to, insert },
-      selection: follow ? { anchor: from + insert.length } : undefined,
+      changes: { from: put.from, to: put.to, insert: put.insert },
+      selection: follow ? { anchor: put.end } : undefined,
       scrollIntoView: follow,
       userEvent: 'input.paste',
       annotations: isolateHistory.of('full'),

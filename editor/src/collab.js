@@ -14,6 +14,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import { EditorState, Prec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
+import { undoBoundary } from './block-commands.js';
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -181,9 +182,11 @@ export function startCollab(view, opts) {
     clearTimeout(syncTimer);
     const shared = ytext.toString();
     const current = view.state.doc.toString();
+    const undoManager = new Y.UndoManager(ytext);
     const effects = [
       compartment.reconfigure([
-        yCollab(ytext, awareness, { undoManager: new Y.UndoManager(ytext) }),
+        yCollab(ytext, awareness, { undoManager }),
+        undoBoundary.of(() => undoManager.stopCapturing()),
         Prec.highest(keymap.of(yUndoManagerKeymap)),
       ]),
       historyCompartment.reconfigure([]),

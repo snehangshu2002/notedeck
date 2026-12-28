@@ -9,6 +9,9 @@ What changed in each version of NoteDeck, newest first.
 - **New Page** (the button at the top right, the File menu, Home, folder pages, a folder's menu and `Ctrl+K`) makes an `Untitled.md` page and puts the cursor in its title. The file then takes the title as its name. **New File** (`Ctrl+N`) still makes every other kind of file.
 - **A page writes like a page:** the Markdown signs stay hidden, empty blocks show what to type, the front matter is out of the way, and Backspace and Enter work on blocks.
 - **Open as page** and **Open as normal note** in a Markdown file's menu. The only change to the file is the line `editor: page` in its front matter.
+- **Blocks can be handled like blocks:** **+** and **⋮⋮** beside each one, a menu to turn it into something else, duplicate, move or delete it, and dragging to move it or nest a list item.
+- **Select whole blocks** with `Escape`, then move, copy, duplicate or delete them. `Alt+Shift+Up` / `Down` moves the block you are in.
+- In a page a picture always shows as a picture, and a pasted one gets a line of its own.
 
 ### Opening files and folders
 

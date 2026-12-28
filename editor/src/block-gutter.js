@@ -1,0 +1,564 @@
+/**
+ * The "+" and "⋮⋮" beside the block under the pointer, the block menu and dragging.
+ *
+ * Hovering only looks up the block under the pointer; it changes nothing in the editor.
+ * Dragging uses pointer events: the app blocks HTML drag and drop on Windows.
+ */
+
+import { Transaction } from '@codemirror/state';
+import { EditorView, ViewPlugin } from '@codemirror/view';
+import { completionStatus, startCompletion } from '@codemirror/autocomplete';
+import { blockInfo } from './page-mode.js';
+import {
+  blockAfterLine, blockAt, blockOfLine, blockSelection, firstBodyLine, nextText, prevText, selectedLines, wholeBlocks,
+} from './blocks.js';
+import {
+  TURN_KINDS, deleteBlocks, dispatchBlock, dropPlace, duplicateBlocks, insertEmpty, moveBlocks,
+  moveStep, turnInto, turnKinds,
+} from './block-commands.js';
+import { runBlocks, selectBlocks } from './block-select.js';
+
+const GRIP = '<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.4"/><circle cx="8" cy="3" r="1.4"/><circle cx="2" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="2" cy="13" r="1.4"/><circle cx="8" cy="13" r="1.4"/></svg>';
+const PLUS = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>';
+const LEVEL_PX = 28;
+
+function element(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/** Where the text of the page's column starts and ends, in window coordinates. */
+function column(view) {
+  const box = view.contentDOM.getBoundingClientRect();
+  const style = getComputedStyle(view.contentDOM);
+  return {
+    left: box.left + (parseFloat(style.paddingLeft) || 0),
+    right: box.right - (parseFloat(style.paddingRight) || 0),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The menu
+// ---------------------------------------------------------------------------
+
+/** The menu of the picked blocks, looking like the app's context menu (`.ctx-menu`). */
+function openMenu(view, anchor, onClose) {
+  const range = selectedLines(view.state);
+  if (!range) return null;
+  const { state } = view;
+  const head = blockOfLine(state, range.first);
+  const single = head && head.last >= range.last;
+  const blocks = [];
+  for (let n = range.first; n <= range.last; n++) {
+    const block = blockOfLine(state, n);
+    if (block?.first === n) blocks.push(block);
+  }
+  const kinds = TURN_KINDS.filter(([kind]) => blocks.some(
+    (b) => (b.type !== 'empty' || single) && turnKinds(b).includes(kind),
+  ));
+
+  const menu = element('div', 'ctx-menu nd-block-menu');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', 'Block');
+  menu.tabIndex = -1;
+
+  let closed = false;
+  const close = (refocus = true) => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('pointerdown', outside, true);
+    window.removeEventListener('blur', away);
+    window.removeEventListener('resize', away);
+    view.scrollDOM.removeEventListener('wheel', away);
+    menu.remove();
+    if (refocus) view.focus();
+    onClose();
+  };
+  const outside = (e) => {
+    if (!menu.contains(e.target)) close(false);
+  };
+  const away = () => close();
+
+  const item = (parent, label, { key, disabled, danger, run } = {}) => {
+    const button = element('button', `ctx-item${danger ? ' danger' : ''}`);
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.disabled = Boolean(disabled);
+    button.appendChild(element('span', '', label));
+    if (key) button.appendChild(element('kbd', '', key));
+    button.addEventListener('pointermove', () => {
+      if (document.activeElement !== button) button.focus();
+    });
+    if (run) {
+      button.addEventListener('click', () => {
+        const now = selectedLines(view.state);
+        close();
+        if (now && !view.state.readOnly) runBlocks(view, run(view.state, now.first, now.last));
+      });
+    }
+    parent.appendChild(button);
+    return button;
+  };
+
+  if (kinds.length) {
+    const sub = element('div', 'ctx-sub');
+    const opener = item(sub, 'Turn into');
+    opener.setAttribute('aria-haspopup', 'menu');
+    opener.appendChild(element('kbd', '', '\u203a'));
+    const flyout = element('div', 'ctx-menu ctx-flyout');
+    flyout.setAttribute('role', 'menu');
+    flyout.setAttribute('aria-label', 'Turn into');
+    for (const [kind, label] of kinds) {
+      item(flyout, label, { run: (s, a, b) => turnInto(s, a, b, kind) });
+    }
+    sub.appendChild(flyout);
+    menu.appendChild(sub);
+  }
+  const movable = !blocks.every((b) => b.title || b.type === 'empty');
+  item(menu, 'Duplicate', { key: 'Ctrl+D', disabled: !movable, run: duplicateBlocks });
+  item(menu, 'Move up', {
+    key: 'Alt+Shift+\u2191',
+    disabled: !moveStep(state, range.first, range.last, -1),
+    run: (s, a, b) => moveStep(s, a, b, -1),
+  });
+  item(menu, 'Move down', {
+    key: 'Alt+Shift+\u2193',
+    disabled: !moveStep(state, range.first, range.last, 1),
+    run: (s, a, b) => moveStep(s, a, b, 1),
+  });
+  menu.appendChild(element('div', 'ctx-sep'));
+  item(menu, 'Delete', { key: 'Del', danger: true, run: deleteBlocks });
+
+  const itemsOf = (list) => [...list.children]
+    .map((c) => (c.classList.contains('ctx-sub') ? c.firstElementChild : c))
+    .filter((c) => c.classList.contains('ctx-item') && !c.disabled);
+  menu.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const current = document.activeElement;
+    const list = current?.closest('.ctx-menu') ?? menu;
+    const items = itemsOf(list);
+    const at = items.indexOf(current);
+    const inFlyout = list !== menu;
+    const go = (i) => items[(i + items.length) % items.length]?.focus();
+    const opens = current?.getAttribute('aria-haspopup') === 'menu';
+    if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp') go(at < 0 ? -1 : at - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(-1);
+    else if (opens && (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) {
+      itemsOf(current.parentNode.querySelector('.ctx-flyout'))[0]?.focus();
+    } else if (inFlyout && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+      list.parentNode.firstElementChild.focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') close();
+    else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) current.click();
+    else if (e.key === 'Delete') {
+      close();
+      const now = selectedLines(view.state);
+      if (now) runBlocks(view, deleteBlocks(view.state, now.first, now.last));
+    } else if (e.key.toLowerCase() === 'd' && (e.ctrlKey || e.metaKey)) {
+      close();
+      const now = selectedLines(view.state);
+      if (now) runBlocks(view, duplicateBlocks(view.state, now.first, now.last));
+    } else return;
+    e.preventDefault();
+  });
+  menu.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  document.body.appendChild(menu);
+  const at = anchor.getBoundingClientRect();
+  const box = menu.getBoundingClientRect();
+  const left = Math.max(6, Math.min(at.left, window.innerWidth - box.width - 6));
+  let top = at.bottom + 4;
+  if (top + box.height > window.innerHeight - 6) top = Math.max(6, at.top - box.height - 4);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  // The submenu opens to the side with room, and never below the window.
+  const sub = menu.querySelector('.ctx-sub');
+  if (sub) {
+    const flyout = sub.querySelector('.ctx-flyout');
+    sub.addEventListener('focusin', () => {
+      flyout.style.top = '';
+      sub.classList.remove('sub-left');
+      const r = flyout.getBoundingClientRect();
+      if (r.right > window.innerWidth - 6) sub.classList.add('sub-left');
+      const over = r.bottom - (window.innerHeight - 6);
+      if (over > 0) flyout.style.top = `${-5 - over}px`;
+    });
+  }
+
+  window.addEventListener('pointerdown', outside, true);
+  window.addEventListener('blur', away);
+  window.addEventListener('resize', away);
+  view.scrollDOM.addEventListener('wheel', away, { passive: true });
+  itemsOf(menu)[0]?.focus();
+  return { close };
+}
+
+// ---------------------------------------------------------------------------
+// The handles and dragging
+// ---------------------------------------------------------------------------
+
+class BlockHandles {
+  constructor(view) {
+    this.view = view;
+    this.block = null; // start of the block the handles belong to
+    this.menu = null;
+    this.press = null;
+    this.drag = null;
+    this.plus = null; // the "/" typed by the + button
+    this.pointer = null;
+
+    this.dom = element('div', 'nd-block-handles');
+    this.add = this.button('nd-block-add', PLUS, 'Add a block', 'Click to add below, Alt+click to add above');
+    this.grip = this.button('nd-block-grip', GRIP, 'Drag to move the block, or open its menu', 'Drag to move, click for the menu');
+    this.grip.setAttribute('aria-haspopup', 'menu');
+    this.dom.hidden = true;
+    view.scrollDOM.appendChild(this.dom);
+
+    this.add.addEventListener('click', (e) => this.addBlock(e.altKey));
+    // From the keyboard; the pointer's click is handled when it is let go.
+    this.grip.addEventListener('click', (e) => {
+      if (e.detail === 0) this.showMenu();
+    });
+    this.grip.addEventListener('pointerdown', (e) => this.pressed(e));
+    this.grip.addEventListener('pointermove', (e) => this.dragged(e));
+    this.grip.addEventListener('pointerup', (e) => this.released(e));
+    this.grip.addEventListener('pointercancel', () => this.cancelDrag());
+    this.grip.addEventListener('lostpointercapture', () => {
+      if (this.press) this.cancelDrag();
+    });
+
+    this.onMove = (e) => this.hover(e);
+    this.onLeave = () => {
+      this.pointer = null;
+      if (!this.menu && !this.press) this.hide();
+    };
+    this.onKey = () => this.hide();
+    this.onEscape = (e) => {
+      if (e.key !== 'Escape' || !this.drag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.cancelDrag();
+    };
+    view.scrollDOM.addEventListener('pointermove', this.onMove);
+    view.scrollDOM.addEventListener('pointerleave', this.onLeave);
+    view.contentDOM.addEventListener('keydown', this.onKey);
+  }
+
+  button(cls, svg, label, title) {
+    const button = element('button', `nd-block-handle ${cls}`);
+    button.type = 'button';
+    button.innerHTML = svg;
+    button.title = title;
+    button.setAttribute('aria-label', label);
+    // The editor keeps the focus and its selection.
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    this.dom.appendChild(button);
+    return button;
+  }
+
+  hide() {
+    if (this.menu || this.press) return;
+    this.dom.hidden = true;
+    this.block = null;
+  }
+
+  hover(e) {
+    this.pointer = { x: e.clientX, y: e.clientY };
+    if (this.menu || this.press || this.dom.contains(e.target)) return;
+    const { view } = this;
+    // Not while text is being selected, nor where nothing may change.
+    if (e.buttons || view.state.readOnly) return this.hide();
+    const y = e.clientY - view.documentTop;
+    if (y < 0 || y > view.contentHeight) return this.hide();
+    const block = blockAt(view.state, view.lineBlockAtHeight(y).from);
+    if (!block) return this.hide();
+    if (!this.dom.hidden && this.block === block.from) return;
+    this.block = block.from;
+    this.grip.hidden = block.title;
+    this.dom.hidden = false;
+    this.place();
+  }
+
+  /** Beside the first line of text of the block. */
+  place() {
+    this.view.requestMeasure({
+      key: this,
+      read: (view) => {
+        if (this.block === null || this.block > view.state.doc.length) return null;
+        const line = view.state.doc.lineAt(this.block);
+        const info = blockInfo(line.text);
+        const row = view.lineBlockAt(line.from);
+        const at = view.coordsAtPos(Math.min(line.to, line.from + info.contentFrom), 1);
+        let middle;
+        // A picture's cursor is at its foot, a block widget's is as tall as the widget.
+        if (!at || row.from !== line.from || at.bottom - at.top > 60
+          || at.top - view.documentTop - row.top > 40) {
+          middle = view.documentTop + row.top + Math.min(18, row.height / 2);
+        } else {
+          middle = (at.top + at.bottom) / 2;
+        }
+        let left = column(view).left;
+        if (info.indent) left = view.coordsAtPos(line.from + info.quote.length + info.indent.length, 1)?.left ?? left;
+        const box = view.scrollDOM.getBoundingClientRect();
+        return {
+          left: left - box.left + view.scrollDOM.scrollLeft - (this.grip.hidden ? 28 : 50),
+          top: middle - box.top + view.scrollDOM.scrollTop - 12,
+        };
+      },
+      write: (at) => {
+        if (!at) return;
+        this.dom.style.left = `${Math.max(0, at.left)}px`;
+        this.dom.style.top = `${at.top}px`;
+      },
+    });
+  }
+
+  current() {
+    const { state } = this.view;
+    return this.block === null ? null : blockAt(state, Math.min(this.block, state.doc.length));
+  }
+
+  /** The picked blocks if the hovered one is among them, else the hovered one. */
+  target() {
+    const block = this.current();
+    if (!block) return null;
+    const picked = selectedLines(this.view.state);
+    if (picked && block.first >= picked.first && block.first <= picked.last) return picked;
+    return wholeBlocks(this.view.state, block.first, block.last);
+  }
+
+  showMenu() {
+    const range = this.target();
+    if (!range || this.view.state.readOnly) return;
+    selectBlocks(this.view, range.first, blockOfLine(this.view.state, range.first).last >= range.last
+      ? range.first : prevText(this.view.state.doc, range.last));
+    this.menu = openMenu(this.view, this.grip, () => {
+      this.menu = null;
+      this.hide();
+    });
+  }
+
+  addBlock(above) {
+    const { view } = this;
+    const block = this.current();
+    if (!block || view.state.readOnly) return;
+    const spec = insertEmpty(view.state, block.first, above);
+    if (!spec) return;
+    const after = view.state.update(spec).state;
+    const head = after.selection.main.head;
+    this.hide();
+    // The block and the "/" that opens its menu are one step.
+    const slash = { changes: { from: head, insert: '/' }, selection: { anchor: head + 1 }, sequential: true };
+    // A cursor move alone (the block was there already) keeps only the "/".
+    dispatchBlock(view, spec.changes ? [spec, slash] : [spec, { ...slash, userEvent: 'input.type' }]);
+    this.plus = { from: head, open: false };
+    view.focus();
+    startCompletion(view);
+  }
+
+  /** Take the "/" of the + button away again when its menu was closed without a choice. */
+  checkPlus(update) {
+    const { plus } = this;
+    if (!plus) return;
+    if (update.docChanged) plus.from = update.changes.mapPos(plus.from, -1);
+    const status = completionStatus(update.state);
+    if (status) {
+      plus.open = true;
+      return;
+    }
+    if (!plus.open) return;
+    this.plus = null;
+    setTimeout(() => {
+      const { state } = this.view;
+      if (this.gone || plus.from >= state.doc.length) return;
+      const line = state.doc.lineAt(plus.from);
+      if (state.sliceDoc(plus.from, line.to) !== '/') return;
+      if (blockInfo(line.text.slice(0, plus.from - line.from) + 'x').contentFrom !== plus.from - line.from) return;
+      this.view.dispatch({
+        changes: { from: plus.from, to: line.to },
+        annotations: Transaction.addToHistory.of(false),
+        userEvent: 'delete',
+      });
+    }, 0);
+  }
+
+  // Dragging
+
+  pressed(e) {
+    if (e.button !== 0 || this.view.state.readOnly) return;
+    e.preventDefault();
+    this.press = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    try { this.grip.setPointerCapture(e.pointerId); } catch (_err) { /* a synthetic pointer */ }
+  }
+
+  dragged(e) {
+    const { press } = this;
+    if (!press) return;
+    this.pointer = { x: e.clientX, y: e.clientY };
+    if (!this.drag) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+      this.startDrag();
+    }
+    if (this.drag) this.showDrop();
+  }
+
+  startDrag() {
+    const range = this.target();
+    const { state } = this.view;
+    if (!range) return;
+    const head = blockOfLine(state, range.first);
+    if (!head || head.title || (head.type === 'empty' && range.first === range.last)) return;
+    const text = state.doc.line(range.first).text;
+    const label = text.slice(blockInfo(text).contentFrom).replace(/[*_`~=<>[\]!]/g, '').trim()
+      || { table: 'Table', code: 'Code', math: 'Equation', divider: 'Divider', details: 'Toggle', picture: 'Picture' }[head.type]
+      || 'Block';
+    const lines = range.last - range.first + 1;
+    const ghost = element('div', 'nd-block-ghost', label.length > 60 ? `${label.slice(0, 60)}\u2026` : label);
+    if (lines > 1) ghost.appendChild(element('span', 'nd-block-count', `${lines} lines`));
+    const line = element('div', 'nd-block-dropline');
+    this.view.dom.closest('.nd-editor-host').appendChild(ghost);
+    this.view.scrollDOM.appendChild(line);
+    this.drag = {
+      from: state.doc.line(range.first).from,
+      to: state.doc.line(range.last).from,
+      level: head.depth,
+      ghost,
+      line,
+    };
+    this.dom.classList.add('is-dragging');
+    window.addEventListener('keydown', this.onEscape, true);
+    const scroll = () => {
+      if (!this.drag) return;
+      const box = this.view.scrollDOM.getBoundingClientRect();
+      const { y } = this.pointer;
+      const speed = y < box.top + 40 ? y - (box.top + 40) : y > box.bottom - 40 ? y - (box.bottom - 40) : 0;
+      if (speed) {
+        this.view.scrollDOM.scrollTop += Math.max(-20, Math.min(20, speed / 2));
+        this.showDrop();
+      }
+      this.drag.frame = requestAnimationFrame(scroll);
+    };
+    this.drag.frame = requestAnimationFrame(scroll);
+  }
+
+  /** The place under the pointer, from the note as it is now. */
+  dropAt() {
+    const { view, drag, pointer } = this;
+    const { state } = view;
+    const range = {
+      first: state.doc.lineAt(drag.from).number,
+      last: blockOfLine(state, state.doc.lineAt(drag.to).number)?.last ?? state.doc.lineAt(drag.to).number,
+    };
+    const y = pointer.y - view.documentTop;
+    const row = view.lineBlockAtHeight(Math.max(0, Math.min(view.contentHeight - 1, y)));
+    // Over the hidden front matter is over the first line under it.
+    let n = Math.min(state.doc.lines, Math.max(firstBodyLine(state.doc), state.doc.lineAt(row.from).number));
+    let block = blockOfLine(state, n);
+    if (!block) {
+      n = nextText(state.doc, n);
+      block = n && blockOfLine(state, n);
+    }
+    let before = null;
+    if (block?.type === 'item') {
+      before = n === block.first && y < row.top + row.height / 2 ? block.first : blockAfterLine(state, n)?.first ?? null;
+    } else if (block) {
+      const top = view.lineBlockAt(block.from).top;
+      const bottom = view.lineBlockAt(block.to).bottom;
+      before = y < (top + bottom) / 2 ? block.first : blockAfterLine(state, block.last)?.first ?? null;
+    }
+    const head = blockOfLine(state, range.first);
+    const level = (head?.depth ?? 0) + Math.round((pointer.x - this.press.x) / LEVEL_PX);
+    const place = dropPlace(state, range, before, level);
+    return place && { ...place, range };
+  }
+
+  showDrop() {
+    const { view, drag, pointer } = this;
+    const host = view.dom.closest('.nd-editor-host').getBoundingClientRect();
+    drag.ghost.style.left = `${pointer.x - host.left + 12}px`;
+    drag.ghost.style.top = `${pointer.y - host.top + 8}px`;
+    const place = this.dropAt();
+    if (!place) return;
+    const { state } = view;
+    let y;
+    if (place.before !== null) {
+      y = view.lineBlockAt(state.doc.line(place.before).from).top;
+    } else {
+      y = view.lineBlockAt(state.doc.line(prevText(state.doc, state.doc.lines) ?? 1).to).bottom;
+    }
+    const box = view.scrollDOM.getBoundingClientRect();
+    const col = column(view);
+    const left = col.left + place.level * LEVEL_PX;
+    Object.assign(drag.line.style, {
+      left: `${left - box.left + view.scrollDOM.scrollLeft}px`,
+      top: `${view.documentTop + y - box.top + view.scrollDOM.scrollTop - 1}px`,
+      width: `${Math.max(40, col.right - left)}px`,
+    });
+    drag.line.dataset.level = String(place.level);
+  }
+
+  released(e) {
+    const { press, drag, view } = this;
+    if (!press) return;
+    this.pointer = { x: e.clientX, y: e.clientY };
+    if (!drag) {
+      this.press = null;
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) this.showMenu();
+      return;
+    }
+    const box = view.scrollDOM.getBoundingClientRect();
+    // Let go outside the note: nothing moves.
+    const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+    const place = outside || view.state.readOnly ? null : this.dropAt();
+    const picked = Boolean(view.state.field(blockSelection, false));
+    this.cancelDrag();
+    if (!place) return;
+    const spec = moveBlocks(view.state, place.range.first, place.range.last, { before: place.before, indent: place.indent });
+    if (runBlocks(view, spec, picked)) view.focus();
+  }
+
+  cancelDrag() {
+    const { drag } = this;
+    this.press = null;
+    this.drag = null;
+    this.dom.classList.remove('is-dragging');
+    window.removeEventListener('keydown', this.onEscape, true);
+    if (!drag) return;
+    cancelAnimationFrame(drag.frame);
+    drag.ghost.remove();
+    drag.line.remove();
+    this.hide();
+  }
+
+  update(update) {
+    this.checkPlus(update);
+    if (update.docChanged) {
+      if (this.drag) {
+        this.drag.from = update.changes.mapPos(this.drag.from, 1);
+        this.drag.to = update.changes.mapPos(this.drag.to, 1);
+      }
+      if (this.block !== null) this.block = update.changes.mapPos(this.block, 1);
+      this.hide();
+    } else if (update.state.readOnly) {
+      this.hide();
+    } else if (update.geometryChanged && !this.dom.hidden) {
+      this.place();
+    }
+  }
+
+  destroy() {
+    this.gone = true;
+    this.menu?.close(false);
+    this.cancelDrag();
+    this.view.scrollDOM.removeEventListener('pointermove', this.onMove);
+    this.view.scrollDOM.removeEventListener('pointerleave', this.onLeave);
+    this.view.contentDOM.removeEventListener('keydown', this.onKey);
+    this.dom.remove();
+  }
+}
+
+export const blockGutterExtension = [ViewPlugin.fromClass(BlockHandles), EditorView.editorAttributes.of({ class: 'nd-has-handles' })];

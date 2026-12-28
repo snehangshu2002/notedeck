@@ -3,6 +3,8 @@
  * using @codemirror/autocomplete.
  */
 
+import { pageModeFacet } from './page-mode.js';
+
 const SLASH_COMMANDS = [
   {
     label: 'Heading 1',
@@ -168,7 +170,28 @@ const SLASH_COMMANDS = [
   },
 ];
 
+/** An empty list item: in a page a block picked there takes the item's place. */
+const EMPTY_ITEM_RE = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?$/;
+
 function applySlashTemplate(view, from, to, cmd) {
+  if (view.state.facet(pageModeFacet) && !cmd.applyText.startsWith('![')) {
+    const line = view.state.doc.lineAt(from);
+    const item = EMPTY_ITEM_RE.exec(line.text.slice(0, from - line.from));
+    if (item && !line.text.slice(to - line.from).trim()) {
+      const { doc } = view.state;
+      const top = !item[1];
+      const head = top && line.number > 1 && doc.line(line.number - 1).text.trim() ? '\n' : '';
+      const tail = top && line.number < doc.lines && doc.line(line.number + 1).text.trim() ? '\n' : '';
+      const at = line.from + item[1].length;
+      const anchor = at + head.length + cmd.cursorOffset;
+      view.dispatch({
+        changes: { from: at, to, insert: head + cmd.applyText.replaceAll('\n', `\n${item[1]}`) + tail },
+        selection: { anchor, head: anchor + (cmd.cursorSelectLen || 0) },
+        scrollIntoView: true,
+      });
+      return;
+    }
+  }
   const start = from + cmd.cursorOffset;
   const end = cmd.cursorSelectLen ? start + cmd.cursorSelectLen : start;
   view.dispatch({

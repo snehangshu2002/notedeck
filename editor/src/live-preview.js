@@ -10,7 +10,8 @@ import { StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 import { cycleHeading, insertLink, toggleInlineWrap } from './format.js';
-import { blockInfo, frontMatter, pageModeFacet, titleLineNumber } from './page-mode.js';
+import { blockInfo, frontMatter, isGapLine, isPictureTarget, pageModeFacet, titleLineNumber } from './page-mode.js';
+import { blockSelection, detailsEnd, mathEnd, setBlockSelection, tableEnd } from './blocks.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
@@ -38,11 +39,12 @@ const QUOTE_RE = /^\s*(?:>\s?)+/;
 const BULLET_RE = /^(\s*(?:>\s?)*)([-*+])(\s+)/;
 const HIGHLIGHT_RE = /==(?![\s=])([^=\n]*[^\s=])==/g;
 const HR_RE = /^\s*(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/;
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
 const WIKILINK_RE = /(!?)\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
 const INLINE_MATH_RE = /(?<!\\)\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$/g;
 
 function selectionTouches(state, from, to) {
+  // While whole blocks are picked they all stay drawn; no Markdown shows.
+  if (state.field(blockSelection, false)) return false;
   for (const range of state.selection.ranges) {
     if (range.from <= to && range.to >= from) {
       return true;
@@ -99,6 +101,14 @@ function renderKatexToElement(container, expr, displayMode) {
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
+
+/** A block widget's own box: CodeMirror measures it without margins, so they stay inside. */
+function spaced(el) {
+  const box = document.createElement('div');
+  box.className = 'nd-block-space';
+  box.appendChild(el);
+  return box;
+}
 
 class TaskCheckboxWidget extends WidgetType {
   constructor(checked, bracketFrom) {
@@ -322,7 +332,7 @@ class MathWidget extends WidgetType {
       });
       view.focus();
     });
-    return el;
+    return this.displayMode ? spaced(el) : el;
   }
 
   ignoreEvent() {
@@ -393,7 +403,7 @@ class TableWidget extends WidgetType {
     });
     table.appendChild(tbody);
     wrap.appendChild(table);
-    return wrap;
+    return spaced(wrap);
   }
 
   ignoreEvent(event) {
@@ -451,7 +461,7 @@ class DetailsWidget extends WidgetType {
 
     details.appendChild(sum);
     details.appendChild(content);
-    return details;
+    return spaced(details);
   }
 
   ignoreEvent(event) {
@@ -718,10 +728,11 @@ class HtmlLiveWidget extends WidgetType {
     });
 
     wrap.appendChild(handle);
-    return wrap;
+    return spaced(wrap);
   }
 
-  destroy(dom) {
+  destroy(outer) {
+    const dom = outer.firstChild;
     dom.__ndDestroyed = true;
     const url = dom.__ndStagedUrl;
     dom.__ndStagedUrl = null;
@@ -837,10 +848,11 @@ class MermaidWidget extends WidgetType {
       token = decodeURIComponent((url.split('__preview/')[1] || '').split('?')[0]);
       iframe.src = url;
     });
-    return wrap;
+    return spaced(wrap);
   }
 
-  destroy(dom) {
+  destroy(outer) {
+    const dom = outer.firstChild;
     if (dom.__ndRelease) dom.__ndRelease();
   }
 
@@ -1083,56 +1095,29 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
 
     // Block math: $$ ... $$ (single-line or multi-line)
-    const trimmed = text.trim();
-    if (trimmed.startsWith('$$')) {
-      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
-        // Single-line display math $$ expr $$
-        const expr = trimmed.slice(2, -2).trim();
-        if (!selectionTouches(state, line.from, line.to)) {
-          decos.push(
-            Decoration.replace({
-              widget: new MathWidget(expr, true, line.from),
-              block: true,
-            }).range(line.from, line.to)
-          );
-          blockReplaced.push({ from: line.from, to: line.to });
-        }
-        lineNo++;
-        continue;
-      } else if (trimmed === '$$') {
-        let endNo = lineNo + 1;
-        while (endNo <= doc.lines && doc.line(endNo).text.trim() !== '$$') {
-          endNo++;
-        }
-        if (endNo <= doc.lines) {
-          const endLine = doc.line(endNo);
-          const expr = doc.sliceString(line.to + 1, endLine.from).trim();
-          if (!selectionTouches(state, line.from, endLine.to)) {
-            decos.push(
-              Decoration.replace({
-                widget: new MathWidget(expr, true, line.from),
-                block: true,
-              }).range(line.from, endLine.to)
-            );
-            blockReplaced.push({ from: line.from, to: endLine.to });
-          }
-          lineNo = endNo + 1;
-          continue;
-        }
+    const mathLast = mathEnd(doc, lineNo);
+    if (mathLast !== null) {
+      const endLine = doc.line(mathLast);
+      const expr = mathLast === lineNo
+        ? text.trim().slice(2, -2).trim()
+        : doc.sliceString(line.to + 1, endLine.from).trim();
+      if (!selectionTouches(state, line.from, endLine.to)) {
+        decos.push(
+          Decoration.replace({
+            widget: new MathWidget(expr, true, line.from),
+            block: true,
+          }).range(line.from, endLine.to)
+        );
+        blockReplaced.push({ from: line.from, to: endLine.to });
       }
+      lineNo = mathLast + 1;
+      continue;
     }
 
     // Collapsible <details><summary>...</summary>...</details> block
-    if (/^\s*<details[\s>]/i.test(text)) {
-      let endNo = lineNo;
-      let foundClose = /<\/details>/i.test(text);
-      while (!foundClose && endNo < doc.lines && endNo - lineNo < 200) {
-        endNo++;
-        if (/<\/details>/i.test(doc.line(endNo).text)) {
-          foundClose = true;
-        }
-      }
-      if (foundClose) {
+    {
+      const endNo = detailsEnd(doc, lineNo, page);
+      if (endNo !== null) {
         const endLine = doc.line(endNo);
         const rawBlock = doc.sliceString(line.from, endLine.to);
         const sumMatch = /<summary[^>]*>([\s\S]*?)<\/summary>/i.exec(rawBlock);
@@ -1157,20 +1142,16 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     }
 
     // GFM Table: header row with `|` followed by separator row `| --- | --- |`
-    if (text.includes('|') && lineNo + 1 <= doc.lines) {
-      const nextLine = doc.line(lineNo + 1);
-      if (TABLE_SEP_RE.test(nextLine.text)) {
+    {
+      const endNo = tableEnd(doc, lineNo);
+      if (endNo !== null) {
         const headers = parseTableRow(text);
-        const alignments = parseTableAlignments(nextLine.text);
+        const alignments = parseTableAlignments(doc.line(lineNo + 1).text);
         const rows = [];
         const rowLineStarts = [];
-        let endNo = lineNo + 1;
-        while (endNo + 1 <= doc.lines) {
-          const rLine = doc.line(endNo + 1);
-          if (!rLine.text.trim() || !rLine.text.includes('|')) break;
-          rows.push(parseTableRow(rLine.text));
-          rowLineStarts.push(rLine.from);
-          endNo++;
+        for (let n = lineNo + 2; n <= endNo; n++) {
+          rows.push(parseTableRow(doc.line(n).text));
+          rowLineStarts.push(doc.line(n).from);
         }
         const endLine = doc.line(endNo);
         if (!selectionTouches(state, line.from, endLine.to)) {
@@ -1362,9 +1343,12 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
         const label = doc.sliceString(marks[0].to, marks[1].from);
         const touched = selectionTouches(state, node.from, node.to);
         if (node.name === 'Image') {
-          const src = touched ? null : imageUrl(href, getHtmlLiveCallbacks);
+          // A page always shows the picture; the cursor goes before or after it.
+          const src = touched && !page ? null : imageUrl(href, getHtmlLiveCallbacks);
           if (src) {
-            decos.push(Decoration.replace({ widget: new ImageWidget(src, label) }).range(node.from, node.to));
+            const picture = Decoration.replace({ widget: new ImageWidget(src, label) }).range(node.from, node.to);
+            decos.push(picture);
+            if (page) atomic.push(picture);
             inlineReplaced.push({ from: node.from, to: node.to });
             return false;
           }
@@ -1452,15 +1436,16 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       const target = (m[2] || '').trim();
       const label = (m[3] && m[3].trim()) || target;
 
-      if (!selectionTouches(state, from, to)) {
-        const inPlace = isEmbed && typeof getHtmlLiveCallbacks === 'function' && getHtmlLiveCallbacks().onEmbed;
-        decos.push(
-          Decoration.replace({
-            widget: inPlace
-              ? new EmbedWidget(target, label, getHtmlLiveCallbacks)
-              : new WikilinkPillWidget(target, label, isEmbed),
-          }).range(from, to)
-        );
+      const inPlace = isEmbed && typeof getHtmlLiveCallbacks === 'function' && getHtmlLiveCallbacks().onEmbed;
+      const picture = page && inPlace && isPictureTarget(target);
+      if (picture || !selectionTouches(state, from, to)) {
+        const deco = Decoration.replace({
+          widget: inPlace
+            ? new EmbedWidget(target, label, getHtmlLiveCallbacks)
+            : new WikilinkPillWidget(target, label, isEmbed),
+        }).range(from, to);
+        decos.push(deco);
+        if (picture) atomic.push(deco);
         inlineReplaced.push({ from, to });
       } else {
         decos.push(
@@ -1483,19 +1468,14 @@ function decoratePage(state, codeBlockLines, blockReplaced, decos) {
   const doc = state.doc;
   const title = titleLineNumber(doc);
   const head = state.selection.main.head;
-  let prevBlank = true;
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n);
-    if (codeBlockLines.has(n) || overlapsRange(blockReplaced, line.from, line.to)) {
-      prevBlank = true;
-      continue;
-    }
-    const blank = !line.text.trim();
+    if (codeBlockLines.has(n) || overlapsRange(blockReplaced, line.from, line.to)) continue;
     const cursor = head >= line.from && head <= line.to;
     let words = '';
     if (!line.text) {
       if (cursor) words = 'Write, or press / for commands';
-      else if (!prevBlank) decos.push(Decoration.line({ class: 'nd-page-gap' }).range(line.from));
+      else if (isGapLine(doc, n)) decos.push(Decoration.line({ class: 'nd-page-gap' }).range(line.from));
     } else {
       const info = blockInfo(line.text);
       if (info.contentFrom === line.text.length) {
@@ -1506,7 +1486,6 @@ function decoratePage(state, codeBlockLines, blockReplaced, decos) {
     }
     if (words) decos.push(Decoration.widget({ widget: new PlaceholderWidget(words), side: 1 }).range(line.to));
     if (n === title) decos.push(Decoration.line({ class: 'nd-page-title' }).range(line.from));
-    prevBlank = blank;
   }
 }
 
@@ -1533,7 +1512,7 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
     update(value, tr) {
       const enabled = tr.state.field(modeField);
       if (!enabled) return off;
-      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect))
+      const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect) || e.is(setBlockSelection))
         || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet);
       // Long notes are parsed in steps; links and marks appear when their part is done.
       const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState);

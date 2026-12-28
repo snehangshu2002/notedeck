@@ -137,6 +137,7 @@ pub const VIEWER_KEYS: &[(&str, &str, &str)] = &[
     (EDITING, "Click / Ctrl+Click", "LaTeX: in the PDF, go to the word in the source (click: beside the source)"),
     (EDITING, "Shift+Enter", "Notebook: run the cell and go to the next"),
     (EDITING, "Alt+Enter", "Notebook: run the cell and add one below"),
+    (EDITING, "Alt+Shift+Up / Alt+Shift+Down / Ctrl+Shift+Up / Ctrl+Shift+Down", "Page: move the block up or down"),
     (EDITING, "F2 / Enter", "Spreadsheet: edit the cell"),
     (EDITING, "Ctrl+C / Ctrl+X / Ctrl+V", "Spreadsheet: copy, cut, paste cells"),
     (EDITING, "Ctrl+Z / Ctrl+Y", "Spreadsheet: undo, redo"),

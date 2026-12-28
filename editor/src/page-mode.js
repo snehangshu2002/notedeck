@@ -121,6 +121,18 @@ export function titleText(doc) {
   return n ? doc.line(n).text.slice(1).replace(/[ \t]+#+[ \t]*$/, '').trim() : '';
 }
 
+/** A blank line that only keeps two blocks apart. Of a longer run, the ones between the first
+ *  and the last are empty paragraphs. Lines of code are the caller's to leave out. */
+export function isGapLine(doc, n) {
+  const blank = (m) => !doc.line(m).text.trim();
+  if (!blank(n)) return false;
+  const fm = frontMatter(doc);
+  const low = fm ? fm.last + 1 : 1;
+  if (n < low) return false;
+  if (n === low) return fm !== null && n < doc.lines;
+  return !blank(n - 1) || (n < doc.lines && !blank(n + 1));
+}
+
 /** Where the cursor goes when a page is opened. */
 export function initialCursor(state) {
   const { doc } = state;
@@ -195,6 +207,120 @@ function cluster(state, pos, dir) {
   const line = state.doc.lineAt(pos);
   if (dir < 0 ? pos === line.from : pos === line.to) return pos + dir;
   return line.from + findClusterBreak(line.text, pos - line.from, dir > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Pictures: in a page they are always shown, so the cursor is before or after one
+// ---------------------------------------------------------------------------
+
+const PICTURE_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i;
+/** `![[target|label]]` that shows a picture. */
+export const isPictureTarget = (target) => PICTURE_FILE_RE.test(target.split('#')[0].trim());
+const EMBED_RE = /!\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+/** An address the preview shows a picture from: nothing from the web. */
+export const isLocalAddress = (href) => !/^[a-z][a-z0-9+.-]*:|^\/|^\\/i.test(href);
+
+/** The pictures on a line, as `{from, to}`. */
+export function pictureRanges(state, lineNo) {
+  const line = state.doc.line(lineNo);
+  if (!line.text.includes('![')) return [];
+  const found = [];
+  const code = [];
+  treeTo(state, line.to).iterate({
+    from: line.from,
+    to: line.to,
+    enter(node) {
+      if (/^(InlineCode|FencedCode|CodeBlock)$/.test(node.name)) code.push(node);
+      if (node.name !== 'Image' || node.from < line.from || node.to > line.to) return;
+      const url = node.node.getChild('URL');
+      if (url && isLocalAddress(state.sliceDoc(url.from, url.to).replace(/^<|>$/g, ''))) {
+        found.push({ from: node.from, to: node.to });
+      }
+    },
+  });
+  for (const m of line.text.matchAll(EMBED_RE)) {
+    const from = line.from + m.index;
+    if (isPictureTarget(m[1]) && !code.some((c) => from >= c.from && from < c.to)) {
+      found.push({ from, to: from + m[0].length });
+    }
+  }
+  return found;
+}
+
+/** A line that is one picture and nothing else. */
+export function isPictureLine(state, lineNo) {
+  const line = state.doc.line(lineNo);
+  const pictures = pictureRanges(state, lineNo);
+  return pictures.length === 1 && line.text.trim() === state.sliceDoc(pictures[0].from, pictures[0].to);
+}
+
+/** The line with text before (`dir` < 0) or after line `n`, over one blank line at most. */
+function neighbour(state, n, dir) {
+  const { doc } = state;
+  for (let m = n + dir, i = 0; i < 2 && m >= 1 && m <= doc.lines; m += dir, i++) {
+    if (doc.line(m).from < bodyStart(doc)) return null;
+    if (doc.line(m).text.trim()) return doc.line(m);
+  }
+  return null;
+}
+
+const goTo = (pos) => ({ selection: EditorSelection.cursor(pos), scrollIntoView: true, userEvent: 'select' });
+
+/** Take a picture out; one that is a block takes its line and a blank line with it. */
+function removePicture(state, line, picture, forward) {
+  const { doc } = state;
+  if (!isPictureLine(state, line.number)) {
+    return edit(change(picture.from, picture.to), picture.from, forward ? 'delete.forward' : 'delete');
+  }
+  const body = bodyStart(doc);
+  let above = line.number - 1;
+  if (above >= 2 && !doc.line(above).text.trim()) above--;
+  if (above >= 1 && doc.line(above).from >= body) {
+    const from = doc.line(above).to;
+    return edit(change(from, line.to), from, 'delete');
+  }
+  let below = line.number + 1;
+  while (below <= doc.lines && !doc.line(below).text.trim()) below++;
+  const to = below <= doc.lines ? doc.line(below).from : doc.length;
+  return edit(change(line.from, to), line.from, 'delete');
+}
+
+/**
+ * Where a pasted or dropped picture goes: on a line of its own, apart from the text around it.
+ * Returns `{from, to, insert, end}`, `end` being after the last picture.
+ */
+export function pictureInsert(state, from, to, links) {
+  const { doc } = state;
+  const first = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  let at = from;
+  let before = first.text.slice(0, from - first.from);
+  const after = last.text.slice(to - last.from);
+  const plain = { from, to, insert: links.join('\n\n'), end: from + links.join('\n\n').length };
+  if (isRawLine(state, first.number)) return plain;
+  const info = blockInfo(first.text);
+  let indent = '';
+  if (LIST_TYPES.has(info.type)) indent = info.quote + ' '.repeat(info.indent.length + (info.marker.length + 1));
+  else if (info.quote) indent = info.quote;
+  const rest = first.text.slice(info.contentFrom, from - first.from);
+  let head = '';
+  const blankLine = indent.trimEnd();
+  if (before.trim() && (rest.trim() || !info.contentFrom)) {
+    while (at > first.from && /[ \t]/.test(doc.sliceString(at - 1, at))) at--;
+    head = `\n${blankLine}\n${indent}`;
+  } else if (!before.trim() && first.number > 1 && takesLazyText(state, first.number - 1)) {
+    head = '\n';
+  }
+  const body = links.join(`\n${blankLine}\n${indent}`);
+  let tail = '';
+  let end = to;
+  if (after.trim()) {
+    while (/[ \t]/.test(doc.sliceString(end, end + 1))) end++;
+    tail = `\n${blankLine}\n${indent}`;
+  } else if (to === last.to && last.number < doc.lines && isPlainText(state, last.number + 1)) {
+    tail = '\n';
+  }
+  return { from: at, to: end, insert: head + body + tail, end: at + head.length + body.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -353,6 +479,16 @@ export function pageBackspace(state) {
   const body = bodyStart(doc);
   const line = doc.lineAt(sel.head);
   if (sel.head <= body) return NOTHING;
+  const pictures = pictureRanges(state, line.number);
+  const behind = pictures.find((p) => p.to === sel.head);
+  if (behind) return removePicture(state, line, behind, false);
+  if (!line.text.slice(0, sel.head - line.from).trim() && !isRawLine(state, line.number)) {
+    const above = neighbour(state, line.number, -1);
+    // Never join text onto a picture's line: go there, so the next press removes the picture.
+    if (above && (isPictureLine(state, above.number) || isPictureLine(state, line.number))) {
+      return goTo(above.to);
+    }
+  }
   const spans = inlineSpans(state, sel.head);
   const marks = marksOf(spans);
   const pos = skipMarks(marks, sel.head, -1);
@@ -395,6 +531,14 @@ export function pageDelete(state) {
   const { doc } = state;
   const line = doc.lineAt(sel.head);
   if (sel.head < bodyStart(doc)) return NOTHING;
+  const ahead = pictureRanges(state, line.number).find((p) => p.from === sel.head);
+  if (ahead) return removePicture(state, line, ahead, true);
+  if (!line.text.slice(sel.head - line.from).trim() && line.text.trim()) {
+    const below = neighbour(state, line.number, 1);
+    if (below && (isPictureLine(state, below.number) || isPictureLine(state, line.number))) {
+      return goTo(below.from);
+    }
+  }
   const spans = inlineSpans(state, sel.head);
   const marks = marksOf(spans);
   const pos = skipMarks(marks, sel.head, 1);
@@ -545,6 +689,17 @@ export function pageInput(state, from, to, text) {
   const before = line.text.slice(0, from - line.from);
   const after = line.text.slice(from - line.from);
 
+  // Typing beside a picture that is a block of its own starts a new paragraph.
+  if (line.text.includes('![') && text.trim() && isPictureLine(state, line.number)) {
+    if (!after.trim()) {
+      const tail = line.number < doc.lines && isPlainText(state, line.number + 1) ? '\n' : '';
+      return edit(change(line.to, line.to, `\n\n${text}${tail}`), line.to + 2 + text.length, 'input.type');
+    }
+    if (!before.trim()) {
+      const head = line.number > 1 && takesLazyText(state, line.number - 1) ? '\n' : '';
+      return edit(change(line.from, line.from, `${head}${text}\n\n`), line.from + head.length + text.length, 'input.type');
+    }
+  }
   if (text === ' ' && !after.trim()) {
     const box = /^((?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)?)([ \t]*)\[[ ]?\]$/.exec(before);
     if (box && !isRawLine(state, line.number)) {
@@ -598,7 +753,10 @@ export function pageMove(state, dir, extend = false) {
   const info = blockInfo(line.text);
   const contentFrom = line.from + info.contentFrom;
   let target = null;
-  if (dir < 0 && info.contentFrom && info.type !== 'hr' && head === contentFrom
+  const picture = pictureRanges(state, line.number).find((p) => (dir < 0 ? p.to === head : p.from === head));
+  if (picture) {
+    target = dir < 0 ? picture.from : picture.to;
+  } else if (dir < 0 && info.contentFrom && info.type !== 'hr' && head === contentFrom
     && !isRawLine(state, line.number) && !isCalloutLine(doc, line.number)) {
     target = line.number > 1 && line.from - 1 >= bodyStart(doc) ? line.from - 1 : head;
   } else {
@@ -677,6 +835,33 @@ export const pageFilter = EditorState.transactionFilter.of((tr) => {
 // The extension
 // ---------------------------------------------------------------------------
 
+/** Up and Down go from block to block: the blank line that only separates two is no stop. */
+const vertical = (forward, extend) => (view) => {
+  const { state } = view;
+  if (view.composing || completionStatus(state) === 'active') return false;
+  const range = state.selection.main;
+  if (!range.empty && !extend) return false;
+  const gap = (pos) => {
+    const line = state.doc.lineAt(pos);
+    if (!isGapLine(state.doc, line.number) || isRawLine(state, line.number)) return false;
+    // The last lines of a note stay reachable: there is nothing to step over to.
+    return forward ? state.sliceDoc(line.to).trim() !== '' : line.from > bodyStart(state.doc);
+  };
+  let next = view.moveVertically(range, forward);
+  if (!gap(next.head)) return false;
+  for (let i = 0; i < 3 && gap(next.head); i++) {
+    const further = view.moveVertically(next, forward);
+    if (further.head === next.head) break;
+    next = further;
+  }
+  view.dispatch({
+    selection: extend ? EditorSelection.range(range.anchor, next.head) : EditorSelection.create([next]),
+    scrollIntoView: true,
+    userEvent: 'select',
+  });
+  return true;
+};
+
 const run = (command) => (view) => {
   if (view.composing || completionStatus(view.state) === 'active') return false;
   const spec = command(view.state);
@@ -736,6 +921,8 @@ export function pageExtension({ onTitleLeave } = {}) {
       { key: 'Delete', run: run(pageDelete) },
       { key: 'Enter', run: run(pageEnter) },
       { key: 'ArrowLeft', run: run((s) => pageMove(s, -1)), shift: run((s) => pageMove(s, -1, true)) },
+      { key: 'ArrowUp', run: vertical(false, false), shift: vertical(false, true) },
+      { key: 'ArrowDown', run: vertical(true, false), shift: vertical(true, true) },
       { key: 'ArrowRight', run: run((s) => pageMove(s, 1)), shift: run((s) => pageMove(s, 1, true)) },
       {
         // Saving also counts as leaving the title; the key itself goes on to the app.
