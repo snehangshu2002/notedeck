@@ -122,6 +122,25 @@ fn embeds_are_listed_and_filled() {
 }
 
 #[test]
+fn synced_blocks_are_exported_as_their_text() {
+    struct One;
+    impl crate::blocks::Sources for One {
+        fn resolve(&self, _: &str, name: &str) -> Result<String, String> {
+            Ok(format!("{name}.md"))
+        }
+        fn read(&self, _: &str) -> Result<String, String> {
+            Ok("| the **table** |\n|---|\n\n^t1\n".into())
+        }
+    }
+    let html = crate::markdown::render("![[src#^t1]] ^own\n\n![[pic.png]]\n\n```nd-button\nlabel: Go\n---\nx\n```\n");
+    let html = crate::blocks::Copies::new(&One, "note.md", crate::markdown::render).fill(&html, "note.md");
+    assert_eq!(embeds_in(&html), ["pic.png"]);
+    let (clean, _) = clean(&html, 0, "", reader(&[]));
+    assert!(clean.contains("<table") && clean.contains("the <strong") && clean.contains("Go"), "{clean}");
+    assert!(!clean.contains("^t1") && !clean.contains("^own") && !clean.contains("data-embed=\"src"), "{clean}");
+}
+
+#[test]
 fn the_document_is_light_escaped_and_locked() {
     let page = document("a</title><script>", "<p>x</p><details><summary>s</summary></details>", false);
     assert!(page.contains("<title>a&lt;/title&gt;&lt;script&gt;</title>"), "{page}");

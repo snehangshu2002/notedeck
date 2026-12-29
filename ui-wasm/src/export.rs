@@ -149,7 +149,7 @@ async fn finished_body(root: u32, path: &str, word: bool) -> Result<(String, Vec
     let body: Body = invoke("export_body", &json!({ "root": root, "path": path })).await?;
     let mut embeds = HashMap::new();
     for target in body.embeds {
-        let markup = embed_html(root, &target, false).await;
+        let markup = embed_html(root, "", &target, false).await;
         embeds.insert(target, markup);
     }
     let args = json!({ "root": root, "path": path, "html": body.html, "embeds": embeds, "word": word });

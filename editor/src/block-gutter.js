@@ -25,6 +25,11 @@ import {
   moveBlocks, moveStep, turnInto, turnKinds,
 } from './block-commands.js';
 import { runBlocks, selectBlocks } from './block-select.js';
+import { appOf } from './app.js';
+import { idOf } from './block-commands.js';
+import { copyBlockLink } from './synced.js';
+import { editButton } from './buttons.js';
+import { lineLink, makeBookmark } from './bookmarks.js';
 
 /**
  * Where blocks can be dragged out of their editor (columns and tabs): `{note(), drop(note,
@@ -54,7 +59,7 @@ function column(view) {
 }
 
 /** Blocks that are drawn, whose Markdown "Edit source" shows. */
-const DRAWN = new Set(['table', 'math', 'details', 'html', 'code']);
+const DRAWN = new Set(['table', 'math', 'details', 'html', 'code', 'button', 'bookmark']);
 
 /** Colour every block of lines `first`..`last`, as one step. Lists get theirs item by item. */
 export function colorBlocks(state, first, last, kind, value) {
@@ -179,6 +184,7 @@ function openMenu(view, anchor, onClose) {
       });
     });
   }
+  if (single) cardEntries(view, menu, item, close, head);
   item(menu, 'Duplicate', { key: 'Ctrl+D', disabled: !movable, run: duplicateBlocks });
   item(menu, 'Move up', {
     key: 'Alt+Shift+\u2191',
@@ -256,6 +262,41 @@ function openMenu(view, anchor, onClose) {
   view.scrollDOM.addEventListener('wheel', away, { passive: true });
   itemsOf(menu)[0]?.focus();
   return { close };
+}
+
+/** Links to the block, and what a button or a lone link can do. */
+function cardEntries(view, menu, item, close, head) {
+  const { state } = view;
+  if (head.title || head.type === 'empty') return;
+  const app = appOf(state);
+  const main = state.facet(dragHost)?.note() ?? view;
+  const entry = (label, disabled, run) => {
+    item(menu, label, { disabled }).addEventListener('click', () => {
+      const now = selectedLines(view.state);
+      close();
+      if (now) run(now.first);
+    });
+  };
+  if (head.type === 'button' && !state.readOnly) entry('Edit button\u2026', false, (n) => editButton(view, n));
+  if (head.type === 'paragraph' && !state.readOnly && app.onFetchBookmark && lineLink(state, head.first)) {
+    entry('Turn into bookmark', false, (n) => {
+      const link = lineLink(view.state, n);
+      if (link) makeBookmark(view, link.from, link.to, link.url, link.label);
+    });
+  }
+  if (!app.note) return;
+  const has = idOf(state, head);
+  entry('Copy link to block', state.readOnly && !has, (n) => copyBlockLink(view, main, n, false));
+  entry('Copy as synced block', state.readOnly && !has, (n) => copyBlockLink(view, main, n, true));
+  if (has && app.onBlockCopies) {
+    const info = item(menu, 'Synced copies', { disabled: true });
+    info.hidden = true;
+    app.onBlockCopies(has).then((count) => {
+      if (!count) return;
+      info.firstChild.textContent = count === 1 ? '1 synced copy of this block' : `${count} synced copies of this block`;
+      info.hidden = false;
+    }, () => {});
+  }
 }
 
 /** The "Colour" submenu: the last used first, then default, text colours and backgrounds. */

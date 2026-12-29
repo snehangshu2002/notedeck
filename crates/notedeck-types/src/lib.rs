@@ -1554,3 +1554,34 @@ mod rename_tests {
         assert_eq!(keep_extension("a.md", ""), "");
     }
 }
+
+/// The block behind a `![[Note#^id]]` copy.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SyncedBlock {
+    /// The note it is in; empty when there is none.
+    pub path: String,
+    /// The first line of the block (1-based).
+    pub line: u32,
+    /// The block drawn for the app's page: nothing in it runs or navigates.
+    pub html: String,
+    /// Its Markdown without ids, with links made relative to the viewing note.
+    pub markdown: String,
+    /// Why there is nothing to show.
+    pub error: Option<String>,
+}
+
+/// A block of a note that a copy can be made of.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BlockItem {
+    /// Its first line (1-based).
+    pub line: u32,
+    pub text: String,
+    pub id: Option<String>,
+}
+
+/// What a web page says of itself, for a bookmark. Plain text.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BookmarkInfo {
+    pub title: String,
+    pub description: String,
+}

@@ -456,6 +456,17 @@
     for (var i = 0; i < els.length; i++) {
       var a = els[i], target = a.getAttribute("data-embed");
       if (!Object.prototype.hasOwnProperty.call(items, target)) continue;
+      // A copy of a block stands as a block of its own when it was alone in its paragraph.
+      var synced = target.indexOf("#^") !== -1, own = synced && a.parentNode.tagName === "P" && a.parentNode.textContent.trim() === a.textContent.trim();
+      if (own) {
+        var copy = document.createElement("div");
+        copy.className = "nd-synced";
+        copy.setAttribute("data-embed", target);
+        copy.setAttribute("data-sourcepos", a.parentNode.getAttribute("data-sourcepos") || "");
+        copy.innerHTML = items[target];
+        a.parentNode.replaceWith(copy);
+        continue;
+      }
       var box = document.createElement("span");
       box.className = "nd-embed";
       box.setAttribute("data-embed", target);
@@ -466,7 +477,17 @@
         if (/^\d{1,4}(x\d{1,4})?$/.test(label)) img.style.width = parseInt(label, 10) + "px";
         else img.alt = label;
       }
+      if (synced) box.className = "nd-embed nd-synced";
       a.replaceWith(box);
+    }
+    // Copies drawn before, read again.
+    var old = document.querySelectorAll(".nd-synced[data-embed]");
+    for (var j = 0; j < old.length; j++) {
+      var name = old[j].getAttribute("data-embed");
+      if (Object.prototype.hasOwnProperty.call(items, name) && old[j].getAttribute("data-shown") !== items[name]) {
+        old[j].innerHTML = items[name];
+        old[j].setAttribute("data-shown", items[name]);
+      }
     }
     renderMath();
     renderMermaid();
@@ -476,6 +497,12 @@
     document.addEventListener("click", function(e) {
       var t = e.target;
       if (!t || !t.closest) return;
+      var original = t.closest("a[data-edit-original]");
+      if (original) {
+        e.preventDefault();
+        send({ type: "edit-original", target: original.getAttribute("data-edit-original") });
+        return;
+      }
       var a = t.closest("a[href], [data-embed]");
       if (!a) return;
       var wiki = a.getAttribute("data-wikilink") || a.getAttribute("data-embed");
@@ -531,6 +558,19 @@
     revealTabs(hit);
     var r = hit.getBoundingClientRect();
     window.scrollTo(0, window.scrollY + r.top + r.height * Math.min(1, (line - span[0]) / (span[1] - span[0] + 1)));
+  }
+
+  // The block that starts on `line` is marked for a moment.
+  function flashLine(line) {
+    var els = document.querySelectorAll("[data-sourcepos]");
+    for (var i = 0; i < els.length; i++) {
+      var s = sourceSpan(els[i]);
+      if (!s || s[0] < line) continue;
+      var el = els[i];
+      el.classList.add("nd-flash");
+      setTimeout(function() { el.classList.remove("nd-flash"); }, 1500);
+      return;
+    }
   }
 
   function setSuppress() {
@@ -642,11 +682,16 @@
       }
     } else if (d.type === "embeds") {
       fillEmbeds(d.items || {});
+    } else if (d.type === "refresh-synced") {
+      var copies = document.querySelectorAll(".nd-synced[data-embed]"), names = {};
+      for (var ci = 0; ci < copies.length; ci++) names[copies[ci].getAttribute("data-embed")] = 1;
+      if (copies.length) send({ type: "embeds", list: Object.keys(names) });
     } else if (d.type === "wide") {
       document.documentElement.toggleAttribute("data-nd-wide", !!d.on);
     } else if (d.type === "scroll-line") {
       setSuppress();
       scrollToLine(d.line);
+      if (d.flash) flashLine(d.line);
       // Images and formulas above can still change heights.
       renderMath(function() { setSuppress(); scrollToLine(d.line); });
       if (document.querySelector("div.nd-mermaid")) renderMermaid(function() { setSuppress(); scrollToLine(d.line); });

@@ -302,6 +302,9 @@ fn read_content(rel: &str, abs: &Path, kind: &str) -> Content {
             if let std::borrow::Cow::Owned(plain) = notedeck_types::page::strip_format_tags(&raw_text) {
                 raw_text = plain;
             }
+            if let std::borrow::Cow::Owned(plain) = notedeck_types::page::strip_block_ids(&raw_text) {
+                raw_text = plain;
+            }
             (props, links, tags)
         }
         "latex" => (Vec::new(), extract_latex_links(rel, &raw_text), Vec::new()),
@@ -349,7 +352,11 @@ pub fn locate_terms(path: &Path, terms: &[String]) -> (Option<u32>, Option<u32>)
         any
     }
     match kind_of(path) {
-        "markdown" => (None, first(notedeck_types::page::strip_format_tags(&read_string(path)).lines(), terms)),
+        "markdown" => {
+            let text = read_string(path);
+            let plain = notedeck_types::page::strip_format_tags(&text);
+            (None, first(notedeck_types::page::strip_block_ids(&plain).lines(), terms))
+        }
         "text" | "latex" => (None, first(read_string(path).lines(), terms)),
         "pdf" => {
             let pages = pdftext::read(path).pages;
@@ -1523,6 +1530,20 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_ids_and_bookmark_tags_are_not_searched() {
+        let root = std::env::temp_dir().join(format!("nd-idx-ids-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.md"), "zebra ^idzzz1\n\n| okapi |\n|---|\n\n^idzzz2\n\n![[a#^idzzz1]]\n\n<div class=\"nd-bookmark\">\n\n[Quokka](https://example.com/)\n\n</div>\n").unwrap();
+        let content = read_content("a.md", &root.join("a.md"), "markdown");
+        assert!(content.body.contains("zebra") && content.body.contains("okapi") && content.body.contains("Quokka"), "{}", content.body);
+        for gone in ["idzzz", "nd-bookmark", "^"] {
+            assert!(!content.body.contains(gone), "{gone}: {}", content.body);
+        }
+        assert_eq!(content.links.iter().filter(|l| l.kind == "embed" && l.fragment.as_deref() == Some("^idzzz1")).count(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     /// Columns and tabs are tags around ordinary Markdown: what is in them is found as anywhere.
     #[test]

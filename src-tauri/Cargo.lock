@@ -3022,6 +3022,7 @@ dependencies = [
  "chrono",
  "comrak",
  "dirs 7.0.0",
+ "encoding_rs",
  "flate2",
  "gtk",
  "jupyter-protocol",

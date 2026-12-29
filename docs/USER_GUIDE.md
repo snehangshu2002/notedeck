@@ -514,12 +514,42 @@ programs show or ignore:
 | Columns | `<div class="nd-columns">` holding a `<div class="nd-column">` for each, with blank lines inside; a set width is `class="nd-column nd-w-40"` (10 to 95 in fives) |
 | Tabs | `<div class="nd-tabs">` holding a `<details>` with a `<summary>Name</summary>` for each; other programs show them as toggles |
 | Video, sound, file | `![[folder/assets/clip.mp4]]` |
+| A block with an id, and a synced copy of it | `The text ^k3f9a2` in the original (for tables, code, quotes, toggles and columns `^k3f9a2` on a line of its own below), `![[Note#^k3f9a2]]` for the copy, as in Obsidian |
+| Button | A fenced `nd-button` block: `label:`, an optional `icon:` and `insert:`, a line `---`, then the Markdown to insert |
+| Web bookmark | `<div class="nd-bookmark">`, a blank line, `[Title](https://…)`, the description, a blank line, `</div>` |
 
 Colours are gray, brown, orange, yellow, green, blue, purple, pink and red; **Default** removes them.
 Search looks at the words and not at these tags. **Export**: HTML and print keep them; video and sound
 become links to the files; Word keeps underline but not colours. The reading view shows columns side
 by side and tabs that work; in an exported HTML file and on paper the tabs come one below another,
 with their names. Word files have columns and tabs one below another.
+
+**Synced blocks** show one block in several places. Open a block's **⋮⋮** menu and choose **Copy as
+synced block**, then paste in another page; or type `/synced`, choose a note and one of its blocks.
+The copy is read-only. **Edit original** (on the copy) opens the note at the block; **Unsync** turns
+the copy into ordinary text of this note (one `Ctrl+Z` undoes it). Copies are read again when the
+original is saved or changes on disk. **Copy link to block** gives a `[[Note#^id]]` link that opens
+the note at that block; the menu also says how many copies a block has.
+
+- A copy reaches only notes of the **same folder**. For a file opened on its own, only its own blocks.
+- A block that contains a copy of itself is cut off there, and copies more than four deep are not
+  followed.
+- Block ids are hidden in a page and in the reading view. Duplicating a block gives the copy no id.
+- In an SSH folder, copies are read again when the note is opened again.
+
+**Buttons** (`/button`) hold some Markdown, for example a new to-do. A click puts it below the button,
+above it or at the end of the page, as ordinary blocks; one `Ctrl+Z` takes it back. `{{date}}`,
+`{{time}}`, `{{title}}` and `{{cursor}}` work as in templates. A button only inserts text: it never
+runs anything or opens a link. Change it with the **⋯** beside it. In the reading view and in exported
+files it shows as a label; on paper it is left out.
+
+**Web bookmarks** (`/bookmark`, or **Create bookmark** after pasting an address on an empty line, or
+**Turn into bookmark** on a link) make a card with the page's title, description and host name.
+**NoteDeck visits the website only when you choose this (or Refresh details): the site then sees your
+internet address and the address you asked for, with no cookies and nothing about you or your note.**
+It is never visited when you paste or open a note, and no pictures are loaded. Addresses on your own
+computer or network are not visited, and a system proxy is not used; when the page can't be read, the
+card shows the address.
 
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
 normal note** switches it back. Only the line in the front matter changes. This is not offered for a file

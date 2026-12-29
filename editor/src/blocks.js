@@ -12,6 +12,8 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { frontMatter, isGapLine, itemInfo, pageModeFacet, isPictureLine, titleLineNumber } from './page-mode.js';
 import { colorWrappers } from './formats.js';
 import { containerAtLine } from './containers.js';
+import { isLoneId } from './blockids.js';
+import { bookmarkAt, buttonAt } from './cards.js';
 import { fragmentFacet } from './fragment.js';
 import { pageTableEnd } from './tables.js';
 import { boxOf, isFolded, toggleAt, toggleOpening, toggles } from './toggles.js';
@@ -76,6 +78,12 @@ function regions(state) {
   for (let n = fm ? fm.last + 1 : 1; n <= doc.lines; n++) {
     const text = doc.line(n).text;
     const mark = FENCE_RE.exec(text);
+    const button = !fence && mark && buttonAt(doc, n);
+    if (button) {
+      found.push({ type: 'button', first: n, last: button.last });
+      n = button.last;
+      continue;
+    }
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length
         && /^\s*(`{3,}|~{3,})\s*$/.test(text)) fence = null;
@@ -88,6 +96,12 @@ function regions(state) {
     // A coloured block is one block, whatever it holds.
     let type = 'color';
     let end = colored.get(n) ?? null;
+    if (end === null && (bookmarkAt(doc, n) || buttonAt(doc, n))) {
+      const card = bookmarkAt(doc, n) ?? buttonAt(doc, n);
+      found.push({ type: card.button ? 'button' : 'bookmark', first: n, last: card.last });
+      n = card.last;
+      continue;
+    }
     if (end === null) {
       type = 'math';
       end = mathEnd(doc, n);
@@ -262,11 +276,32 @@ function toggleBlock(doc, t) {
   };
 }
 
-/** The block at `pos`, or null on a line that only separates blocks and in the front matter. */
+/**
+ * The block at `pos`, or null on a line that only separates blocks and in the front matter. A
+ * line of its own with the block's id (`^id`) is part of it: `mark` is its number.
+ */
 export function blockAt(state, pos) {
   const { doc } = state;
   const n = doc.lineAt(pos).number;
   if (n < firstBodyLine(state)) return null;
+  const own = nextText(doc, n);
+  if (own && isLoneId(doc, own)) {
+    const above = prevText(state, own - 1);
+    if (above) return blockAt(state, doc.line(above).from);
+  }
+  const block = blockWithout(state, n);
+  const next = block && block.type !== 'empty' && nextText(doc, block.last + 1);
+  if (next && isLoneId(doc, next) && (boxOf(doc, next)?.open ?? null) === block.box) {
+    let mark = next;
+    // More than one: they all name this block.
+    for (let more = nextText(doc, mark + 1); more && isLoneId(doc, more); more = nextText(doc, mark + 1)) mark = more;
+    return { ...block, mark: next, last: mark, to: doc.line(mark).to };
+  }
+  return block;
+}
+
+function blockWithout(state, n) {
+  const { doc } = state;
   // Columns and tabs are one block; what is in them belongs to the editors of their panes.
   const whole = state.facet(pageModeFacet) && !state.facet(fragmentFacet) && containerAtLine(doc, n);
   if (whole) {

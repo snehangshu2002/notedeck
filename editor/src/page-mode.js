@@ -23,6 +23,7 @@ import { blockEdit } from './block-commands.js';
 import { analyze } from './inline.js';
 import { tableBackspace, tableDelete, tableStep } from './table-nav.js';
 import { fragmentFacet } from './fragment.js';
+import { BLOCK_TARGET_RE, besideId, idAt, idFilter, splitId } from './blockids.js';
 
 export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
 
@@ -150,7 +151,9 @@ export function titleLineNumber(state) {
 
 export function titleText(state) {
   const n = titleLineNumber(state);
-  return n ? state.doc.line(n).text.slice(1).replace(/[ \t]+#+[ \t]*$/, '').trim() : '';
+  if (!n) return '';
+  const text = state.doc.line(n).text.slice(1);
+  return (splitId(text)?.text ?? text).replace(/[ \t]+#+[ \t]*$/, '').trim();
 }
 
 /** A blank line that only keeps two blocks apart. Of a longer run, the ones between the first
@@ -302,7 +305,8 @@ export function pictureRanges(state, lineNo) {
   });
   for (const m of line.text.matchAll(EMBED_RE)) {
     const from = line.from + m.index;
-    if (isPictureTarget(m[1]) && !code.some((c) => from >= c.from && from < c.to)) {
+    // A copy of a block is one object too.
+    if ((isPictureTarget(m[1]) || BLOCK_TARGET_RE.test(m[1])) && !code.some((c) => from >= c.from && from < c.to)) {
       found.push({ from, to: from + m[0].length });
     }
   }
@@ -617,7 +621,17 @@ export function pageBackspace(state) {
   return touched ? deleteChar(state, spans, a, pos) : null;
 }
 
-export function pageDelete(state) {
+export const pageDelete = (state) => besideId(state, forwardDelete) ?? pastId(state);
+
+/** Delete at the end of a line with an id: the default would delete the hidden id, not the break. */
+function pastId(state) {
+  const sel = state.selection.main;
+  const line = state.doc.lineAt(sel.head);
+  if (state.readOnly || !sel.empty || line.number === state.doc.lines || idAt(state.doc, line.number)?.from !== sel.head) return null;
+  return { changes: { from: line.to, to: line.to + 1 }, selection: { anchor: sel.head }, userEvent: 'delete.forward' };
+}
+
+function forwardDelete(state) {
   if (state.readOnly) return null;
   const sel = state.selection.main;
   if (!sel.empty) return deleteSelection(state);
@@ -689,7 +703,9 @@ function renumber(state, line, info, number) {
   return changes;
 }
 
-export function pageEnter(state) {
+export const pageEnter = (state) => besideId(state, enter);
+
+function enter(state) {
   if (state.readOnly) return null;
   const sel = state.selection.main;
   if (!sel.empty) return null;
@@ -874,7 +890,9 @@ function listTab(state, dir) {
 // ---------------------------------------------------------------------------
 
 /** What typing `text` over `from`..`to` does besides inserting it; null when nothing. */
-export function pageInput(state, from, to, text) {
+export const pageInput = (state, from, to, text) => besideId(state, (s) => input(s, from, to, text));
+
+function input(state, from, to, text) {
   if (state.readOnly) return null;
   const { doc } = state;
   if (from < bodyStart(state)) return NOTHING;
@@ -1194,6 +1212,8 @@ export function pageExtension({ onTitleLeave } = {}) {
   return [
     pageModeFacet.of(true),
     toggleState,
+    // Listed before `pageFilter`, so that it sees what that one lets through.
+    idFilter((tr) => tr.annotation(blockEdit)),
     pageFilter,
     Prec.highest(keymap.of([
       { key: 'Backspace', run: run(pageBackspace) },

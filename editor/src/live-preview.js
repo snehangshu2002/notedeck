@@ -21,6 +21,11 @@ import { containerWidget } from './container-view.js';
 import { containers } from './containers.js';
 import { setTab } from './panes.js';
 import { fragmentFacet, paneIdle, setPaneFocus } from './fragment.js';
+import { BLOCK_TARGET_RE, idAt, isLoneId, splitId } from './blockids.js';
+import { SyncedWidget } from './synced.js';
+import { ButtonWidget, buttonAt } from './buttons.js';
+import { BookmarkWidget, bookmarkAt } from './bookmarks.js';
+import { appOf } from './app.js';
 import { analyze } from './inline.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
@@ -1078,7 +1083,7 @@ function headings(state, page) {
     if (fence || n === title || (fm && n <= fm.last)) continue;
     const m = /^ {0,3}(#{1,4})[ \t]+(.*)$/.exec(text) ?? /^<details><summary><h([1-4])>(.*)<\/h\1><\/summary>/.exec(text);
     if (!m) continue;
-    const words = plainWords(m[2]);
+    const words = plainWords(splitId(m[2])?.text ?? m[2]);
     if (words) found.push({ level: m[1].startsWith('#') ? m[1].length : Number(m[1]), words, pos: from });
   }
   return found;
@@ -1345,6 +1350,22 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
       }
     }
 
+    // Buttons and bookmarks of a page are drawn as cards.
+    const card = page && !inFence && (bookmarkAt(doc, lineNo) ?? buttonAt(doc, lineNo));
+    if (card) {
+      const end = doc.line(card.last).to;
+      if (!inSource(line.from, end)) {
+        const widget = card.button ? new ButtonWidget(card, state.readOnly) : new BookmarkWidget(card, state.readOnly);
+        const deco = Decoration.replace({ widget, block: true }).range(line.from, end);
+        decos.push(deco);
+        atomic.push(deco);
+        blockReplaced.push({ from: line.from, to: end });
+        for (let n = lineNo; n <= card.last; n++) codeBlockLines.add(n);
+        lineNo = card.last + 1;
+        continue;
+      }
+    }
+
     const nav = !inFence && NAV_LINE.exec(text);
     if (nav) {
       if (page || !selectionTouches(state, line.from, line.to)) {
@@ -1549,6 +1570,17 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
     lineNo++;
   }
 
+  // A page hides block ids; a line of its own goes with the blank lines above it.
+  if (page) {
+    for (let n = fm ? fm.last + 2 : 2; n <= doc.lines; n++) {
+      if (!isLoneId(doc, n) || overlapsRange(blockReplaced, doc.line(n).from, doc.line(n).to)) continue;
+      let first = n;
+      while (first - 1 > (fm ? fm.last : 1) && !doc.line(first - 1).text.trim()) first--;
+      hideLines(first, n);
+      for (let m = first; m <= n; m++) codeBlockLines.add(m);
+    }
+  }
+
   // A page indents lists by level and draws its own markers.
   const depths = page ? listDepths(state) : null;
 
@@ -1583,7 +1615,7 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
         if (!isActiveLine) {
           decos.push(
             Decoration.replace({
-              widget: new CalloutBadgeWidget(type, calloutMatch[3] || ''),
+              widget: new CalloutBadgeWidget(type, (page ? splitId(calloutMatch[3] || '')?.text : null) ?? (calloutMatch[3] || '')),
             }).range(line.from, line.to)
           );
           inlineReplaced.push({ from: line.from, to: line.to });
@@ -1857,9 +1889,22 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
       const isEmbed = m[1] === '!';
       const target = (m[2] || '').trim();
-      // A page shows the name of the note it links to, not the folders.
-      const short = page && !isEmbed ? target.split('/').pop().replace(/\.md$/i, '') : target;
+      // A page shows the name of the note it links to, not the folders nor the block id.
+      const short = page && !isEmbed ? target.replace(BLOCK_TARGET_RE, '').split('/').pop().replace(/\.md$/i, '') || 'block' : target;
       const label = (m[3] && m[3].trim()) || short;
+
+      // A copy of a block: drawn in place, also while the cursor is beside it.
+      if (page && isEmbed && BLOCK_TARGET_RE.test(target) && appOf(state).onSynced) {
+        const alone = (splitId(text)?.text ?? text).trim() === m[0];
+        const widget = new SyncedWidget(target, appOf(state).note, alone, state.readOnly);
+        const deco = alone
+          ? Decoration.replace({ widget, block: true }).range(line.from, line.to)
+          : Decoration.replace({ widget }).range(from, to);
+        decos.push(deco);
+        atomic.push(deco);
+        inlineReplaced.push({ from: alone ? line.from : from, to: alone ? line.to : to });
+        continue;
+      }
 
       const inPlace = isEmbed && typeof getHtmlLiveCallbacks === 'function' && getHtmlLiveCallbacks().onEmbed;
       const picture = page && inPlace && isPictureTarget(target);
@@ -1884,6 +1929,13 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
   }
 
   if (page) {
+    for (let n = 1; n <= doc.lines; n++) {
+      if (codeBlockLines.has(n)) continue;
+      const line = doc.line(n);
+      if (overlapsRange(blockReplaced, line.from, line.to)) continue;
+      const found = idAt(doc, n);
+      if (found && !overlapsRange(inlineReplaced, found.from, found.to)) hide(found.from, found.to);
+    }
     decoratePage(state, codeBlockLines, blockReplaced, decos);
     placeInToggles(state, decos, atomic);
   }

@@ -12,6 +12,8 @@ import { COLORS } from './formats.js';
 import { LAST_COLOR } from './page-slash.js';
 import { cellFacet } from './table-view.js';
 import { stored, store } from './pickers.js';
+import { appOf } from './app.js';
+import { linkAt, makeBookmark } from './bookmarks.js';
 
 const run = (command) => (view) => {
   const spec = command(view.state);
@@ -156,6 +158,14 @@ export const pageToolbar = {
       press(view);
     })]);
     const color = dropdown('nd-bubble-color', 'A \u25be', 'Colour', colorPanel);
+    const bookmark = button(dom, 'nd-bubble-btn nd-bubble-bookmark', 'Bookmark', 'Turn into bookmark', () => {
+      const link = linkAt(view.state, view.state.selection.main.from);
+      close();
+      if (!link) return;
+      view.dispatch({ selection: { anchor: link.to } });
+      makeBookmark(view, link.from, link.to, link.url, link.label);
+    });
+    bookmark.hidden = true;
     return {
       close,
       refresh() {
@@ -165,6 +175,8 @@ export const pageToolbar = {
           el.setAttribute('aria-pressed', String(on));
         }
         turn.disabled = !turnable(view.state)?.kinds.length;
+        bookmark.hidden = Boolean(view.state.facet(cellFacet)) || !appOf(view.state).onFetchBookmark
+          || !linkAt(view.state, view.state.selection.main.from);
         const now = stylesAt(view.state, view.state.selection.main.from, view.state.selection.main.to);
         color.className = `nd-bubble-btn nd-bubble-color${now.c ? ` nd-c-${now.c}` : ''}${now.bg ? ` nd-bg-${now.bg}` : ''}`;
       },

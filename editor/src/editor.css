@@ -1090,3 +1090,107 @@
 /* A narrow column cuts the placeholder short, not into its neighbour. */
 .nd-editor-host .nd-pane .cm-line { position: relative; }
 .nd-editor-host .nd-pane .nd-placeholder { position: absolute; left: 0; right: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Synced blocks, buttons and bookmarks of a page. */
+.nd-editor-host .nd-synced {
+  display: block;
+  position: relative;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0 6px;
+  margin: 0 -7px;
+  white-space: normal;
+}
+.nd-editor-host .nd-synced:hover, .nd-editor-host .nd-synced:focus-within { border-color: var(--nd-accent); }
+.nd-editor-host .nd-synced-body { overflow-x: auto; min-height: 1.4em; }
+.nd-editor-host .nd-synced-body > * { margin: 6px 0; }
+.nd-editor-host .nd-synced-body > :first-child { margin-top: 2px; }
+.nd-editor-host .nd-synced-body > :last-child { margin-bottom: 2px; }
+.nd-editor-host .nd-synced-body table { border-collapse: collapse; }
+.nd-editor-host .nd-synced-body th, .nd-editor-host .nd-synced-body td { border: 1px solid var(--nd-border); padding: 4px 10px; }
+.nd-editor-host .nd-synced-body pre { white-space: pre-wrap; font: 12.5px/1.5 var(--nd-font-mono); }
+.nd-editor-host .nd-synced-body blockquote { margin-left: 0; padding-left: 12px; border-left: 3px solid var(--nd-border); color: var(--nd-muted); }
+.nd-editor-host .nd-synced-body ul, .nd-editor-host .nd-synced-body ol { padding-left: 24px; }
+.nd-editor-host .nd-synced-body li:has(> input[type="checkbox"]) { list-style: none; }
+.nd-editor-host .nd-synced-body img { max-width: 100%; }
+.nd-editor-host .nd-synced-body a { color: var(--nd-accent); cursor: pointer; }
+.nd-editor-host .nd-synced-body .nd-columns { display: flex; align-items: flex-start; gap: 24px; }
+.nd-editor-host .nd-synced-body .nd-column { flex: 1 1 0; min-width: 0; }
+.nd-editor-host .nd-synced-body .nd-callout { border-left: 3px solid var(--nd-accent); padding: 6px 10px; background: var(--nd-accent-soft); }
+.nd-editor-host .nd-synced-body .nd-callout-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.nd-editor-host .nd-synced-body .nd-callout-title p { margin: 0; }
+.nd-editor-host .nd-synced-body .nd-callout-icon { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 2; }
+.nd-editor-host .nd-synced-bar {
+  position: absolute;
+  top: -11px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  background: var(--bg-elev, var(--nd-bg));
+  border: 1px solid var(--nd-border);
+  border-radius: 6px;
+  padding: 1px;
+  opacity: 0;
+  z-index: 4;
+}
+.nd-editor-host .nd-synced:hover .nd-synced-bar, .nd-editor-host .nd-synced:focus-within .nd-synced-bar { opacity: 1; }
+.nd-editor-host .nd-synced-action { font: inherit; font-size: 12px; color: var(--nd-muted); background: none; border: 0; border-radius: 4px; padding: 0 8px; cursor: pointer; }
+.nd-editor-host .nd-synced-action:hover { color: var(--nd-fg); background: var(--nd-accent-soft); }
+
+.nd-editor-host .nd-button-block, .nd-editor-host .nd-bookmark { display: flex; align-items: center; gap: 6px; padding: 4px 0; white-space: normal; }
+.nd-editor-host button.nd-button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--nd-fg);
+  background: var(--bg-elev, var(--nd-bg));
+  border: 1px solid var(--nd-border);
+  border-radius: 7px;
+  padding: 4px 14px;
+  cursor: pointer;
+}
+.nd-editor-host button.nd-button:hover:not(:disabled) { border-color: var(--nd-accent); }
+.nd-editor-host button.nd-button:disabled { opacity: 0.55; cursor: default; }
+.nd-editor-host button.nd-bookmark-card {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  text-align: left;
+  font: inherit;
+  color: var(--nd-fg);
+  background: none;
+  border: 1px solid var(--nd-border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.nd-editor-host button.nd-bookmark-card:hover { background: var(--nd-accent-soft); }
+.nd-editor-host .nd-bookmark-card > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.nd-editor-host .nd-bookmark-title { font-weight: 600; }
+.nd-editor-host .nd-bookmark-desc { font-size: 0.9em; color: var(--nd-muted); margin-top: 2px; }
+.nd-editor-host .nd-bookmark-host { font-size: 0.82em; color: var(--nd-muted); margin-top: 6px; }
+.nd-editor-host .nd-block-more { font: inherit; color: var(--nd-muted); background: none; border: 0; border-radius: 4px; padding: 0 6px; cursor: pointer; opacity: 0; }
+.nd-editor-host .nd-button-block:hover .nd-block-more, .nd-editor-host .nd-bookmark:hover .nd-block-more, .nd-editor-host .nd-block-more:focus-visible { opacity: 1; }
+
+.nd-form-back { position: fixed; inset: 0; z-index: 200; display: flex; align-items: flex-start; justify-content: center; padding-top: 14vh; background: rgba(0, 0, 0, 0.3); }
+.ctx-menu.nd-form { position: static; width: min(460px, 92vw); max-width: none; max-height: 72vh; overflow: auto; padding: 14px; gap: 10px; display: flex; flex-direction: column; }
+.nd-form-title { font-weight: 600; }
+.nd-form-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-muted); }
+.nd-form input, .nd-form textarea, .nd-form select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.nd-form textarea { font-family: ui-monospace, "Cascadia Code", monospace; resize: vertical; }
+.nd-form-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.nd-sync-list { display: flex; flex-direction: column; overflow: auto; max-height: 40vh; }
+.nd-sync-list .ctx-item { flex: none; justify-content: space-between; gap: 12px; }
+.nd-sync-list .ctx-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nd-sync-list kbd { color: var(--fg-muted); font-size: 11px; }
+.ctx-menu.nd-paste-offer { position: fixed; min-width: 170px; }
+.nd-editor-host .nd-bubble-bookmark[hidden] { display: none; }
+.nd-editor-host .nd-synced-body .nd-synced { margin: 0; padding: 0; border: 0; }
+.nd-editor-host .nd-block-flash { position: absolute; border-radius: 5px; pointer-events: none; z-index: 3; animation: nd-reveal-flash 1.6s ease-out forwards; }

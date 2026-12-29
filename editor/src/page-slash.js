@@ -8,13 +8,17 @@ import { isolateHistory } from '@codemirror/commands';
 import { closeCompletion, startCompletion } from '@codemirror/autocomplete';
 import { blockInfo, frontMatter, titleLineNumber } from './page-mode.js';
 import { blockOfLine, isVerbatim } from './blocks.js';
-import { TURN_KINDS, deleteBlocks, dispatchBlock, duplicateBlocks, moveStep, turnInto } from './block-commands.js';
+import { TURN_KINDS, deleteBlocks, dispatchBlock, duplicateBlocks, insertBlocks, moveStep, turnInto } from './block-commands.js';
 import { setBlockColor } from './format-commands.js';
 import { BREADCRUMB, COLORS, TOC, codeRanges } from './formats.js';
 import { daysFromNow, insertDate, insertEmoji, openDatePicker, openEmojiPicker, stored, store } from './pickers.js';
 import { findEmoji } from './emoji.js';
 import { columnsSource, tabsSource } from './containers.js';
 import { fragmentFacet } from './fragment.js';
+import { appOf } from './app.js';
+import { openSyncPicker } from './synced.js';
+import { editButton } from './buttons.js';
+import { askBookmark } from './bookmarks.js';
 
 const LIST_TYPES = new Set(['bullet', 'ordered', 'task']);
 const RECENT = 'nd.slash.recent';
@@ -162,6 +166,41 @@ const MERMAID = [
   ['mindmap', 'Mindmap', 'mindmap\n  root((«Topic»))\n    Idea A\n    Idea B'],
 ];
 
+/** `source` as a block at `pos`: in place of an empty line, else after the block there. */
+function putBlock(view, pos, source) {
+  const { state } = view;
+  if (state.readOnly) return null;
+  const line = state.doc.lineAt(Math.min(pos, state.doc.length));
+  let spec;
+  if (!line.text.trim()) {
+    const above = line.number > 1 && state.doc.line(line.number - 1).text.trim() ? '\n' : '';
+    const below = line.number < state.doc.lines && state.doc.line(line.number + 1).text.trim() ? '\n' : '';
+    spec = done({ from: line.from, to: line.to, insert: above + source + below }, EditorSelection.cursor(line.from + above.length + source.length));
+  } else {
+    const block = blockOfLine(state, line.number);
+    spec = block && insertBlocks(state, block.last, source);
+  }
+  if (!spec) return null;
+  dispatchBlock(view, spec);
+  const at = view.state.doc.toString().indexOf(source, Math.max(0, line.from - 2));
+  return at < 0 ? null : { from: at, to: at + source.length };
+}
+
+const newButton = (view, from, to) => {
+  inline(view, from, to, '');
+  editButton(view, null, (source) => putBlock(view, from, source));
+};
+
+const newBookmark = (view, from, to) => {
+  inline(view, from, to, '');
+  askBookmark(view, (link) => putBlock(view, from, link));
+};
+
+const synced = (view, from, to) => {
+  inline(view, from, to, '');
+  openSyncPicker(view, from);
+};
+
 const title = (name) => name[0].toUpperCase() + name.slice(1);
 const item = (group, id, label, icon, desc, words, run, needsFiles = false) => ({ group, id, label, icon, desc, words, run, needsFiles });
 
@@ -188,6 +227,7 @@ const ITEMS = [
   item('Media', 'video', 'Video', '\u{1f3ac}', 'Add a video', 'movie mp4 upload', app('video'), true),
   item('Media', 'audio', 'Audio', '\u{1f3b5}', 'Add sound', 'music mp3 recording upload', app('audio'), true),
   item('Media', 'file', 'File', '\u{1f4ce}', 'Attach a file', 'attachment upload', app('file'), true),
+  { ...item('Media', 'bookmark', 'Web bookmark', '\u{1f516}', 'A card for a web address', 'link url website', newBookmark), needs: 'onFetchBookmark' },
   item('Media', 'code', 'Code', '</>', 'A block of code', 'snippet fence pre', block('```\n\u2038\n```')),
 
   // Offered at the left margin of the page only: they don't go inside one another.
@@ -201,6 +241,8 @@ const ITEMS = [
       block(tabsSource([{ name: 'Tab 1', text: '\u2038' }, { name: 'Tab 2' }]))),
     outermost: true,
   },
+  { ...item('Advanced', 'synced', 'Synced block', '\u29c9', 'A copy of a block of a note', 'sync transclude copy', synced), needs: 'onSynced' },
+  item('Advanced', 'button', 'Button', '\u23fa', 'Inserts its content on a click', 'template action', newButton),
   item('Advanced', 'toc', 'Table of contents', '\u2630', 'Links to the headings', 'toc outline contents', block(`${TOC}\n\n\u2038`)),
   item('Advanced', 'breadcrumb', 'Breadcrumb', '\u2023', 'Where this page is', 'path folder location', block(`${BREADCRUMB}\n\n\u2038`)),
   item('Advanced', 'equation', 'Equation block', '\u2211', 'A formula on its own line', 'math latex katex', block('$$\n\u2038\n$$')),
@@ -250,6 +292,7 @@ export function slashEntries(query, where, files, recent = []) {
   const q = query.toLowerCase();
   const allowed = ITEMS.filter((entry) => {
     if (entry.needsFiles && !files) return false;
+    if (entry.needs && !where.app?.[entry.needs]) return false;
     if (entry.outermost && !where.outermost) return false;
     if (where.table) return entry.group === 'Inline';
     if (entry.group === 'Turn into' || entry.group === 'Actions') return where.hasText && !where.title;
@@ -288,6 +331,7 @@ export function createPageSlashSource(context) {
       hasText: Boolean(rest.slice(blockInfo(rest).contentFrom).trim()),
       title: line.number === titleLineNumber(state),
       table: /^\s*\|/.test(line.text),
+      app: appOf(state),
       outermost: !state.facet(fragmentFacet) && !/^[\s>]|^(?:[-*+]|\d+[.)])\s/.test(rest),
     };
     const ctx = context();

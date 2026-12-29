@@ -65,6 +65,10 @@ extern "C" {
     fn finish_insert(this: &EditorCore, id: u32, links: js_sys::Array) -> bool;
     #[wasm_bindgen(method, js_name = setCrumbs)]
     fn set_crumbs(this: &EditorCore, names: js_sys::Array);
+    #[wasm_bindgen(method, js_name = setNote)]
+    fn set_note(this: &EditorCore, path: &str);
+    #[wasm_bindgen(method, js_name = refreshSynced)]
+    fn refresh_synced(this: &EditorCore);
     #[wasm_bindgen(method, js_name = setBaseUrl)]
     fn set_base_url(this: &EditorCore, url: &str);
     #[wasm_bindgen(method, js_name = openSearch)]
@@ -114,6 +118,8 @@ pub struct EditorCallbacks {
     pub on_title_leave: Option<Rc<dyn Fn(String)>>,
     /// Page mode: the "/" menu asks for a sub-page or a file (name, place to put the link).
     pub on_command: Option<Rc<dyn Fn(String, u32)>>,
+    /// Synced blocks and bookmarks ask the app: what, and its arguments as JSON.
+    pub on_app: Option<Rc<dyn Fn(String, serde_json::Value) -> LocalFuture<Result<serde_json::Value, String>>>>,
 }
 
 pub struct EditorConfig {
@@ -132,6 +138,8 @@ pub struct EditorConfig {
     pub files: bool,
     /// What a breadcrumb block shows.
     pub crumbs: Vec<String>,
+    /// The note's path in its folder.
+    pub note: String,
 }
 
 impl Default for EditorConfig {
@@ -148,6 +156,7 @@ impl Default for EditorConfig {
             collab: None,
             files: false,
             crumbs: Vec::new(),
+            note: String::new(),
         }
     }
 }
@@ -196,6 +205,7 @@ impl EditorHandle {
         set("page", JsValue::from_bool(cfg.page));
         set("files", JsValue::from_bool(cfg.files));
         set("crumbs", names_array(&cfg.crumbs).into());
+        set("note", JsValue::from_str(&cfg.note));
         if let Some((root, path)) = cfg.collab {
             let c = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&c, &JsValue::from_str("root"), &JsValue::from_f64(root as f64));
@@ -212,6 +222,18 @@ impl EditorHandle {
         if let Some(f) = cbs.on_change {
             let cb = Closure::<dyn FnMut(String)>::new(move |v: String| f(v));
             set("onChange", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_app {
+            let cb = Closure::<dyn FnMut(String, JsValue) -> js_sys::Promise>::new(move |what: String, args: JsValue| {
+                let fut = f(what, serde_wasm_bindgen::from_value(args).unwrap_or_default());
+                future_to_promise(async move {
+                    let done = fut.await.map_err(|e| JsValue::from_str(&e))?;
+                    let ser = serde_wasm_bindgen::Serializer::json_compatible();
+                    done.serialize(&ser).map_err(|e| JsValue::from_str(&e.to_string()))
+                })
+            });
+            set("onApp", cb.as_ref().clone());
             keep.push(Box::new(cb));
         }
         if let Some(f) = cbs.on_command {
@@ -440,6 +462,20 @@ impl EditorHandle {
     pub fn set_crumbs(&self, names: &[String]) {
         if let Some(core) = self.0.core.borrow().as_ref() {
             core.set_crumbs(names_array(names));
+        }
+    }
+
+    /// The note has a new path.
+    pub fn set_note(&self, path: &str) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.set_note(path);
+        }
+    }
+
+    /// Read the originals of synced blocks again.
+    pub fn refresh_synced(&self) {
+        if let Some(c) = self.0.core.borrow().as_ref() {
+            c.refresh_synced();
         }
     }
 

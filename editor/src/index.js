@@ -83,6 +83,10 @@ import { openLines, restoreOpen } from './toggles.js';
 import { paneEditors, paneExtension, paneLineAt, paneLineTop, paneStats, paneTarget, place, setTab, slotAt } from './panes.js';
 import { paneAt } from './containers.js';
 import { fragmentFacet } from './fragment.js';
+import { appFacet } from './app.js';
+import { refreshSynced } from './synced.js';
+import { blockOfLine } from './blocks.js';
+import { offerBookmark, pendingBookmarks, webAddress } from './bookmarks.js';
 import { dragHost } from './block-gutter.js';
 import { dropPlan } from './drop.js';
 import { pageBackspace, pageEnter, pageInput } from './page-mode.js';
@@ -280,6 +284,26 @@ export function create(container, options = {}) {
     onPasteImage: options.onPasteImage || null,
     onTitleLeave: options.onTitleLeave || null,
     onCommand: options.onCommand || null,
+    // One way to ask the app for what blocks need: `(what, args)`, answered by a promise.
+    onApp: options.onApp || null,
+  };
+  // Where the note is in its folder, for links to its blocks.
+  let notePath = options.note || '';
+  const appContext = () => {
+    const ask = callbacks.onApp && ((what, args) => callbacks.onApp(what, args));
+    return {
+      note: notePath,
+      baseUrl,
+      onSynced: ask && ((target) => ask('synced', { target })),
+      onEditOriginal: ask && ((target) => ask('edit-original', { target })),
+      onBlocks: ask && ((path) => ask('blocks', { path })),
+      onBlockId: ask && ((path, line, text) => ask('block-id', { path, line, text })),
+      onBlockCopies: ask && ((id) => ask('block-copies', { id })),
+      onFetchBookmark: ask && ((url) => ask('bookmark', { url })),
+      onNotice: ask && ((text) => ask('notice', { text })),
+      onOpenLink: callbacks.onOpenLink,
+      onQueryLinks: callbacks.onQueryLinks,
+    };
   };
   // The folders and the name a breadcrumb shows.
   let crumbs = Array.isArray(options.crumbs) ? options.crumbs : [];
@@ -312,7 +336,7 @@ export function create(container, options = {}) {
     // Picked blocks come first: they take the arrows, Enter and Backspace over.
     return [paneExtension({ extensions: paneExtensions, presence: () => collab?.presence ?? null }),
       dragHost.of({ note: () => view, drop: dropPlan }),
-      blockSelectExtension, blockGutterExtension, pageFormatKeymap,
+      blockSelectExtension, blockGutterExtension, pageFormatKeymap, pendingBookmarks,
       pageTableExtension,
       tableContext.of(cellContext),
       createSelectionBubbleExtension(() => currentMode, pageToolbar), pageExtension({
@@ -373,6 +397,8 @@ export function create(container, options = {}) {
     blockSelectExtension,
     blockGutterExtension,
     pageFormatKeymap,
+    pendingBookmarks,
+    appFacet.of(appContext),
     pageTableExtension,
     tableContext.of(cellContext),
     createSelectionBubbleExtension(() => currentMode, pageToolbar, main),
@@ -587,8 +613,26 @@ export function create(container, options = {}) {
       pasteImages(main, files);
       return true;
     }
-    // An address pasted over selected text makes that text a link.
     const sel = editor.state.selection.main;
+    // In a page a copy of a block gets a line of its own, and a bare address on an empty line
+    // may become a bookmark. Nothing is fetched unless that is chosen.
+    if (pageActive() && sel.empty) {
+      const pasted = text.trim();
+      if (/^!\[\[[^\]|\n]+#\^[A-Za-z0-9-]+\]\]$/.test(pasted)) {
+        e.preventDefault();
+        const put = pictureInsert(editor.state, sel.from, sel.to, [pasted]);
+        editor.dispatch({ changes: { from: put.from, to: put.to, insert: put.insert }, selection: { anchor: put.end }, userEvent: 'input.complete', scrollIntoView: true });
+        return true;
+      }
+      if (/^https?:\/\/\S+$/i.test(pasted) && !editor.state.doc.lineAt(sel.from).text.trim() && webAddress(pasted)) {
+        e.preventDefault();
+        editor.dispatch({ ...editor.state.replaceSelection(pasted), userEvent: 'input.paste', scrollIntoView: true });
+        const end = editor.state.selection.main.head;
+        offerBookmark(editor, end - pasted.length, end, webAddress(pasted));
+        return true;
+      }
+    }
+    // An address pasted over selected text makes that text a link.
     if (!sel.empty && /^https?:\/\/\S+$/i.test(text.trim())) {
       const label = editor.state.sliceDoc(sel.from, sel.to);
       if (!/[\n[\]]|^https?:/.test(label)) {
@@ -644,6 +688,7 @@ export function create(container, options = {}) {
   const state = EditorState.create({
     doc: typeof options.value === 'string' ? options.value : '',
     extensions: [
+      appFacet.of(appContext),
       customKeymap,
       historyCompartment.of(history()),
       collabCompartment.of([]),
@@ -706,6 +751,29 @@ export function create(container, options = {}) {
     } catch (e) {
       console.warn('collaboration unavailable', e);
     }
+  }
+
+  /** A mark over the block on line `n` for a moment. */
+  function flashBlock(n) {
+    if (destroyed || n > view.state.doc.lines) return;
+    const block = blockOfLine(view.state, n);
+    const from = view.state.doc.line(block?.first ?? n).from;
+    const to = view.state.doc.line(block?.last ?? n).to;
+    const top = view.lineBlockAt(from).top;
+    const scroller = view.scrollDOM.getBoundingClientRect();
+    const content = view.contentDOM.getBoundingClientRect();
+    const style = getComputedStyle(view.contentDOM);
+    const left = parseFloat(style.paddingLeft) || 0;
+    const mark = document.createElement('div');
+    mark.className = 'nd-block-flash';
+    Object.assign(mark.style, {
+      top: `${view.documentTop + top - scroller.top + view.scrollDOM.scrollTop}px`,
+      left: `${content.left - scroller.left + view.scrollDOM.scrollLeft + left - 6}px`,
+      width: `${content.width - left - (parseFloat(style.paddingRight) || 0) + 12}px`,
+      height: `${view.lineBlockAt(to).bottom - top}px`,
+    });
+    view.scrollDOM.appendChild(mark);
+    setTimeout(() => mark.remove(), 1600);
   }
 
   const handle = {
@@ -836,6 +904,8 @@ export function create(container, options = {}) {
           EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
         ],
       });
+      // In a page the whole block is marked: a table or a copy is drawn over its lines.
+      if (pageActive()) setTimeout(() => flashBlock(target), 80);
       if (revealTimer) clearTimeout(revealTimer);
       revealTimer = setTimeout(() => {
         revealTimer = null;
@@ -925,6 +995,16 @@ export function create(container, options = {}) {
 
     setBaseUrl(url) {
       baseUrl = url;
+    },
+
+    setNote(path) {
+      notePath = path || '';
+      view.dispatch({ effects: setLivePreviewModeEffect.of(currentMode === 'live') });
+    },
+
+    /** The originals of copies may have changed: read them again. */
+    refreshSynced() {
+      refreshSynced(hostEl);
     },
 
     setCrumbs(names) {

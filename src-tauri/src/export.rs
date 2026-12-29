@@ -24,7 +24,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::commands::blocking;
 use crate::state::{to_rel, AppState};
-use crate::{fsutil, library, markdown, notebook};
+use crate::{blocks, fsutil, library, markdown, notebook};
 
 type R<T> = Result<T, String>;
 
@@ -773,11 +773,19 @@ fn title_of(path: &str) -> String {
 pub async fn export_body(state: State<'_, AppState>, root: u32, path: String) -> R<ExportBody> {
     let loc = state.loc(root)?;
     let folder = crate::state::folder_name(&state, root);
+    let sources = blocks::Folder::of(&state, root).ok();
     blocking(move || {
         let text = String::from_utf8_lossy(&loc.read(&path)?).into_owned();
         let mut problems = Vec::new();
         let html = match library::kind_of(Path::new(&path)) {
-            "markdown" => notedeck_types::page::fill_breadcrumb(&markdown::render(&text), &notedeck_types::page::crumbs(&folder, &path)),
+            "markdown" => {
+                let html = notedeck_types::page::fill_breadcrumb(&markdown::render(&text), &notedeck_types::page::crumbs(&folder, &path));
+                // Synced blocks are exported as the text they show.
+                match &sources {
+                    Some(folder) => blocks::Copies::new(folder, &path, markdown::render).fill(&html, &path),
+                    None => html,
+                }
+            }
             _ if path.to_ascii_lowercase().ends_with(".ipynb") => notebook_body(&notebook::load_str(&text)?, &mut problems),
             _ => return Err("Only Markdown notes and notebooks can be exported".into()),
         };

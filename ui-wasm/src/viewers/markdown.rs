@@ -15,7 +15,7 @@ use super::disk::Disk;
 use super::text::editor_disk_api;
 use super::common::{dir_url, frame, next_token, preview_url, show_load_error};
 use super::editor_bridge::{EditorCallbacks, ensure_editor_loaded, EditorConfig, EditorHandle};
-use super::note_links::{add_dropped_images, embed_html, flip_task, missing_links, open_link, save_pasted_image};
+use super::note_links::{add_dropped_images, ask_app, embed_html, flip_task, missing_links, open_link, open_original, save_pasted_image};
 use super::text_util::{
     build_md_doc, drop_preview, listen_frame, markdown_css, md_wide, on_load_once, post, read_text, recall_line,
     remember_line, render_md, set_md_wide, set_preview, typing_delay, FindWaiter,
@@ -64,6 +64,7 @@ fn note_msg(store: Store, root: u32, path: &str, pf: &Rc<RefCell<Option<HtmlIFra
     let (path, pf, token) = (path.to_string(), pf.clone(), token.to_string());
     match m.kind.as_str() {
         "open-wiki" | "open-url" => open_link(store, root, path, m.target),
+        "edit-original" => open_original(store, root, path, m.target),
         "diagram" => crate::export::diagram_menu_at(root, &path, pf.borrow().as_ref(), m.svg, m.x, m.y),
         "open-path" => {
             let t = js_sys::decode_uri_component(&m.target).map(String::from).unwrap_or(m.target);
@@ -78,7 +79,7 @@ fn note_msg(store: Store, root: u32, path: &str, pf: &Rc<RefCell<Option<HtmlIFra
         "embeds" => spawn_local(async move {
             let mut items = serde_json::Map::new();
             for t in m.list {
-                let html = embed_html(root, &t, false).await;
+                let html = embed_html(root, &path, &t, false).await;
                 items.insert(t, html.into());
             }
             if let Some(f) = pf.borrow().as_ref() {
@@ -189,6 +190,20 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
             if let Some(f) = pf.borrow().as_ref() {
                 post(f, &token, theme_msg(&theme, vars));
             }
+        });
+    }
+
+    // Originals of synced blocks may have changed.
+    {
+        let (pf, token) = (pf.clone(), token.clone());
+        Effect::new(move |seen: Option<u64>| {
+            let rev = store.index_rev.get();
+            if let (Some(seen), Some(f)) = (seen, pf.borrow().as_ref()) {
+                if seen != rev {
+                    post(f, &token, serde_json::json!({"type": "refresh-synced"}));
+                }
+            }
+            rev
         });
     }
 
@@ -323,6 +338,14 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                             post(f, &tk4, serde_json::json!({"type":"base","href":dir_url(root4, &p)}));
                         }
                     });
+                    let (pf5, tk5, path5, root5) = (pf.clone(), token.clone(), path.clone(), ctx.root);
+                    let goto: Rc<dyn Fn(u32)> = Rc::new(move |line| {
+                        // Also remembered, for a frame that has not loaded yet.
+                        remember_line(root5, &path5.borrow(), line as f64);
+                        if let Some(f) = pf5.borrow().as_ref() {
+                            post(f, &tk5, serde_json::json!({"type": "scroll-line", "line": line, "flash": true}));
+                        }
+                    });
                     ViewerApi {
                         can_edit: true,
                         find: Some(find),
@@ -330,7 +353,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                         save: None,
                         jump_to_heading: Some(jump),
                         set_path: Some(set_path),
-                        goto_line: None,
+                        goto_line: Some(goto),
                     disk: None,
                     }
                 };
@@ -781,6 +804,21 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         });
     }
 
+    // Originals of synced blocks may have changed.
+    {
+        let st = st.clone();
+        Effect::new(move |seen: Option<u64>| {
+            let rev = store.index_rev.get();
+            if seen.is_some_and(|seen| seen != rev) {
+                if let Some(ed) = st.editor.borrow().as_ref() {
+                    ed.refresh_synced();
+                }
+                st.post(serde_json::json!({"type": "refresh-synced"}));
+            }
+            rev
+        });
+    }
+
     // Mount CodeMirror once host exists.
     {
         let st = st.clone();
@@ -860,6 +898,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     collab: (ctx.remote && st.disk.editable()).then(|| (ctx.root, p.clone())),
                     files: st.disk.editable() && !store.is_loose(ctx.root),
                     crumbs: crumbs(store, ctx.root, &p),
+                    note: p.clone(),
                 };
                 if !st.disk.editable() {
                     (ctx.set_status)(NOT_UTF8.into());
@@ -901,7 +940,20 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                             }
                         }))
                     },
-                    on_embed: Some(Rc::new(move |t: String| Box::pin(async move { embed_html(root, &t, true).await }))),
+                    on_embed: {
+                        let st = st.clone();
+                        Some(Rc::new(move |t: String| {
+                            let from = st.path.borrow().clone();
+                            Box::pin(async move { embed_html(root, &from, &t, true).await })
+                        }))
+                    },
+                    on_app: {
+                        let st = Rc::downgrade(&st);
+                        Some(Rc::new(move |what: String, args: serde_json::Value| {
+                            let note = st.upgrade().map(|st| st.path.borrow().clone()).unwrap_or_default();
+                            Box::pin(ask_app(store, root, note, what, args))
+                        }))
+                    },
                     on_paste_image: {
                         let st = st.clone();
                         Some(Rc::new(move |ext: String, bytes: js_sys::Uint8Array| {
@@ -1076,6 +1128,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     if let Some(e) = st_sp.editor.borrow().as_ref() {
                         e.set_base_url(&dir_url(st_sp.ctx.root, &p));
                         e.set_crumbs(&crumbs(store, st_sp.ctx.root, &p));
+                        e.set_note(&p);
                     }
                     st_sp.post(serde_json::json!({"type": "base", "href": dir_url(st_sp.ctx.root, &p)}));
                 });

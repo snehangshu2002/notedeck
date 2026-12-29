@@ -336,6 +336,41 @@ pub fn rewrite(text: &str, note: &str, moved: &Move, exists: &dyn Fn(&str) -> bo
     Some(out)
 }
 
+/// The link from the folder of the note `from` to the library file `path`, encoded.
+pub fn relative_link(from: &str, path: &str) -> String {
+    encode_path(&relative(from.rsplit_once('/').map_or("", |(d, _)| d), path))
+}
+
+/// `text` of the note `from` moved into the note `to`: its relative links and pictures point at
+/// the same files from there.
+pub fn rebase(text: &str, from: &str, to: &str) -> String {
+    let dir = |p: &str| p.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+    let (old, new) = (dir(from), dir(to));
+    if old == new {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for d in destinations(text) {
+        let raw = &text[d.start..d.end];
+        if !is_relative(&unescape(raw)) {
+            continue;
+        }
+        let (path_raw, suffix) = raw.split_at(raw.find(['#', '?']).unwrap_or(raw.len()));
+        let plain = unescape(path_raw);
+        let Ok(path) = percent_decode_str(&plain).decode_utf8() else { continue };
+        let Some(target) = resolve(&old, &path) else { continue };
+        let link = relative(&new, &target);
+        let link = if d.angle { utf8_percent_encode(&link, ANGLE).to_string() } else { encode_path(&link) };
+        out.push_str(&text[copied..d.start]);
+        out.push_str(&link);
+        out.push_str(suffix);
+        copied = d.end;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// Companion notes link relative to the folder of the file they belong to. Call after the
 /// database and the sidecars have followed the rename. Like linking files, a note is kept in the
 /// history first and left alone if that fails. Never fails: the rename is done.
@@ -393,6 +428,14 @@ mod tests {
             "![](my%20pic%20%281%29.png) ![x](my%20pic%20%281%29.png \"t\") [l](./my%20pic%20%281%29.png#frag) ![](<my pic (1).png>)\r\n\r\n\
              [x]: my%20pic%20%281%29.png \"t\"\r\n[![](my%20pic%20%281%29.png)](my%20pic%20%281%29.png)\r\n"
         );
+    }
+
+    #[test]
+    fn links_of_copied_text_are_rebased() {
+        let text = "![a](pics/x%20y.png) [n](../n.md#h) [w](https://e.com/) `[c](c.md)`";
+        assert_eq!(rebase(text, "a/b/src.md", "a/view.md"), "![a](b/pics/x%20y.png) [n](n.md#h) [w](https://e.com/) `[c](c.md)`");
+        assert_eq!(rebase(text, "a/b/src.md", "a/b/other.md"), text);
+        assert_eq!(relative_link("a/view.md", "a/b c.png"), "b%20c.png");
     }
 
     #[test]

@@ -251,7 +251,185 @@ pub fn render_inert(text: &str) -> String {
     let mut o = options();
     o.render.unsafe_ = false;
     o.render.escape = true;
-    render_with(text, &o, false).html
+    render_with(text, &o, false, false).html
+}
+
+/// The text of a synced copy, which is drawn in the app's own page (no sandbox): drawn as
+/// Markdown, with HTML of the note shown as text and nothing in it that runs or navigates.
+pub fn render_copy(text: &str) -> String {
+    let mut o = options();
+    o.render.sourcepos = false;
+    o.extension.header_ids = None;
+    let html = render_with(text, &o, false, true).html;
+    // A second wall behind `neuter`: only what is listed here is left.
+    ammonia::Builder::default()
+        .add_tags(["input", "svg", "path", "circle", "section", "mark", "details", "summary", "nav", "u"])
+        .add_generic_attributes(["class", "data-math-style", "data-wikilink", "data-embed", "aria-disabled"])
+        .add_tag_attributes("input", ["type", "checked", "disabled", "data-line"])
+        .add_tag_attributes("svg", ["viewBox", "aria-hidden"])
+        .add_tag_attributes("path", ["d"])
+        .add_tag_attributes("circle", ["cx", "cy", "r"])
+        .add_tag_attributes("details", ["open"])
+        .add_tag_attributes("ol", ["start"])
+        .add_url_schemes(["tel"])
+        .link_rel(None)
+        .clean(&html)
+        .to_string()
+}
+
+/// Take what could run or navigate out of a parsed note: HTML other than the formatting tags
+/// becomes text, and script links lose their address.
+fn neuter<'a>(root: &'a AstNode<'a>) {
+    let dangerous = |url: &str| {
+        let url: String = url.chars().filter(|c| !c.is_ascii_control() && *c != ' ').collect::<String>().to_ascii_lowercase();
+        ["javascript:", "vbscript:", "data:", "file:"].iter().any(|s| url.starts_with(s))
+    };
+    for node in root.descendants() {
+        let mut data = node.data.borrow_mut();
+        let next = match &mut data.value {
+            NodeValue::HtmlInline(html) if !page::is_format_tag(html) => Some(NodeValue::Text(html.clone())),
+            NodeValue::HtmlBlock(block) if !page::only_format_tags(&block.literal) => {
+                let mut literal = String::from("<pre>");
+                push_escaped(&mut literal, &block.literal);
+                literal.push_str("</pre>\n");
+                Some(NodeValue::HtmlBlock(comrak::nodes::NodeHtmlBlock { block_type: 6, literal }))
+            }
+            NodeValue::Link(link) | NodeValue::Image(link) => {
+                if dangerous(&link.url) {
+                    link.url.clear();
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            data.value = next;
+        }
+    }
+}
+
+/// Take the block id off the end of a paragraph or heading. A line that was only the id goes.
+fn hide_block_id<'a>(block: &'a AstNode<'a>) {
+    // The text nodes the last line ends in (comrak splits text at a caret).
+    let mut tail: Vec<&'a AstNode<'a>> = Vec::new();
+    for child in block.children() {
+        match &child.data.borrow().value {
+            NodeValue::Text(_) => tail.push(child),
+            _ => tail.clear(),
+        }
+    }
+    let mut text = String::new();
+    for node in &tail {
+        if let NodeValue::Text(t) = &node.data.borrow().value {
+            text.push_str(t);
+        }
+    }
+    let Some((before, _)) = page::split_block_id(&text) else { return };
+    // Right after a mark (`**a**^x`) there is no space: not an id.
+    let glued = before.is_empty() && !text.starts_with([' ', '\t']) && tail.first().and_then(|f| f.previous_sibling()).is_some_and(|p| {
+        !matches!(p.data.borrow().value, NodeValue::SoftBreak | NodeValue::LineBreak)
+    });
+    if glued {
+        return;
+    }
+    let mut keep = before.len();
+    for node in &tail {
+        if let NodeValue::Text(t) = &mut node.data.borrow_mut().value {
+            let mut end = keep.min(t.len());
+            while !t.is_char_boundary(end) {
+                end -= 1;
+            }
+            keep -= end;
+            t.truncate(end);
+        }
+    }
+    let empty = |n: &'a AstNode<'a>| matches!(&n.data.borrow().value, NodeValue::Text(t) if t.is_empty());
+    if block.children().all(|c| empty(c) || matches!(c.data.borrow().value, NodeValue::SoftBreak | NodeValue::LineBreak)) {
+        block.detach();
+    }
+}
+
+/// Block ids are not shown. With `cards`, buttons and bookmarks are drawn too.
+fn draw_blocks<'a>(arena: &'a Arena<AstNode<'a>>, root: &'a AstNode<'a>, cards: bool) {
+    let block = |html: String, start: LineColumn| -> &'a AstNode<'a> {
+        let value = NodeValue::HtmlBlock(comrak::nodes::NodeHtmlBlock { block_type: 6, literal: html });
+        arena.alloc(AstNode::new(RefCell::new(Ast::new(value, start))))
+    };
+    for node in root.descendants().collect::<Vec<_>>() {
+        let start = node.data.borrow().sourcepos.start;
+        let value = node.data.borrow().value.clone();
+        match value {
+            NodeValue::Paragraph | NodeValue::Heading(_) => hide_block_id(node),
+            NodeValue::CodeBlock(cb) if cards && cb.fenced && cb.info.split_whitespace().next() == Some(page::BUTTON_INFO) => {
+                let Some(button) = page::parse_button(&cb.literal) else { continue };
+                let mut html = format!("<div class=\"nd-button-block\" data-sourcepos=\"{0}:1-{0}:1\"><span class=\"nd-button\" aria-disabled=\"true\">", start.line);
+                if !button.icon.is_empty() {
+                    push_escaped(&mut html, &button.icon);
+                    html.push(' ');
+                }
+                push_escaped(&mut html, &button.label);
+                html.push_str("</span></div>\n");
+                node.insert_before(block(html, start));
+                node.detach();
+            }
+            NodeValue::HtmlBlock(b) if cards && b.literal.trim() == page::BOOKMARK => draw_bookmark(node, &block),
+            _ => {}
+        }
+    }
+}
+
+/// `<div class="nd-bookmark">`, a paragraph with one web link, paragraphs of description and
+/// `</div>` as a card. Any other form stays as it is.
+fn draw_bookmark<'a>(open: &'a AstNode<'a>, block: &dyn Fn(String, LineColumn) -> &'a AstNode<'a>) {
+    let Some(first) = open.next_sibling() else { return };
+    if !matches!(first.data.borrow().value, NodeValue::Paragraph) {
+        return;
+    }
+    let Some(link) = first.first_child().filter(|l| l.next_sibling().is_none()) else { return };
+    let url = match &link.data.borrow().value {
+        NodeValue::Link(l) => l.url.clone(),
+        _ => return,
+    };
+    let Some(host) = reqwest::Url::parse(&url).ok().filter(|u| matches!(u.scheme(), "http" | "https")).and_then(|u| u.host_str().map(String::from)) else {
+        return;
+    };
+    let mut parts = vec![first];
+    let mut description = String::new();
+    let mut next = first.next_sibling();
+    loop {
+        let Some(node) = next else { return };
+        next = node.next_sibling();
+        parts.push(node);
+        match &node.data.borrow().value {
+            NodeValue::Paragraph => {
+                if !description.is_empty() {
+                    description.push(' ');
+                }
+                collect_text(node, &mut description);
+            }
+            NodeValue::HtmlBlock(b) if b.literal.trim() == "</div>" => break,
+            _ => return,
+        }
+    }
+    let mut title = String::new();
+    collect_text(link, &mut title);
+    let start = open.data.borrow().sourcepos.start;
+    let mut html = format!("<div class=\"nd-bookmark\" data-sourcepos=\"{0}:1-{0}:1\"><a class=\"nd-bookmark-card\" href=\"", start.line);
+    push_escaped(&mut html, &url);
+    html.push_str("\"><span class=\"nd-bookmark-title\">");
+    push_escaped(&mut html, if title.trim().is_empty() { &url } else { &title });
+    html.push_str("</span>");
+    if !description.trim().is_empty() {
+        html.push_str("<span class=\"nd-bookmark-desc\">");
+        push_escaped(&mut html, &description);
+        html.push_str("</span>");
+    }
+    html.push_str("<span class=\"nd-bookmark-host\">");
+    push_escaped(&mut html, &host);
+    html.push_str("</span></a></div>\n");
+    open.insert_before(block(html, start));
+    open.detach();
+    parts.into_iter().for_each(|p| p.detach());
 }
 
 /// Everything in a note that runs, or is fetched or pulled in, when the note is shown.
@@ -304,10 +482,11 @@ pub fn adds_active_content(old: &str, new: &str) -> bool {
 
 /// Render Markdown and, from the same parse, its outline and word statistics.
 pub fn render_full(text: &str) -> Rendered {
-    render_with(text, &options(), true)
+    render_with(text, &options(), true, false)
 }
 
-fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
+/// `live_blocks`: for a preview frame. `copy`: see `render_copy`. Neither: `render_inert`.
+fn render_with(text: &str, o: &Options, live_blocks: bool, copy: bool) -> Rendered {
     let adapter = SyntectAdapter;
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
@@ -331,7 +510,7 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
     let arena = Arena::new();
     let root = parse_document(&arena, source, o);
     let mut tags = Vec::new();
-    if !live_blocks {
+    if !live_blocks && !copy {
         for node in root.descendants() {
             let mut data = node.data.borrow_mut();
             let tag = match &data.value {
@@ -343,6 +522,11 @@ fn render_with(text: &str, o: &Options, live_blocks: bool) -> Rendered {
             tags.push(tag);
         }
     }
+    if copy {
+        neuter(root);
+    }
+    // For the app's page without a sandbox (`render_inert`) buttons and bookmarks stay source.
+    draw_blocks(&arena, root, live_blocks || copy);
     enrich(&arena, root);
 
     // comrak anchorizes every heading in document order; doing the same with a fresh
@@ -620,6 +804,17 @@ fn enrich<'a>(arena: &'a Arena<AstNode<'a>>, root: &'a AstNode<'a>) {
                 push_escaped(&mut target, &link.url);
                 let open = format!("<a class=\"nd-wikilink\" href=\"#\" data-wikilink=\"{target}\">");
                 node.insert_before(make(NodeValue::HtmlInline(open), start));
+                // `[[Note#^id]]` without a label shows the name of the note only.
+                if let Some(child) = node.first_child() {
+                    if let NodeValue::Text(t) = &mut child.data.borrow_mut().value {
+                        if let Some(at) = t.find("#^").filter(|_| *t == link.url) {
+                            t.truncate(at);
+                            if t.is_empty() {
+                                t.push_str("block");
+                            }
+                        }
+                    }
+                }
                 for c in node.children().collect::<Vec<_>>() {
                     node.insert_before(c);
                 }
@@ -756,7 +951,7 @@ pub fn word_stats(text: &str, markdown: bool) -> WordStats {
     WordStats { words, chars, reading_mins }
 }
 
-fn strip_front_matter(text: &str) -> &str {
+pub(crate) fn strip_front_matter(text: &str) -> &str {
     let rest = text.strip_prefix("---\r\n").or_else(|| text.strip_prefix("---\n"));
     let Some(rest) = rest else { return text };
     let mut pos = 0;
@@ -1009,6 +1204,29 @@ summary { cursor: pointer; }
 .nd-media video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
 .nd-media audio { display: block; width: 420px; max-width: 100%; }
 .nd-file-info { display: block; padding: .5em .8em; font-size: .9em; color: var(--muted); cursor: pointer; }
+.nd-flash { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 4px; transition: background .3s ease; }
+.nd-button-block { margin: 1em 0; }
+.nd-button { display: inline-block; padding: .3em .9em; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); background: var(--code); font-weight: 600; cursor: default; }
+.nd-bookmark { margin: 1em 0; }
+a.nd-bookmark-card { display: block; padding: .7em 1em; border: 1px solid var(--border); border-radius: 8px; color: inherit; text-decoration: none; }
+a.nd-bookmark-card:hover { background: var(--code); }
+.nd-bookmark-card > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.nd-bookmark-title { font-weight: 600; }
+.nd-bookmark-desc { font-size: .9em; color: var(--muted); margin-top: .2em; }
+.nd-bookmark-host { font-size: .82em; color: var(--muted); margin-top: .35em; }
+/* A copy of a block of another note (`![[Note#^id]]`). */
+.nd-synced { display: block; position: relative; border: 1px solid transparent; border-radius: 6px; padding: 0 .5em; margin: .6em -.5em; }
+.nd-synced:hover, .nd-synced:focus-within { border-color: var(--border); }
+.nd-synced-body .nd-synced { margin: 0; padding: 0; border: 0; }
+.nd-embed-missing { color: var(--muted); font-style: italic; }
+.nd-synced-body > :first-child { margin-top: .2em; }
+.nd-synced-body > :last-child { margin-bottom: .2em; }
+.nd-synced-bar { position: absolute; top: -.8em; right: .5em; font-size: .78em; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 0 .5em; opacity: 0; }
+.nd-synced:hover .nd-synced-bar, .nd-synced:focus-within .nd-synced-bar { opacity: 1; }
+@media print {
+  .nd-button-block, .nd-synced-bar { display: none; }
+  .nd-synced:hover { border-color: transparent; }
+}
 /* Columns stand side by side, and one below another where the page is narrow. */
 div.nd-columns { display: flex; align-items: flex-start; gap: 2em; margin: 1em 0; }
 div.nd-column { flex: 1 1 0; min-width: 0; }
@@ -1332,26 +1550,66 @@ mod tests {
             "- [ ] ==pay== rent ^gt-ab12cd",
             "> - [ ] pay rent 📅 2026-01-02 ^gt-ab12cd",
             "- [ ] ^gt-ab12cd",
+            // Block ids in general are not shown either.
+            "pay rent ^gt-ab12cd",
+            "- pay rent ^gt-ab12cd",
+            "- [ ] pay rent ^gt-AB12CD",
+            "- [ ] pay rent ^mine-12",
+            "- [ ] first rent\n  second ^gt-ab12cd",
         ] {
             let html = render(md);
-            assert!(!html.contains("ab12cd"), "{md:?}: {html}");
+            assert!(!html.to_lowercase().contains("ab12cd") && !html.contains("mine-12"), "{md:?}: {html}");
             assert!(md.contains("rent") == html.contains("rent"), "{md:?}: {html}");
         }
         for md in [
-            "pay rent ^gt-ab12cd",
-            "- pay rent ^gt-ab12cd",
             "- [ ] `pay rent ^gt-ab12cd`",
             "```\n- [ ] pay rent ^gt-ab12cd\n```",
             "- [ ] pay ^gt-ab12cd rent",
-            "- [ ] pay rent ^gt-AB12CD",
-            "- [ ] pay rent ^mine-12",
             "- [ ] pay rent^gt-ab12cd",
-            "- [ ] first\n  second ^gt-ab12cd",
         ] {
             let html = render(md);
             assert!(html.to_lowercase().contains("12"), "{md:?}: {html}");
         }
         assert!(!render_inert("- [ ] a ^gt-ab12cd").contains("ab12cd"));
+    }
+
+    #[test]
+    fn block_ids_buttons_and_bookmarks_are_drawn() {
+        let html = render("# T ^h1\n\ntext **b** ^p1\n\n| a |\n|---|\n\n^t1\n\n[[Note#^abc]] and ![[Note#^abc]] x^2\n");
+        for gone in ["^h1", "^p1", "^t1"] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
+        assert!(html.contains("data-wikilink=\"Note#^abc\">Note</a>") && html.contains("data-embed=\"Note#^abc\"") && html.contains("id=\"t\""), "{html}");
+
+        let button = "```nd-button\nlabel: Add <b>\nicon: \u{2705}\n---\n<script>x</script>\n```";
+        let html = render(button);
+        assert!(html.contains("<span class=\"nd-button\" aria-disabled=\"true\">\u{2705} Add &lt;b&gt;</span>") && !html.contains("script"), "{html}");
+        assert!(render("```nd-button\nlabel: a\n```").contains("<pre"), "a broken button is source");
+        assert!(!adds_active_content("", button));
+
+        let mark = "<div class=\"nd-bookmark\">\n\n[A \\!\\[\\[secret\\]\\] \\<b\\>](https://example.com/a%28b%29)\n\nDesc \\=\\=no\\=\\= \\#tag\n\n</div>\n";
+        let html = render(mark);
+        assert!(html.contains("<a class=\"nd-bookmark-card\" href=\"https://example.com/a%28b%29\">"), "{html}");
+        assert!(html.contains("A ![[secret]] &lt;b&gt;") && html.contains("Desc ==no== #tag") && html.contains(">example.com</span>"), "{html}");
+        assert!(!html.contains("data-embed") && !html.contains("<mark"), "{html}");
+        assert!(!adds_active_content("", mark));
+        assert!(crate::indexer::extract_markdown_links_and_tags("n.md", mark).1.is_empty());
+        // Only a web address makes a card, and the app's page without a sandbox keeps the source.
+        assert!(!render(&mark.replace("https://example.com/a%28b%29", "javascript:x")).contains("nd-bookmark-card"));
+        assert!(render_inert(mark).contains("<div class=\"nd-bookmark\">"));
+        assert!(render_copy(mark).contains("nd-bookmark-card"));
+    }
+
+    #[test]
+    fn a_copy_for_the_app_page_runs_nothing() {
+        let md = "<img src=x onerror=alert(1)>\n\nan <script>a</script> <u>u</u> [l](JavaScript:alert(1)) ![i](data:text/html,x) ==m== - [ ]\n\n- [x] done\n\n> [!NOTE]\n> c\n\n<iframe src=x></iframe>\n\n```html-live\n<script>\n```\n\n$x$ [[W]]\n";
+        let html = render_copy(md);
+        for no in ["<script", "<img src=x", "<iframe", "javascript:", "JavaScript:", "data:text", "onerror=\"", "data-nd-html-live"] {
+            assert!(!html.contains(no), "{no}: {html}");
+        }
+        for yes in ["<u>u</u>", "<mark>m</mark>", "nd-callout", "type=\"checkbox\"", "data-math-style", "data-wikilink=\"W\""] {
+            assert!(html.contains(yes), "{yes}: {html}");
+        }
     }
 
     #[test]

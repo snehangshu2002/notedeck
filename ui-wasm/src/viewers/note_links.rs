@@ -2,7 +2,7 @@
 //! tasks and keep pasted pictures. Shared by the rendered view and the editor.
 
 use leptos::prelude::*;
-use notedeck_types::{EmbedContent, ImageImport};
+use notedeck_types::{BlockItem, BookmarkInfo, EmbedContent, ImageImport, SyncedBlock};
 use wasm_bindgen_futures::spawn_local;
 
 use super::text_util::{read_text, render_md};
@@ -21,6 +21,84 @@ fn is_url(target: &str) -> bool {
     ["http://", "https://", "mailto:", "tel:"].iter().any(|s| t.starts_with(s))
 }
 
+/// Whether `[[target]]` names a block, `Note#^id`.
+fn names_block(target: &str) -> bool {
+    target.split('|').next().unwrap_or(target).split_once("#^").is_some_and(|(_, id)| notedeck_types::page::is_block_id(id.trim()))
+}
+
+async fn synced_block(root: u32, from: &str, target: &str) -> Result<SyncedBlock, String> {
+    invoke("synced_block", &serde_json::json!({ "root": root, "from": from, "target": target })).await
+}
+
+/// Open the note a block is in, at the block, which is marked for a moment. `edit`: in the
+/// editor, or in the same mode as now.
+async fn show_block(store: Store, root: u32, from: &str, target: &str, edit: bool) {
+    let block = match synced_block(root, from, target).await {
+        Ok(block) => block,
+        Err(e) => return toast_err(e),
+    };
+    if block.path.is_empty() {
+        return toast_err(block.error.unwrap_or_default());
+    }
+    let edit = edit || store.edit.get_untracked();
+    let same = store.current_target().is_some_and(|t| t.root == root && t.path == block.path) && store.edit.get_untracked() == edit;
+    if !same {
+        store.open_entry(root, &block.path, Some(edit)).await;
+    }
+    if let Some(e) = block.error {
+        return toast_err(e);
+    }
+    // The viewer of the note takes a moment to be there.
+    for _ in 0..100 {
+        if store.is_current(root, &block.path) {
+            if let Some(go) = store.viewer.get_value().and_then(|a| a.goto_line) {
+                go(block.line);
+                return;
+            }
+        }
+        sleep(50).await;
+    }
+}
+
+/// "Edit original" of a synced block.
+pub fn open_original(store: Store, root: u32, from: String, target: String) {
+    spawn_local(async move { show_block(store, root, &from, &target, true).await });
+}
+
+/// What synced blocks and bookmarks of the editor of `note` ask for.
+pub async fn ask_app(store: Store, root: u32, note: String, what: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let json = |v: serde_json::Result<serde_json::Value>| v.map_err(|e| e.to_string());
+    match what.as_str() {
+        "synced" => json(serde_json::to_value(synced_block(root, &note, &text("target")).await?)),
+        "edit-original" => {
+            open_original(store, root, note, text("target"));
+            Ok(serde_json::Value::Null)
+        }
+        "blocks" => {
+            let list: Vec<BlockItem> = invoke("list_blocks", &serde_json::json!({ "root": root, "path": text("path") })).await?;
+            json(serde_json::to_value(list))
+        }
+        "block-id" => {
+            let id: String = invoke("give_block_id", &serde_json::json!({ "root": root, "path": text("path"), "line": args.get("line"), "text": text("text") })).await?;
+            Ok(id.into())
+        }
+        "block-copies" => {
+            let count: u32 = invoke("block_copies", &serde_json::json!({ "root": root, "path": note, "id": text("id") })).await?;
+            Ok(count.into())
+        }
+        "bookmark" => {
+            let info: BookmarkInfo = invoke("fetch_bookmark", &serde_json::json!({ "url": text("url") })).await?;
+            json(serde_json::to_value(info))
+        }
+        "notice" => {
+            toast(text("text"), "info");
+            Ok(serde_json::Value::Null)
+        }
+        _ => Err("Unknown request".into()),
+    }
+}
+
 /// Follow a link of the note `from`: a web address, `[[wikilink]]` target or relative path.
 pub fn open_link(store: Store, root: u32, from: String, target: String) {
     spawn_local(async move {
@@ -29,6 +107,9 @@ pub fn open_link(store: Store, root: u32, from: String, target: String) {
                 toast_err(e);
             }
             return;
+        }
+        if names_block(&target) {
+            return show_block(store, root, &from, &target, false).await;
         }
         match find_target(store, root, &from, &target).await {
             Some((path, page)) => {
@@ -132,7 +213,10 @@ fn missing(text: &str) -> String {
 
 /// Markup for `![[target]]`. `in_app`: for the editor, which is part of the app's own page and
 /// so must never get HTML out of a note (it shows the note's text instead).
-pub async fn embed_html(root: u32, raw: &str, in_app: bool) -> String {
+pub async fn embed_html(root: u32, from: &str, raw: &str, in_app: bool) -> String {
+    if names_block(raw) {
+        return synced_html(root, from, raw, in_app).await;
+    }
     let (target, fragment) = match raw.split_once('#') {
         Some((t, f)) => (t.trim(), Some(f.trim()).filter(|f| !f.is_empty())),
         None => (raw.trim(), None),
@@ -179,6 +263,27 @@ pub async fn embed_html(root: u32, raw: &str, in_app: bool) -> String {
         r#"<span class="nd-embed-card"><header title="Open {}">{}</header>{body}</span>"#,
         esc(&ec.target),
         esc(&title)
+    )
+}
+
+/// A copy of a block: drawn for the rendered note; in the editor of a normal note, which may
+/// not hold HTML from a file, its Markdown.
+async fn synced_html(root: u32, from: &str, target: &str, in_app: bool) -> String {
+    let block = match synced_block(root, from, target).await {
+        Ok(block) => block,
+        Err(e) => return missing(&e),
+    };
+    if in_app {
+        let shown = match &block.error {
+            Some(e) => missing(e),
+            None => format!("<pre>{}</pre>", esc(&block.markdown)),
+        };
+        return format!(r#"<span class="nd-embed-card"><header title="Open the original">{}</header>{shown}</span>"#, esc(target));
+    }
+    format!(
+        r##"<div class="nd-synced-body">{}</div><span class="nd-synced-bar"><a href="#" data-edit-original="{}">Edit original</a></span>"##,
+        block.html,
+        esc(target)
     )
 }
 

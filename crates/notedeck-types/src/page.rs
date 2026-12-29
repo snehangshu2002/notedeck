@@ -101,7 +101,7 @@ fn color_classes(value: &str) -> bool {
 /// `<div class="nd-columns">`, `<div class="nd-tabs">` and `<div class="nd-column">`, the last
 /// also with a width, `nd-column nd-w-40`: 10 to 95 in steps of five.
 fn layout_classes(value: &str) -> bool {
-    if matches!(value, "nd-columns" | "nd-column" | "nd-tabs") {
+    if matches!(value, "nd-columns" | "nd-column" | "nd-tabs" | "nd-bookmark") {
         return true;
     }
     value.strip_prefix("nd-column nd-w-").is_some_and(|n| {
@@ -254,6 +254,133 @@ pub fn strip_format_tags(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+// ---------------------------------------------------------------- block ids
+
+/// A web bookmark is this tag, a link, an optional description and `</div>`.
+pub const BOOKMARK: &str = "<div class=\"nd-bookmark\">";
+
+/// Whether `id` is a block id as Obsidian writes them: letters, digits and `-`.
+pub fn is_block_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A line that ends with ` ^id`: the text before it and the id. A line that is only `^id` gives
+/// an empty text.
+pub fn split_block_id(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_end();
+    let at = line.rfind('^')?;
+    let (before, id) = (&line[..at], &line[at + 1..]);
+    if !is_block_id(id) || !(before.is_empty() || before.ends_with([' ', '\t'])) {
+        return None;
+    }
+    Some((before.trim_end(), id))
+}
+
+/// The line without `#^id` in its `[[links]]`.
+fn strip_link_ids(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find("[[") {
+        let Some(end) = rest[open + 2..].find("]]").map(|e| open + 2 + e) else { break };
+        let inner = &rest[open + 2..end];
+        let (target, label) = inner.find('|').map_or((inner, ""), |i| inner.split_at(i));
+        let target = match target.split_once("#^") {
+            Some((name, id)) if is_block_id(id.trim()) => name,
+            _ => target,
+        };
+        out.push_str(&rest[..open + 2]);
+        out.push_str(target);
+        out.push_str(label);
+        out.push_str("]]");
+        rest = &rest[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A note without its block ids, for search and snippets. Code stays as it is, and no line is
+/// added or removed. The `^gt-…` ids of tasks linked to Google stay: the sync finds a moved
+/// task by searching for its id.
+pub fn strip_block_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    strip_ids(text, true)
+}
+
+/// Without the ids of the blocks in it; the `#^id` of its links stay. For the text of a copy.
+pub fn strip_own_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    strip_ids(text, false)
+}
+
+fn strip_ids(text: &str, links: bool) -> std::borrow::Cow<'_, str> {
+    if !text.contains('^') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<(char, usize)> = None;
+    for whole in text.split_inclusive('\n') {
+        let line = whole.trim_end_matches(['\r', '\n']);
+        let ending = &whole[line.len()..];
+        let start = line.trim_start_matches([' ', '\t', '>']);
+        let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |m| start.chars().take_while(|c| *c == m).count());
+        if let Some((c, len)) = fence {
+            if mark == Some(c) && run >= len && start[run..].trim().is_empty() {
+                fence = None;
+            }
+            out.push_str(whole);
+            continue;
+        }
+        if run >= 3 && (mark == Some('~') || !start[run..].contains('`')) {
+            fence = Some((mark.unwrap_or('`'), run));
+            out.push_str(whole);
+            continue;
+        }
+        let line = if links { strip_link_ids(line) } else { line.to_string() };
+        let kept = split_block_id(&line).filter(|(_, id)| !(links && id.starts_with("gt-")));
+        out.push_str(kept.map_or(line.as_str(), |(text, _)| text));
+        out.push_str(ending);
+    }
+    out.into()
+}
+
+// ---------------------------------------------------------------- buttons
+
+/// The info string of the fence a button is saved as.
+pub const BUTTON_INFO: &str = "nd-button";
+
+/// A button: what it says and the Markdown a click inserts. It never runs anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Button {
+    pub label: String,
+    pub icon: String,
+    /// `below` (the default), `above` or `end`.
+    pub insert: String,
+    pub body: String,
+}
+
+/// What is inside an `nd-button` fence; None when it is not a button, so that it shows as source.
+/// The editor's rules are `editor/src/buttons.js`.
+pub fn parse_button(literal: &str) -> Option<Button> {
+    let mut button = Button { label: String::new(), icon: String::new(), insert: "below".into(), body: String::new() };
+    let mut lines = literal.split('\n').map(|l| l.trim_end_matches('\r'));
+    let mut separated = false;
+    for line in lines.by_ref() {
+        if line.trim_end() == "---" {
+            separated = true;
+            break;
+        }
+        let (key, value) = line.split_once(':')?;
+        let value = value.trim();
+        match key.trim() {
+            "label" => button.label = value.into(),
+            "icon" => button.icon = value.into(),
+            "insert" if matches!(value, "below" | "above" | "end") => button.insert = value.into(),
+            _ => return None,
+        }
+    }
+    button.body = lines.collect::<Vec<_>>().join("\n").trim_end().to_string();
+    (separated && !button.label.is_empty() && !button.body.trim().is_empty()).then_some(button)
+}
+
 /// The names shown by a breadcrumb: the folder, the folders in it and the note.
 pub fn crumbs(folder: &str, path: &str) -> Vec<String> {
     let mut parts: Vec<String> = path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
@@ -387,6 +514,40 @@ mod tests {
             assert_eq!(s(same), same, "{same:?}");
         }
         assert_eq!(s("<span class=\"nd-c-red\"><span lang=\"de\">x</span></span>"), "<span lang=\"de\">x</span>");
+    }
+
+    #[test]
+    fn block_ids_are_read_and_left_out_of_search() {
+        assert_eq!(split_block_id("text ^abc123"), Some(("text", "abc123")));
+        assert_eq!(split_block_id("- [ ] a ^My-Id  "), Some(("- [ ] a", "My-Id")));
+        assert_eq!(split_block_id("^x1"), Some(("", "x1")));
+        for no in ["x^2", "a ^b c", "a ^", "a ^b_c", "plain"] {
+            assert_eq!(split_block_id(no), None, "{no}");
+        }
+        let s = |t: &str| strip_block_ids(t).into_owned();
+        assert_eq!(s("one ^abc\r\n\n| a |\n|---|\n\n^def\n![[n#^abc]] [[n#^abc|label]] [[n#Head]]\n"), "one\r\n\n| a |\n|---|\n\n\n![[n]] [[n|label]] [[n#Head]]\n");
+        for same in ["```\nx ^abc\n```\n", "2^10 and x^y", "`a ^b`", "- [ ] pay ^gt-abc123"] {
+            assert_eq!(s(same), same, "{same:?}");
+        }
+    }
+
+    #[test]
+    fn buttons_are_parsed_strictly() {
+        let button = parse_button("label: Add task\nicon: \u{2705}\n---\n- [ ] {{cursor}}\n").unwrap();
+        assert_eq!((button.label.as_str(), button.icon.as_str(), button.insert.as_str(), button.body.as_str()), ("Add task", "\u{2705}", "below", "- [ ] {{cursor}}"));
+        assert_eq!(parse_button("label: a\ninsert: end\n---\nx\n```js\n1\n```").unwrap().insert, "end");
+        for broken in ["", "label: a", "label: a\n---\n", "---\nx", "label: \n---\nx", "label: a\nrun: calc\n---\nx", "label: a\ninsert: left\n---\nx"] {
+            assert_eq!(parse_button(broken), None, "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn the_tag_of_a_bookmark_is_exact() {
+        assert!(is_format_tag(BOOKMARK));
+        for no in ["<div class=\"nd-bookmark\" onclick=\"x()\">", "<div class=\"nd-bookmark x\">", "<div class='nd-bookmark'>", "<span class=\"nd-bookmark\">"] {
+            assert!(!is_format_tag(no), "{no}");
+        }
+        assert_eq!(strip_format_tags(&format!("{BOOKMARK}\n\n[T](https://e.com/)\n\n</div>")), "\n\n[T](https://e.com/)\n\n");
     }
 
     #[test]

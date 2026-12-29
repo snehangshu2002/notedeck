@@ -167,6 +167,14 @@ export class EditorCore {
     this.handle?.setCrumbs(Array.from(names ?? []));
   }
 
+  setNote(path) {
+    this.handle?.setNote(path);
+  }
+
+  refreshSynced() {
+    this.handle?.refreshSynced();
+  }
+
   setBaseUrl(url) {
     this.handle?.setBaseUrl(url);
   }

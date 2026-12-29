@@ -1,6 +1,8 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod blocks;
+mod bookmark;
 mod capture;
 mod clipboard;
 mod bulk;
@@ -201,6 +203,11 @@ fn main() {
         commands::create_note,
         commands::create_subpage,
         commands::index_note,
+        blocks::synced_block,
+        blocks::list_blocks,
+        blocks::give_block_id,
+        blocks::block_copies,
+        bookmark::fetch_bookmark,
         commands::pick_attachments,
         commands::rename_entry,
         commands::move_entry,

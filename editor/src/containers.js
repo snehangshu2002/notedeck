@@ -22,6 +22,7 @@
 
 import { ChangeSet, Text } from '@codemirror/state';
 import { codeRanges } from './formats.js';
+import { withoutIds } from './blockids.js';
 
 export const OPEN_COLUMNS = '<div class="nd-columns">';
 export const OPEN_TABS = '<div class="nd-tabs">';
@@ -365,7 +366,9 @@ export function movePane(doc, block, index, to) {
 
 export function duplicatePane(doc, block, index) {
   const pane = block.panes[index];
-  return addPane(doc, block, index + 1, doc.sliceString(pane.from, pane.to), { name: pane.name, width: pane.width });
+  // The copy gets no ids: one names one block.
+  const text = withoutIds(doc.sliceString(pane.from, pane.to).split('\n')).join('\n');
+  return addPane(doc, block, index + 1, text, { name: pane.name, width: pane.width });
 }
 
 /** The tags of the columns rewritten with `widths` (null: share what is left). */

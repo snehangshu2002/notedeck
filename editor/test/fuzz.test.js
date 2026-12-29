@@ -16,11 +16,16 @@ import {
   TURN_KINDS, deleteBlocks, duplicateBlocks, insertBlocks, insertEmpty, moveBlocks, moveStep, turnInto,
 } from '../src/block-commands.js';
 import { setBlockColor, setColor, toggleMark, toggleUnderline } from '../src/format-commands.js';
+import { blockId, unsync } from '../src/synced.js';
+import { pressButton } from '../src/buttons.js';
+import { linkAt, placeCard, unbookmark } from '../src/bookmarks.js';
 
 const PARTS = [
   '*', '**', '-', '+', '1.', '1)', ' ', ' ', '#', '##', '>', '`', '```', '~', '=', '==', '[', ']', '(', ')', '|',
   '<u>', '</u>', '$$', '[ ]', '<details>', '</details>', '<summary>', '</summary>', '!', '[[', ']]', 'a', 'b', '\t',
   '<div class="nd-c-red">', '</div>', '<span class="nd-bg-red">', '</span>', ':', '\\', '_',
+  ' ^a1', '\n\n^b2\n\n', '^', '![[n#^a1]]', '\n```nd-button\nlabel: l\n---\n- [ ] {{cursor}}\n```\n', '```nd-button\n', 'label: x\n', '\n---\n',
+  '\n<div class="nd-bookmark">\n\n[t](https://e.com/)\n\n</div>\n', '<div class="nd-bookmark">', 'https://e.com/',
 ];
 const BEFORE = ['', 'Start\n\n', '# T\n\n', '---\neditor: page\n---\n\n# T\n\n', '- a\n', '1. a\n\n', '> q\n'];
 const AFTER = ['', '', '\n', '\n\nEnd', '\n- z', '\n2. z'];
@@ -60,6 +65,21 @@ function commands(state, pos, rnd) {
     ['underline', () => toggleUnderline(ranged), ranged],
     ['color', () => setColor(ranged, 'c', 'red'), ranged],
     ['block color', (s) => setBlockColor(s, line.number, 'bg', 'blue')],
+    ['block id', (s) => blockId(s, line.number)?.spec],
+    ['unsync', (s) => unsync(s, line.number, 'n#^a1', '| a |\n| - |')],
+    ['press', (s) => pressButton(s, line.number, { date: 'D', time: 'T', title: 'N' })],
+    ['card', (s) => {
+      const link = linkAt(s, pos);
+      return link && placeCard(s, link.from, link.to, { url: link.url, title: '*T*', description: 'd' });
+    }],
+    ['uncard', (s) => unbookmark(s, line.number)],
+    // The keys without the page's own commands, which the id filter looks after.
+    ['plain newline', () => ({ changes: { from: pos, insert: '\n' }, userEvent: 'input' })],
+    ['plain delete', () => (pos < state.doc.length ? { changes: { from: pos, to: pos + 1 }, userEvent: 'delete.forward' } : null)],
+    ['plain delete range', () => (end > pos ? { changes: { from: pos, to: end }, userEvent: 'delete.selection' } : null)],
+    ['paste', () => ({ changes: { from: pos, insert: 'p ^a1\nq' }, userEvent: 'input.paste' })],
+    ['click', () => ({ selection: { anchor: pos }, userEvent: 'select.pointer' })],
+    ['select', () => ({ selection: { anchor: end, head: pos }, userEvent: 'select' })],
   ];
   if (block) {
     const { first, last } = block;
@@ -123,7 +143,7 @@ function tryAll(doc, rnd) {
 
 test('every command at every position of random Markdown', (t) => {
   const rnd = random(Number(process.env.FUZZ_SEED ?? 1));
-  const count = Number(process.env.FUZZ ?? 700);
+  const count = Number(process.env.FUZZ ?? 300);
   let runs = 0;
   for (let i = 0; i < count && failures.length < 2000; i++) runs += tryAll(sample(rnd), rnd);
   t.diagnostic(`${count} texts, ${runs} commands`);

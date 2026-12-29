@@ -77,7 +77,7 @@ export function moveAcross(note, source, from, range, target, targetFrom, before
   if (!removal) return null;
   const moved = textOf(source, range.first, range.last);
   const spec = target.doc.toString().trim()
-    ? insertBlocks(target, before === null ? target.doc.lines : before - 1, moved)
+    ? insertBlocks(target, before === null ? target.doc.lines : before - 1, moved, { moving: true })
     : { changes: { from: 0, to: target.doc.length, insert: moved } };
   if (!spec) return null;
   const out = intoNote(note.doc.length, from, source.changes(removal.changes));

@@ -129,14 +129,14 @@ fn extract_snippet(content: &str, raw_target: &str, fragment: Option<&str>, kind
                 lower.contains(&needle_l)
             };
             if matched {
-                return collapse_and_truncate(trimmed, &needle_l);
+                return collapse_and_truncate(&notedeck_types::page::strip_block_ids(trimmed), &needle_l);
             }
         }
     }
     if needle_with_frag.is_empty() {
         String::new()
     } else {
-        format!("[[{needle_with_frag}]]")
+        notedeck_types::page::strip_block_ids(&format!("[[{needle_with_frag}]]")).into_owned()
     }
 }
 
@@ -770,6 +770,24 @@ mod tests {
         let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
         indexer::index_root(root, &db, false);
         db
+    }
+
+    #[test]
+    fn a_renamed_or_moved_note_keeps_its_block_links() {
+        let root = temp_dir("rename-blocks");
+        fs::write(root.join("old.md"), "words ^abc123\n").unwrap();
+        fs::write(root.join("ref.md"), "![[old#^abc123]]\n\n[[old#^abc123|see]] ^own\n").unwrap();
+        let db = index_all(&root);
+        let mut conn = db.lock().unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::rename(root.join("old.md"), root.join("sub/new.md")).unwrap();
+        db::rename_path(&mut conn, "old.md", "sub/new.md").unwrap();
+        rewrite_links_on_rename(&mut conn, &root, "old.md", "sub/new.md", false, None).unwrap();
+        assert_eq!(fs::read_to_string(root.join("ref.md")).unwrap(), "![[new#^abc123]]\n\n[[new#^abc123|see]] ^own\n");
+        let found = get_backlinks(&conn, &root, "sub/new.md").unwrap();
+        assert!(found.iter().all(|b| !b.snippet.contains('^')), "{found:?}");
+        assert!(found.iter().any(|b| b.kind == "embed" && b.fragment.as_deref() == Some("^abc123")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

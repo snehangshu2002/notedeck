@@ -15,6 +15,9 @@ What changed in each version of NoteDeck, newest first.
 - **Columns:** `/2 columns` to `/5 columns`, or drag a block beside another. Widths are dragged, a narrow window stacks them, and each column is written in like the page.
 - **Tabs:** `/tabs`, with adding, renaming, reordering and deleting; in other programs they are toggles.
 - Columns and tabs in the reading view, print and HTML export; Word puts them one below another.
+- **Synced blocks:** show a block of one note in other pages (`![[Note#^id]]`, as in Obsidian), with **Edit original** and **Unsync**; **Copy link to block** and `[[Note#^id]]` links that go to the block, also in the reading view. Block ids are hidden in pages, the reading view and search.
+- **Buttons** that insert their saved Markdown with a click. They run nothing.
+- **Web bookmarks:** a card with a page's title and description. The website is visited only when you ask for the bookmark.
 - Fixed: errors when turning a lone `*` into another block, moving an empty numbered item up, and pressing `Delete` inside some half-typed formatting.
 - **Colour** in a block's menu, and **Edit source** for tables, toggles, math and diagrams.
 - What you type right after **New Page**, before the page is there, is no longer lost.

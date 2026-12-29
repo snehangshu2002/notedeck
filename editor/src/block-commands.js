@@ -15,6 +15,7 @@ import { GFM } from '@lezer/markdown';
 import { blockInfo, itemInfo, titleLineNumber } from './page-mode.js';
 import { colorWrappers } from './formats.js';
 import { toggleAt, toggleOpening } from './toggles.js';
+import { noteIds, splitId, withoutIds } from './blockids.js';
 import { blockOfLine, firstBodyLine, isVerbatim, nextText, prevText, sibling, wholeBlocks } from './blocks.js';
 
 /** Marks a command on blocks, which co-editing must keep as an undo step of its own too. */
@@ -323,8 +324,12 @@ const unclosedFence = (state, n) => {
   const open = /^\s*(`{3,}|~{3,})/.exec(state.doc.line(block.first).text);
   if (!open) return false;
   const close = new RegExp(`^\\s*${open[1][0]}{${open[1].length},}\\s*$`);
-  return block.first === block.last || !close.test(state.doc.line(block.last).text);
+  const last = lastLine(state, block);
+  return block.first === last || !close.test(state.doc.line(last).text);
 };
+
+/** The last line of a block that is not the line of its id. */
+const lastLine = (state, block) => (block.mark ? prevText(state, block.mark - 1) : block.last);
 
 function spec(state, lines, touched, userEvent, at, count) {
   renumber(state, lines, touched);
@@ -470,7 +475,15 @@ export function duplicateBlocks(state, first, last) {
     || unclosedFence(state, lastTextLine(state.doc, range.last))) return null;
   const lines = linesOf(state);
   const tail = lastTextLine(state.doc, range.last);
-  const block = lines.slice(range.first - 1, tail).map((l) => ({ ...l, src: null }));
+  // The copy gets no ids: one names one block.
+  const block = [];
+  for (const line of lines.slice(range.first - 1, tail)) {
+    const found = !isVerbatim(state, line.origin) && splitId(line.text);
+    if (!found) block.push({ ...line, src: null });
+    else if (found.text.trim()) block.push({ ...line, text: found.text.trimEnd(), src: null });
+    else if (block.length && blank(block[block.length - 1])) block.pop();
+  }
+  if (!block.length) return null;
   block[0].kind = blockOfLine(state, range.first);
   block[block.length - 1].kind = blockOfLine(state, tail);
   const next = nextText(state.doc, tail + 1);
@@ -478,10 +491,17 @@ export function duplicateBlocks(state, first, last) {
   return spec(state, lines, new Set(block), 'input.block.duplicate', lines.indexOf(block[0]), block.length);
 }
 
-/** Put Markdown in as blocks of its own after line `last`. */
-export function insertBlocks(state, last, text) {
+/**
+ * Put Markdown in as blocks of its own after line `last`. Ids the note has already are dropped,
+ * unless the text is only `moving` from one place of the note to another.
+ */
+export function insertBlocks(state, last, text, { moving = false } = {}) {
   if (state.readOnly) return null;
-  const added = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+|\s+$/g, '');
+  const have = moving ? new Map() : noteIds(state.doc);
+  let added = withoutIds(text.replace(/\r\n?/g, '\n').split('\n'), (id) => have.has(id))
+    .join('\n').replace(/^(?:[ \t]*\n)+|\s+$/g, '');
+  // A list mark with nothing after it keeps its space.
+  if (/(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])(?: \[ \])?$/.test(added)) added += ' ';
   if (!added) return null;
   const block = added.split('\n').map((t) => ({ text: t, src: null, origin: null }));
   const item = (t) => {
@@ -594,6 +614,7 @@ const dedent = (text, width) => text.slice(Math.min(width, indentOf(text)));
 function contentOf(state, block) {
   const lines = [];
   for (let n = block.first; n <= block.last; n++) lines.push(state.doc.line(n).text);
+  lines.splice(0, lines.length, ...withoutIds(lines, (id) => id === idOf(state, block)));
   const head = lines[0];
   let nested = [];
   let body = lines;
@@ -662,8 +683,36 @@ function written(body, kind) {
   return body;
 }
 
-/** The new lines of one block. */
+/** The id of a block: on its own line under it, else at the end of its own text. */
+export function idOf(state, block) {
+  const { doc } = state;
+  if (block.mark) return splitId(doc.line(block.mark).text).id;
+  let at = block.type === 'heading' ? block.first : block.last;
+  if (block.type === 'item') {
+    at = block.first;
+    while (at < block.last && (blockOfLine(state, at + 1)?.depth ?? 0) <= block.depth && doc.line(at + 1).text.trim()) at++;
+  }
+  return isVerbatim(state, at) ? null : splitId(doc.line(at).text)?.id ?? null;
+}
+
+/** The new lines of one block, its id in the form of the new kind. */
 function turned(state, block, kind) {
+  const id = idOf(state, block);
+  const out = turnedText(state, block, kind);
+  if (!id || block.type === 'color' || (block.type === 'item' && isList(kind))) return out;
+  if (['quote', 'callout', 'code', 'toggle'].includes(kind)) return [...out, '', `^${id}`];
+  // Under the heading's line, or at the end of the text, before what is nested in an item.
+  let at = /^h\d$/.test(kind) ? 0 : out.length - 1;
+  if (isList(kind)) {
+    const gap = out.findIndex((t) => !t.trim());
+    if (gap > 0) at = gap - 1;
+  }
+  while (at > 0 && !out[at].trim()) at--;
+  out[at] = `${out[at].replace(/[ \t]+$/, '')} ^${id}`;
+  return out;
+}
+
+function turnedText(state, block, kind) {
   const lines = [];
   for (let n = block.first; n <= block.last; n++) lines.push(state.doc.line(n).text);
   if (block.type === 'color') return turnedInside(state, block, kind, lines);
