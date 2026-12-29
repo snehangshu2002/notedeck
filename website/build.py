@@ -165,7 +165,7 @@ SHARE_PICS = {
     "share-menu": "The menu of a folder, with the entry Share folder",
     "share-dialog": "The Share folder window with a repository address filled in and the button Share",
     "share-link": "The window Folder shared, with the link and the button Copy link",
-    "share-join-menu": "The menu of the library name, with the entry Join shared folder",
+    "share-join-menu": "The File menu, with the entry Join Shared Folder",
     "share-join": "The Join shared folder window with a link filled in and the button Choose place and join",
     "share-message": "A message that you both changed the same text, with a Choose button",
     "share-choose": "The window Choose what to keep, showing my text, their text and the choice Keep both",

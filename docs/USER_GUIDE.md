@@ -370,6 +370,8 @@ editor: page
 ---
 ```
 
+![A page with columns, a table, a tip and a toggle](screenshots/guide/page.png)
+
 **New Page** (top right, the **File** menu, **Home**, a folder's page or menu, or `Ctrl+K`) makes an
 `Untitled.md` file and puts the cursor in its title. When you leave the title (`Enter`, a click elsewhere
 or `Ctrl+S`), the file takes the title as its name. Characters that file names can't hold are left out,

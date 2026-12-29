@@ -95,10 +95,11 @@ can't be merged.
 
 1. **Offline by default.** NoteDeck must never load fonts, scripts or anything else from the
    network. Third-party code is vendored under `ui/vendor/` with its version and license noted in
-   the README. NoteDeck itself calls a web service for two things only, both from Rust: Google
+   the README. NoteDeck itself calls a web service for three things only, all from Rust: Google
    sync, which is optional (the UI never sees a token, and nothing is contacted until the user
-   connects), and the update check, which reads `latest.json` of the newest GitHub release, sends
-   nothing about the user, and can be turned off.
+   connects), the update check, which reads `latest.json` of the newest GitHub release, sends
+   nothing about the user, and can be turned off, and a web bookmark (`bookmark.rs`), which visits
+   the page once when the user asks for it.
 2. **Path safety.** Paths from the UI are always `(root, relative path)`. Turn them into
    filesystem paths only through `AppState::resolve` / `state::safe_join`, which reject `..`
    and symlinks that escape the library. Never `root.join(rel)` directly.
