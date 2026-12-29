@@ -10,7 +10,8 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > The pictures show the newest NoteDeck on Linux with an invented demo library. In the text, **bold** words are buttons or
 > menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
-> This guide describes NoteDeck 0.4.0. Older versions lack some of what it shows.
+> This guide describes the newest NoteDeck. Sections marked *New after 0.5.0* arrive with the next version: 0.5.0 and
+> older don't have them yet.
 
 ## Contents
 
@@ -20,8 +21,8 @@ This guide explains every feature, with pictures. You don't have to read it in o
 4. [Writing Markdown notes](#4-writing-markdown-notes)
    - [Pages](#pages)
 5. [Links, backlinks and the graph](#5-links-backlinks-and-the-graph), with the step-by-step guide [Build your first knowledge graph](#build-your-first-knowledge-graph)
-6. [Working with each file type](#6-working-with-each-file-type)
-7. [Notes, tags and favorites on any file](#7-notes-tags-and-favorites-on-any-file)
+6. [Working with each file type](#6-working-with-each-file-type), with [Canvas](#canvas)
+7. [Notes, tags and favorites on any file](#7-notes-tags-and-favorites-on-any-file), with [Flashcards](#flashcards) and [Voice recordings](#voice-recordings)
 8. [Search and commands](#8-search-and-commands)
 9. [Folders as a table or gallery](#9-folders-as-a-table-or-gallery)
 10. [Daily notes, templates and quick capture](#10-daily-notes-templates-and-quick-capture)
@@ -32,7 +33,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 15. [Keeping your work safe](#15-keeping-your-work-safe)
 16. [Source control with Git](#16-source-control-with-git)
 17. [Folders on another computer (SSH)](#17-folders-on-another-computer-ssh)
-18. [Settings](#18-settings), with [Updates](#updates)
+18. [Settings](#18-settings), with [AI assistant](#ai-assistant), [Web clipper](#web-clipper), [App lock](#app-lock) and [Updates](#updates)
 19. [Keyboard shortcuts](#19-keyboard-shortcuts)
 20. [Where your data is kept](#20-where-your-data-is-kept)
 21. [Problems and answers](#21-problems-and-answers)
@@ -48,7 +49,13 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | study a PDF and keep the key sentences | highlights and a companion note | [PDF](#pdf) |
 | show numbers from Excel in a note, always up to date | embeds | [Embeds](#embeds-show-part-of-a-file-inside-a-note) |
 | find a sentence when you forgot which file it is in | search | [Part 8](#8-search-and-commands) |
-| follow the status of many projects | the folder table | [Part 9](#9-folders-as-a-table-or-gallery) |
+| follow the status of many projects | the folder table or the board | [Part 9](#9-folders-as-a-table-or-gallery) |
+| plan with dates on a time line | the timeline | [Timeline](#timeline) |
+| draw a sketch or a diagram by hand | a canvas | [Canvas](#canvas) |
+| learn something by heart | flashcards | [Flashcards](#flashcards) |
+| search inside a scanned PDF | text recognition | [Scanned PDFs](#scanned-pdfs) |
+| save an article from the web | the web clipper | [Web clipper](#web-clipper) |
+| get a summary, or ask your notes a question | the AI assistant | [AI assistant](#ai-assistant) |
 | keep a diary or a work log | daily notes | [Part 10](#10-daily-notes-templates-and-quick-capture) |
 | write the same kind of note again and again | templates | [Templates](#templates) |
 | write down a thought in two seconds | quick capture | [Quick capture](#quick-capture) |
@@ -71,6 +78,9 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | Source control | [Git](https://git-scm.com) |
 | Google sync | a Google account, and in some builds your own client ID |
 | The first LaTeX document | the internet, once |
+| Text recognition in scanned PDFs | nothing on Windows; [Tesseract](https://tesseract-ocr.github.io) on Linux and Mac |
+| The AI assistant | an Anthropic API key, or a server such as [Ollama](https://ollama.com) |
+| The web clipper | Chrome, Edge or Firefox |
 
 ---
 
@@ -578,6 +588,26 @@ card shows the address.
   place). A deleted comment stays deleted. A version of NoteDeck without comments leaves them out of
   `meta.json` when it writes it; computers that have them put them back the next time they write.
 
+**Icon, cover and look of a page.** *New after 0.5.0.* Point at the space above the title:
+
+- **Add icon** picks an emoji. It also shows in the file list, the tabs and the search results.
+- **Add cover** puts a colour, a gradient or a picture of yours across the top. **Reposition** moves the picture.
+- **⋯ (Page settings)** has the font (**Sans**, **Serif** or **Mono**), **Small text**, **Full width** and **Lock page**.
+
+![The settings of a page, with an icon and a cover](screenshots/guide/page-settings.png)
+
+A **locked** page can be read, selected and copied, but not changed by accident. **Unlock** is at the top of the page.
+All of this is kept in the front matter, so it moves with the file: `icon`, `cover`, `font`, `small_text`,
+`full_width` and `locked`.
+
+**Code blocks** *New after 0.5.0.* Point at a code block for its buttons: choose the language, copy the code, wrap long lines, and under
+**⋯** show line numbers, duplicate or delete the block.
+
+![The buttons of a code block](screenshots/guide/code-block.png)
+
+**The marks at the right edge** *New after 0.5.0.* stand for the headings of a long note. Point at them to see the names, and click
+one to go there.
+
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
 normal note** switches it back. Only the line in the front matter changes. This is not offered for a file
 opened on its own, without its folder.
@@ -823,6 +853,7 @@ PDF, Word, Excel and other files can't contain such links themselves, but your n
 | Spreadsheets `.xls .ods` | ✔ | – |
 | Text and code (`.txt .json .py .rs .js` and more) | ✔ | ✔ |
 | PDF | ✔ | highlights |
+| Canvas `.canvas` | ✔ | ✔ |
 | Word `.docx`, PowerPoint `.pptx` | ✔ | – |
 | `.doc .odt .rtf .ppt .odp` | ✔ with LibreOffice installed | – |
 | Pictures | ✔ | – |
@@ -853,6 +884,28 @@ The text under a highlight stays dark and easy to read. On Linux you can pinch o
 add a comment or delete one. The PDF file itself is never changed.
 
 ![The list of highlights](screenshots/guide/pdf-highlights.png)
+
+### Scanned PDFs
+
+*New after 0.5.0.* **When you need it:** a PDF is only pictures of pages, so you can't select or find its words.
+
+1. Open the PDF. A bar says **Some pages are pictures without searchable text**.
+2. Choose the language if there is more than one, and press **Recognize text**.
+3. Wait: NoteDeck reads one page after another. **Stop** keeps the pages that are done; press the button again later
+   to go on from there.
+
+![The bar above a scanned PDF](screenshots/guide/pdf-recognize.png)
+
+Now you can select the text, highlight it, find it with `Ctrl+F`, and find the PDF with `Ctrl+K`.
+
+![A word found in the recognized text](screenshots/guide/pdf-recognized.png)
+
+- **Everything happens on your computer.** Nothing is sent anywhere, and the PDF itself is not changed.
+- **What reads the text:** Tesseract if it is installed, otherwise what Windows has built in. On Linux install it with
+  `sudo apt install tesseract-ocr`, on a Mac with `brew install tesseract`.
+- **More languages:** add a language in the Windows settings, or a Tesseract language package.
+- Handwriting and poor scans give mistakes. The result is kept in `.notedeck/ocr` and follows the file when you move it.
+- Not for PDFs in SSH folders or opened on their own, and not for files over 300 MB.
 
 ### Spreadsheets
 
@@ -1020,6 +1073,28 @@ Scroll through the slides. Charts and SmartArt are not drawn; if LibreOffice is 
 
 Zoom with `Ctrl` and the mouse wheel, and drag to move the picture. **Fit** fits it to the window.
 
+### Canvas
+
+*New after 0.5.0.* **When you need it:** you want to draw something: a plan, a diagram or an idea.
+
+Press **Canvas** in the bar at the bottom of the window. This makes a `.canvas` file in the open folder.
+
+![A garden plan drawn on a canvas](screenshots/guide/canvas.png)
+
+| Tool | Key | | Tool | Key |
+|---|---|---|---|---|
+| Select and move | `V` | | Line | `L` |
+| Move the view | `H`, or hold `Space` and drag | | Arrow | `A` |
+| Pen | `P` | | Text | `T` |
+| Highlighter | `M` | | Sticky note | `N` |
+| Rectangle | `R` | | Eraser | `E` |
+| Ellipse | `O` | | Delete what is selected | `Delete` |
+
+- Choose the colour, the line width and the background (dots, a grid or plain) at the top.
+- `Ctrl+Z` undoes, `Ctrl` with `+`, `-` or `0` zooms.
+- **SVG** and **PNG** save the drawing as a picture, and **Copy SVG** copies it.
+- Search finds the words in texts and sticky notes.
+
 ### Text and code
 
 ![A text file with coloured code](screenshots/guide/text.png)
@@ -1059,6 +1134,47 @@ finished text. The clock shows earlier versions.
 
 Press the star to add a file to **Favorites**. The star, the clock and the tag in the icon rail open these
 lists, also while the sidebar is hidden.
+
+### Flashcards
+
+*New after 0.5.0.* **When you need them:** you want to remember words, facts or formulas.
+
+**Write a card** in any Markdown note, on one line, with two colons between question and answer:
+
+```markdown
+What gas do plants release? :: Oxygen #biology
+```
+
+or on several lines:
+
+```markdown
+Q: What do plants need for photosynthesis?
+A: Light, water and carbon dioxide.
+```
+
+**Learn, step by step**
+
+1. Press **Cards** in the bar at the bottom of the window.
+2. Read the question, answer it in your head, and press **Show answer**.
+3. Say how well you knew it: **Again**, **Hard**, **Good** or **Easy**. The button shows when the card comes back.
+4. Go on until **All caught up!** appears. Come back tomorrow.
+
+![A flashcard with its answer](screenshots/guide/flashcards.png)
+
+Cards you know well come back after days, then weeks and months; cards you forget come back at once. Each folder at the top
+of your library is a deck. Your notes are never changed: the dates are kept in `.notedeck/flashcards.json`. If you change
+the text of a question, it counts as a new card.
+
+### Voice recordings
+
+*New after 0.5.0.* Open a note and press **Record** in the bar at the bottom. Speak, press **Stop**, listen to it, and press
+**Save & Insert into note**. The sound file goes into the `assets` folder beside the note (or where pasted pictures go), and
+a player appears in the note.
+
+![The window for recording](screenshots/guide/recorder.png)
+
+The first time, your system may ask whether NoteDeck may use the microphone. Nothing leaves your computer, and speech is not
+turned into text.
 
 ---
 
@@ -1152,20 +1268,71 @@ tags: [garden, science]
 
 ![A folder as cards](screenshots/guide/folder-gallery.png)
 
-**Board** puts the files in columns by one property, such as `status`. Drag a card to another column, or use the menu on
-the card, and the note's property changes. **Add column** makes a column for a new value, and **New** makes a page that
-already has the column's value. A locked page can't be moved.
+### Board
+
+*New after 0.5.0.* The board puts the files in columns by one property, such as `status`.
+
+![Projects on a board, grouped by status](screenshots/guide/folder-board.png)
+
+- **Drag a card** to another column, or use the menu on the card. The property in the note changes with it.
+- **Group by** chooses the property.
+- **Add column** makes a column for a new value, and **New** makes a page that already has the column's value.
+- A locked page, or a property with several values, can't be moved.
 
 **List** shows the same groups as short rows that fold.
 
-**Timeline** draws each file as a bar between two dates. Choose the properties for the start and the end, written like
-`2026-12-28`. Files without a date are listed below.
+![The same projects as a list](screenshots/guide/folder-list.png)
 
-**Chart** counts the files for each value of a property, or shows the sum or average of a number.
+### Timeline
 
-**Link tables together:** write a link in a property, such as `project: "[[Apollo]]"`. The table shows it as a button that
-opens the note. **Rollup** at the end of the title row adds a column with values from the linked notes, such as the sum of
-their `budget`.
+*New after 0.5.0.* Each file is a bar from one date to another. Choose the two properties under **Start** and **End**. Write dates like
+`2026-12-28`.
+
+![Projects on a timeline](screenshots/guide/folder-timeline.png)
+
+**Week**, **Month** and **Quarter** zoom, and **Today** goes to the red line. Files without a date are listed below.
+
+### Chart
+
+*New after 0.5.0.* A chart counts the files for each value of a property, or shows the sum or average of a number. It can be a bar, a line
+or a ring.
+
+![Hours for each status](screenshots/guide/folder-chart.png)
+
+### Calculate in a table
+
+*New after 0.5.0.* The last row of the table can calculate: point at it, press **Calculate** and choose sum, average, count and more.
+
+**Add a column that calculates**
+
+1. Press **Formula** at the end of the title row.
+2. Give it a name and write the formula with the names of your properties, such as `round(hours / 8, 1)`.
+3. Check the preview and press **Save**.
+
+![The window for a formula column](screenshots/guide/folder-formula.png)
+
+You can use `+ - * / %`, comparisons such as `>=`, `&&` and `||`, and `if`, `round`, `abs`, `min`, `max`, `concat`, `len`,
+`lower`, `upper` and `coalesce`. For a name with spaces or dashes write `prop("due-date")`.
+
+### Link tables together
+
+*New after 0.5.0.* Write a link in a property to connect a note to another one:
+
+```markdown
+---
+hours: 12
+goal: "[[Healthy garden]]"
+---
+```
+
+The table shows the link as a button that opens the note. **Rollup**, next to **Formula**, then adds a column with values
+from the linked notes, such as their `budget`.
+
+![A table with links, a formula, a rollup and totals](screenshots/guide/folder-rollup.png)
+
+In the picture, **Days of work** is a formula and **Goal budget** a rollup.
+
+Formulas, rollups and columns you add are remembered for each folder on this computer.
 
 ---
 
@@ -1722,6 +1889,84 @@ tasks, daily notes and the version history. Creating PDFs needs LaTeX, like LaTe
   change files outside your libraries, so leave it off unless you trust the client. Without it, formulas in PDFs made from
   Markdown appear as text.
 
+### AI assistant
+
+*New after 0.5.0.* The assistant is inside NoteDeck. (**AI access**, above, is for AI programs outside it.) It can summarize a note,
+improve, rewrite, continue or translate selected text, and answer questions about your notes. It is off until you set it up.
+
+**Set it up**
+
+1. Open **Settings > AI assistant** and switch it on.
+2. Choose the provider. **Anthropic** uses Claude and needs an API key from <https://platform.claude.com>, which is billed by
+   Anthropic. **OpenAI-compatible server** can be a program on your own computer, such as Ollama:
+   `http://localhost:11434/v1`, with the name of your model.
+3. Paste the key and press **Save key**. It is stored in the keyring of your system, not in a file.
+
+![The settings of the assistant](screenshots/guide/settings-assistant.png)
+
+**Use it**
+
+1. Open a note and press the star-shaped **AI assistant** button at the top right, or choose it with `Ctrl+K`.
+2. Press **Summarize**, or select text in the editor and press **Improve**, **Rewrite**, **Continue** or **Translate**.
+3. Read the answer. **Insert below**, **Replace selection** or **Copy** uses it; otherwise nothing changes.
+
+![A summary of the open note](screenshots/guide/ai-summarize.png)
+
+**Ask my notes** looks for matching passages, sends them with your question, and lists the notes it used. It only reads
+folders you allow: under **Folders that Ask my notes may search**, choose at least **Read only**.
+
+![A question, its answer and the notes used](screenshots/guide/ai-ask.png)
+
+**What is sent**
+
+- Nothing until you press a button. The first time, NoteDeck asks and names the address.
+- **Summarize** sends the open note, the buttons for selected text send only that text, and **Ask** sends your question with
+  at most 8 passages.
+- With a server on your own computer, nothing leaves it.
+- The assistant can't change files or start anything. AI makes mistakes, so check what matters.
+- The folder access is the same setting as under **AI access**: AI programs outside NoteDeck get it too if you have switched
+  them on.
+
+### Web clipper
+
+*New after 0.5.0.* A browser extension that saves the page you are reading as a Markdown note: the article, the selected text, or a bookmark.
+
+**Set it up**
+
+1. Open **Settings > Web clipper**, switch it on and copy the pairing code.
+2. Download the source code of NoteDeck from [GitHub](https://github.com/snehangshu2002/notedeck) (**Code > Download ZIP**) and unpack it. The extension is the
+   folder `clipper`; keep it where it can stay.
+3. **Chrome or Edge:** open `chrome://extensions` or `edge://extensions`, switch on **Developer mode**, press **Load
+   unpacked** and choose the folder `clipper`.<br>**Firefox:** open `about:debugging`, choose **This Firefox**, then **Load
+   Temporary Add-on**, and pick `manifest.json` in that folder. Firefox forgets it when it closes.
+4. Click the extension's button, paste the code and press **Pair**.
+
+![The web clipper settings with the pairing code](screenshots/guide/settings-clipper.png)
+
+**Save a page:** click the button, choose the folder, add tags if you like, and press **Save**.
+
+![The clipper with an article ready to save](screenshots/guide/clipper.png)
+
+- NoteDeck must be running, and not locked.
+- The note keeps the address of the page and the date. Pictures stay links to the web; they are not downloaded.
+- The extension reads a page only when you click its button, and talks only to NoteDeck on your computer.
+- **New pairing code**, or switching the clipper off, ends the connection.
+
+### App lock
+
+*New after 0.5.0.* **When you need it:** other people can reach your computer while you are away from it.
+
+Open **Settings > Security**, type a PIN or password twice (at least 4 characters) and press **Enable App Lock**. NoteDeck then asks for it
+when it starts, after the time you choose without use, and when you press `Ctrl+Alt+L` or **Lock** at the bottom.
+
+![NoteDeck while it is locked](screenshots/guide/lock-screen.png)
+
+> **This hides the window; it does not encrypt your files.** Anyone who can open the folder in another program can still read
+> them. To protect the files, use the encryption of your system, such as BitLocker, FileVault or LUKS.
+
+If you forget the PIN, close NoteDeck and delete `applock.json` in the folder for version history and drafts listed in
+[Part 20](#20-where-your-data-is-kept). Your notes are not affected.
+
 ### Updates
 
 NoteDeck asks GitHub shortly after it starts, and then every 12 hours, whether there is a newer version. It sends nothing
@@ -1852,6 +2097,8 @@ Commands under **More commands**, such as **Open tasks** or **Open calendar**, h
 | Your files | in your own folders |
 | Tags, favorites, properties of files that are not Markdown | `.notedeck/meta.json` in the library |
 | Companion notes and PDF highlights | `.notedeck/sidecars/` in the library, as readable text |
+| Text recognized in scanned PDFs | `.notedeck/ocr/` in the library |
+| Dates of your flashcards | `.notedeck/flashcards.json` in the library |
 | Search index | `.notedeck/index.db` in the library; made again if you delete it |
 | Settings | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.config/dev.notedeck.app/` |
 | Version history, unsaved drafts, Google data | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.local/share/dev.notedeck.app/` |
@@ -1863,8 +2110,8 @@ sync programs can damage. Tags and companion notes then stay on each computer.
 
 **Internet:** NoteDeck works offline. It checks for new versions, which you can switch off in [Updates](#updates) (with
 the Windows `-setup.exe` and the AppImage it also downloads them). Otherwise it goes online only for something you use:
-LaTeX packages, setting up Python, Git, SSH, Google, or a web page that loads something from the internet. AI clients that you connect have their own connection: see
-[AI access](#ai-access).
+LaTeX packages, setting up Python, Git, SSH, Google, or a web page that loads something from the internet. The [AI assistant](#ai-assistant) sends text only when you
+press one of its buttons. AI clients that you connect have their own connection: see [AI access](#ai-access).
 
 ---
 
@@ -1872,8 +2119,8 @@ LaTeX packages, setting up Python, Git, SSH, Google, or a web page that loads so
 
 **Search doesn't find a file I just added.**
 Wait a moment: new files are indexed in the background. If it still isn't found, use `Ctrl+K` > **Rebuild the search index**.
-Very large files are found by name only: spreadsheets over 20 MB and PDFs over 25 MB. PDFs that are scanned pictures
-have no text to find.
+Very large files are found by name only: spreadsheets over 20 MB and PDFs over 25 MB. For PDFs that are scanned pictures,
+use [Recognize text](#scanned-pdfs) first.
 
 **A note is not in the graph.**
 Only files with a `[[link]]` are shown. See [If the graph is empty or a file is missing](#if-the-graph-is-empty-or-a-file-is-missing).
@@ -1917,6 +2164,15 @@ Restore it from the system trash. Its tags, notes and highlights come back with 
 
 **I saved something I didn't want.**
 Open **Version history…** in the menu of the file and restore an earlier version.
+
+**"No text recognition is available."**
+Install Tesseract, or on Windows add a language with text recognition in the language settings. See [Scanned PDFs](#scanned-pdfs).
+
+**The web clipper says that NoteDeck is not running.**
+Start NoteDeck, unlock it, and look in **Settings > Web clipper** whether the switch is on. If the code doesn't match, copy it again.
+
+**Recording says that the microphone can't be used.**
+Allow NoteDeck to use the microphone in the privacy settings of your system, and close other programs that use it.
 
 **Something else is wrong.**
 Report it at <https://github.com/snehangshu2002/notedeck/issues>, with the steps that lead to the problem.

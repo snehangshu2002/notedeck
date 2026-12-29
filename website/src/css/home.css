@@ -220,3 +220,5 @@
 .dl li a,.dl-all a{color:var(--accent-text);text-underline-offset:4px}
 .dl li a code{color:inherit}
 .dl-all{text-align:center}
+/* All features at once where there is room; one row to swipe on a phone. */
+@media (min-width:900px){.tour-tabs{flex-wrap:wrap;overflow:visible}}

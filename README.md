@@ -34,7 +34,7 @@ in one place, without importing or converting anything.
   and notebooks, and in your highlights.
 - **Connected.** Link any file to any other with `[[links]]`, see what links back, and explore the graph.
 - **Private.** No account and no cloud. The network is used only for features that need it, such as Git,
-  SSH, LaTeX packages or the optional Google sync.
+  SSH, LaTeX packages, or the optional Google sync and AI assistant.
 - **Lightweight.** A native Rust app that uses the web engine already on your system, not Electron.
 - **Careful with untrusted files.** HTML notes and notebook output run in a sandbox. Notebook code runs only
   when you press Run, with the same access as any Python program.
@@ -83,6 +83,45 @@ in one place, without importing or converting anything.
 </td>
 </tr>
 </table>
+
+## Coming in the next version
+
+These are on `main` and not in the 0.5.0 installers yet. To try them now, [build from source](#building-from-source).
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#board"><img src="docs/screenshots/guide/folder-board.png" alt="Projects on a board, grouped by status"></a>
+<br><b>Board, List, Timeline and Chart</b><br>Drag a card and the property in the note changes. Tables get formulas, totals, relations and rollups.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#ai-assistant"><img src="docs/screenshots/guide/ai-ask.png" alt="An answer from the AI assistant with the notes it used"></a>
+<br><b>AI assistant</b><br>Summarize, rewrite and ask your notes, with your own key or a model on your computer. Off until you set it up.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#canvas"><img src="docs/screenshots/guide/canvas.png" alt="A garden plan drawn on a canvas"></a>
+<br><b>Canvas</b><br>A whiteboard with pen, shapes, arrows and sticky notes, found by search.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#scanned-pdfs"><img src="docs/screenshots/guide/pdf-recognized.png" alt="A word found in a scanned PDF"></a>
+<br><b>Scanned PDFs</b><br>Text recognition on your own computer makes them searchable.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#flashcards"><img src="docs/screenshots/guide/flashcards.png" alt="A flashcard with its answer"></a>
+<br><b>Flashcards</b><br>Write <code>Question :: Answer</code> in any note and learn with spaced repetition.
+</td>
+<td width="50%" valign="top">
+<a href="https://snehangshu2002.github.io/notedeck/docs.html#web-clipper"><img src="docs/screenshots/guide/clipper.png" alt="The web clipper with an article ready to save"></a>
+<br><b>Web clipper</b><br>Save an article, a selection or a bookmark from Chrome, Edge or Firefox as a note.
+</td>
+</tr>
+</table>
+
+Also new: page icons, covers, fonts and a page lock, buttons on code blocks, voice recordings, and an app lock with a PIN.
 
 ## New in 0.4
 
@@ -177,9 +216,10 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Read and edit** | Markdown, HTML, LaTeX, notebooks, spreadsheets and text; read PDF, Word, PowerPoint and pictures |
 | **Connect** | Links to any file, backlinks, link graph, and embedded spreadsheet ranges and PDF pages |
 | **Annotate** | PDF highlights, a companion note for any file, tags and favorites |
-| **Organize** | Folder tables and galleries, tasks, calendar, saved searches, find and replace in all files |
+| **Learn and draw** | Flashcards with spaced repetition, canvas whiteboards, voice recordings *(next version)* |
+| **Organize** | Folder tables, galleries, boards, timelines and charts, tasks, calendar, saved searches, find and replace in all files |
 | **Keep safe** | Version history, crash recovery, and a question instead of an overwrite when a file changed elsewhere |
-| **Use AI** | Let Claude, Cursor, VS Code and other MCP clients work on the libraries you choose |
+| **Use AI** | Let Claude, Cursor, VS Code and other MCP clients work on the libraries you choose, or use the built-in assistant *(next version)* |
 | **Work together** | Shared folders, Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
 
 <details>
@@ -202,6 +242,10 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Open from outside** | Right-click a folder or file, *Open with NoteDeck*, or type `notedeck .` or `notedeck file.md` in a terminal. A running NoteDeck opens it. |
 | **AI assistant (optional)** | Summarize a note, improve, rewrite, continue or translate a selection, and ask questions about your notes, with your own Anthropic key or an OpenAI-compatible server such as Ollama. Off by default. Text is sent only when you press a button, the key stays in the system keyring, and *Ask my notes* reads only folders with AI access. |
 | **Web clipper (optional)** | A browser extension ([`clipper/`](clipper/README.md)) that saves an article, a selection or a bookmark as a Markdown note. Off by default; it reaches NoteDeck only on this computer, with a pairing code. |
+| **Canvas** | `.canvas` files: pen, highlighter, shapes, lines, arrows, text and sticky notes, with undo, zoom and export as SVG or PNG. Texts are found by search. |
+| **Flashcards** | `Question :: Answer` lines and `Q:` / `A:` pairs in any Markdown note, with spaced repetition (SM-2). Folders are decks. The notes are not changed; the dates are in `.notedeck/flashcards.json`. |
+| **Voice recordings** | Record in the app; the sound file is saved beside the note and gets a player in it. |
+| **App lock** | A PIN or password for the window, also after a time without use. It does not encrypt files. |
 | **Folder views** | Files, Table, Gallery, Board, List, Timeline and Chart, with sorting, filters and inline editing of tags and properties. Drag a card on the board to change its property. Tables have formulas, totals, relations (`[[links]]` in a property) and rollups. Markdown properties go in the note's frontmatter; other files keep theirs in `.notedeck/meta.json`. |
 | **HTML notes** | Rendered exactly, with their own CSS, images and JavaScript, in a sandbox. |
 | **LaTeX (.tex)** | Editor with live PDF preview, compiled by the bundled Tectonic or an installed pdflatex/xelatex/lualatex. SyncTeX, and tables filled from a spreadsheet range. |

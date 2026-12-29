@@ -28,6 +28,9 @@ REPO = "https://github.com/snehangshu2002/notedeck"
 FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter notebooks", "HTML",
            "CSV", "OpenDocument", "Images", "Text and code"]
 
+# What is on main but not in a release yet: its tab says so. Empty this set when the version is out.
+SOON = {"Board", "Timeline", "Canvas", "Flashcards", "Scanned PDFs", "AI assistant", "Web clipper"}
+
 # (tab, heading, text, picture, picture description, guide section or page of the site)
 TOUR = [
     ("PDF", "Highlight in four colours", "Mark a sentence and add a comment. Highlights are kept beside the PDF, so the file itself never changes.",
@@ -40,6 +43,16 @@ TOUR = [
      "sheet", "A budget spreadsheet with a selected range", "spreadsheets"),
     ("Folder tables", "Any folder as a table", "Sort and filter your notes by status, priority or any property you add.",
      "folder-table", "A project folder shown as a table with status and priority", "9-folders-as-a-table-or-gallery"),
+    ("Board", "Drag your projects along", "See a folder as columns by status or any other property. Drag a card, and the property in the note changes. There are a list and charts too.",
+     "folder-board", "Projects on a board with the columns done, in progress and todo", "board"),
+    ("Timeline", "From start to due date", "Each note is a bar between two dates, by week, month or quarter.",
+     "folder-timeline", "Projects as bars on a timeline with a line for today", "timeline"),
+    ("Canvas", "Draw it by hand", "A whiteboard for plans and diagrams, with a pen, shapes, arrows and sticky notes. Save it as a picture, and find its words with the search.",
+     "canvas", "A garden plan with two beds, a rain barrel and sticky notes", "canvas"),
+    ("Flashcards", "Learn from your own notes", "Write a question and its answer on one line. NoteDeck asks you again after days, weeks and months, just before you forget.",
+     "flashcards", "A flashcard about plants with its answer and four buttons", "flashcards"),
+    ("Scanned PDFs", "Find words in a picture", "NoteDeck reads the text of scanned pages on your own computer. Then you can select it, highlight it and search it. The PDF stays as it was.",
+     "pdf-recognized", "A scanned handout with a found word marked", "scanned-pdfs"),
     ("Tasks", "Every checkbox in one list", "Tasks from all your notes, grouped by overdue, today and upcoming.",
      "tasks", "The task list with due dates", "11-tasks-and-calendar"),
     ("Calendar", "Your days and deadlines", "See tasks and daily notes by month or week. Google Tasks and Calendar sync is optional.",
@@ -50,6 +63,10 @@ TOUR = [
      "share-link", "The link of a shared folder, ready to copy", "share.html"),
     ("Shortcuts", "Keys that suit you", "Change the keys of every command, or add keys to commands that have none.",
      "settings-shortcuts", "The settings page with all keyboard shortcuts", "change-or-create-a-shortcut"),
+    ("AI assistant", "Ask your own notes", "Summarize a note, improve a sentence, or ask a question and see which notes the answer came from. Use your own Anthropic key or a model on your computer. Off until you set it up.",
+     "ai-ask", "An answer in the assistant with the two notes it used", "ai-assistant"),
+    ("Web clipper", "Keep the article, lose the clutter", "A browser extension saves a page, a selection or a bookmark as a Markdown note in the folder you choose.",
+     "clipper", "The clipper with the title, folder, tags and preview of an article", "web-clipper"),
     ("AI access", "Let your AI client help", "Claude, Cursor, VS Code and others can work on the libraries you choose. It is off until you switch it on.",
      "settings-ai", "The AI access settings with one library open for reading", "ai-access"),
     ("Updates", "New versions find you", "NoteDeck tells you about updates. The Windows setup and the AppImage install them at a relaunch.",
@@ -59,13 +76,14 @@ TOUR = [
 FAQ = [
     ("Is NoteDeck really free?", "Yes. It is open source under the MIT license, with no paid version and no account."),
     ("Where are my notes stored?", "In your own folders, as ordinary files. NoteDeck adds a hidden <code>.notedeck</code> folder to each library for its search index, companion notes and highlights."),
-    ("Does it work offline?", "Yes. NoteDeck checks for a new version now and then, which you can turn off in <b>Settings &gt; Updates</b>. Otherwise NoteDeck goes online only for something you use: Git, SSH, Google sync, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
+    ("Does it work offline?", "Yes. NoteDeck checks for a new version now and then, which you can turn off in <b>Settings &gt; Updates</b>. Otherwise NoteDeck goes online only for something you use: Git, SSH, Google sync, the AI assistant, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
     ("How do I get updates?", 'NoteDeck tells you when there is one. Version 0.3.1 and older have no update check, so update those once by hand. See <a href="update.html">how to update</a>.'),
     ("Do I need to install LaTeX or Python?", "LaTeX works without a separate installation; the first document downloads the packages it needs. To run notebooks you need Python with <code>ipykernel</code>, or NoteDeck can set it up through uv."),
     ("Can I edit Word and PowerPoint files?", "No, these open read-only. You can read, search, tag and annotate them, and open them in your usual program to edit. An AI client that you allow can change them for you."),
     ("Can I work on a folder with someone else?", 'Yes. You share the folder through a private repository on GitHub, and NoteDeck sends and joins your saved edits. It is not live typing. See <a href="share.html">how to share a folder</a>.'),
     ("What can an AI client do?", 'Nothing until you switch it on in <b>Settings &gt; AI access</b> and open a library to it, for reading only or also for writing. What it changes stays in the version history, and what it deletes goes to the system trash. See <a href="docs.html#ai-access">AI access</a>.'),
-    ("Is there a macOS version?", "No. There are installers for Windows 10/11 and 64-bit Linux."),
+    ("Does NoteDeck send my notes to an AI?", 'No, not by itself. The <a href="docs.html#ai-assistant">AI assistant</a> of the next version is off until you set it up, and sends text only when you press one of its buttons. With a model on your own computer, nothing leaves it.'),
+    ("Is there a macOS version?", 'There is a <a href="https://github.com/snehangshu2002/notedeck#macos-beta">beta for testing</a>, for Apple Silicon and Intel. The normal installers are for Windows 10/11 and 64-bit Linux.'),
     ("Can I sync my notes between computers?", 'Yes, with Git, Syncthing, Dropbox or a similar tool. Leave the <code>.notedeck</code> folder out of file sync, because sync tools can damage its database. The guide explains <a href="docs.html#20-where-your-data-is-kept">what is stored where</a>.'),
 ]
 
@@ -111,14 +129,16 @@ def downloads(release):
 
 
 def home_page(release):
+    assert SOON <= {t[0] for t in TOUR}, "SOON names a tab that is not in TOUR"
     strip = "<ul>" + "".join(f"<li>{f}</li>" for f in FORMATS) + "</ul>"
     tabs, panels = [], []
     for i, (tab, title, text, pic, alt, link) in enumerate(TOUR):
         tabs.append(f'<button type="button" role="tab" id="tab-{i}" aria-controls="panel-{i}" '
                     f'aria-selected="{"false" if i else "true"}"{" tabindex=-1" if i else ""}>{tab}</button>')
         href, more = (link, "See how to set it up") if link.endswith(".html") else (f"docs.html#{link}", "Read more in the guide")
+        soon = '<p class="fine">Comes with the next version, after 0.5.0.</p>' if tab in SOON else ""
         panels.append(f'<div class="card tour-panel" role="tabpanel" id="panel-{i}" aria-labelledby="tab-{i}"{" hidden" if i else ""}>'
-                      f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p><a href="{href}">{more}</a></div>'
+                      f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p>{soon}<a href="{href}">{more}</a></div>'
                       f'{shot_img(pic, alt)}</div>')
     faq = "\n".join(f'<details class="card reveal"><summary>{q}</summary><p>{a}</p></details>' for q, a in FAQ)
     page = read(SRC / "index.html")
