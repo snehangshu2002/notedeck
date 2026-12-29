@@ -93,6 +93,7 @@ pub fn HtmlView(ctx: ViewerCtx) -> impl IntoView {
                     can_edit: true,
                     find: Some(find),
                     clear_find: Some(clear),
+                    focus_find: None,
                     save: None,
                     jump_to_heading: None,
                     set_path: Some(set_path),

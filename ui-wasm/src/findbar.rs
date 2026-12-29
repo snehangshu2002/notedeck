@@ -33,6 +33,9 @@ impl Store {
         if !self.viewer.get_value().is_some_and(|a| a.find.is_some()) {
             return false;
         }
+        if self.viewer.get_value().and_then(|a| a.focus_find).is_some_and(|f| f()) {
+            return true;
+        }
         self.find_open.set(true);
         // The bar becomes visible on the next reactive flush; focus after that.
         crate::util::timeout(0, move || {

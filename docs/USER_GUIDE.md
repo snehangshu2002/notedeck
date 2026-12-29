@@ -901,6 +901,7 @@ Now you can select the text, highlight it, find it with `Ctrl+F`, and find the P
 ![A word found in the recognized text](screenshots/guide/pdf-recognized.png)
 
 - **Everything happens on your computer.** Nothing is sent anywhere, and the PDF itself is not changed.
+- **If the PDF changes or is deleted,** its recognized text is kept for 90 days, in case the file comes back, and then removed.
 - **What reads the text:** Tesseract if it is installed, otherwise what Windows has built in. On Linux install it with
   `sudo apt install tesseract-ocr`, on a Mac with `brew install tesseract`.
 - **More languages:** add a language in the Windows settings, or a Tesseract language package.

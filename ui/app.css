@@ -5724,6 +5724,7 @@ textarea.ai-input { resize: vertical; }
 .fdb-select.fdb-move { align-self: flex-start; max-width: 100%; }
 .fdb-col-new { display: flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--fg-muted); font-size: 12px; padding: 4px; cursor: pointer; }
 .fdb-col-new:hover { color: var(--fg); background: var(--bg-hover); border-radius: var(--radius-sm); }
+.fdb-col.fdb-col-none { flex-basis: 180px; }
 .fdb-col.fdb-col-add { flex-basis: 180px; background: transparent; border-style: dashed; }
 .fdb-col-add .fdb-input { width: 100%; box-sizing: border-box; }
 
@@ -5781,11 +5782,15 @@ textarea.ai-input { resize: vertical; }
   box-sizing: border-box;
   padding: 4px 6px;
   overflow: hidden;
+  /* Unlike hidden, this lets the name stick to the timeline. */
+  overflow: clip;
   white-space: nowrap;
   border-left: 1px solid var(--border);
   font-size: 11px;
   font-weight: 600;
 }
+/* The name of a month that began further left stays beside the column of names. */
+.fdb-tl-month span { position: sticky; left: 226px; display: inline-block; }
 .fdb-tl-day { position: absolute; bottom: 3px; padding-left: 4px; font-size: 10px; color: var(--fg-faint); }
 .fdb-tl-line { display: flex; height: 30px; border-bottom: 1px solid var(--border); }
 .fdb-tl-name {

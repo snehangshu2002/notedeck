@@ -232,6 +232,7 @@ pub fn BoardView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>, prop
     let cfg = ctx.cfg.get_untracked();
     let added = cfg.columns.get(&prop).cloned().unwrap_or_default();
     let columns = groups(&rows, &prop, &added, cfg.empty_last, true);
+    let some_without = columns.iter().any(|g| g.value.is_empty() && !g.rows.is_empty());
     // What the "Move to" menus offer: every column a card can go into.
     let targets: Vec<(String, String)> =
         columns.iter().filter(|g| !g.compound).map(|g| (g.value.clone(), value_label(&prop, &g.value))).collect();
@@ -316,7 +317,7 @@ pub fn BoardView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>, prop
             })
             .collect_view();
         view! {
-            <section class="fdb-col" data-board-col="" data-value=value data-compound=if g.compound { "1" } else { "0" } aria-label=label.clone()>
+            <section class="fdb-col" class:fdb-col-none=g.value.is_empty() && g.rows.is_empty() data-board-col="" data-value=value data-compound=if g.compound { "1" } else { "0" } aria-label=label.clone()>
                 <header class="fdb-col-head">
                     <span class="fdb-col-name" title=label.clone()>{label.clone()}</span>
                     <span class="fdb-count">{g.rows.len()}</span>
@@ -347,14 +348,17 @@ pub fn BoardView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>, prop
     view! {
         <div class="fdb-toolbar">
             {group_control(ctx, &keys, &prop)}
-            <label class="fdb-check">
-                <input type="checkbox" prop:checked=cfg.empty_last
-                    on:change=move |ev| {
-                        let last = event_target_checked(&ev);
-                        ctx.update(|c| c.empty_last = last);
-                    }/>
-                <span>{format!("\u{201c}No {prop}\u{201d} column last")}</span>
-            </label>
+            // Empty, that column is always last.
+            {some_without.then(|| view! {
+                <label class="fdb-check">
+                    <input type="checkbox" prop:checked=cfg.empty_last
+                        on:change=move |ev| {
+                            let last = event_target_checked(&ev);
+                            ctx.update(|c| c.empty_last = last);
+                        }/>
+                    <span>{format!("\u{201c}No {prop}\u{201d} column last")}</span>
+                </label>
+            })}
         </div>
         <div class="fdb-board" node_ref=board
             on:scroll=move |_| if let Some(el) = board.get_untracked() {

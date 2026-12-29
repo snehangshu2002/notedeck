@@ -106,6 +106,7 @@ pub(crate) fn index_and_follow(state: &AppState, root: u32, path: &Path, db: &cr
     if let Ok(keeper) = keeper(state, root) {
         keeper.outside_changes(&gone, &fresh, |p| keep::local_stamp(path, p), i64::MAX);
     }
+    crate::ocr::remove_unused(path, crate::db::now());
 }
 
 // ------------------------------------------------------------------ config

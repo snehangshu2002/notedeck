@@ -1833,6 +1833,7 @@ fn NotebookBody(ctx: ViewerCtx, doc: Value, version: String, md_css: String) -> 
             can_edit: true,
             find: Some(find),
             clear_find: Some(clear),
+            focus_find: None,
             save: Some(save),
             jump_to_heading: None,
             set_path: Some(set_path),

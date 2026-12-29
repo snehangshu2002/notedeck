@@ -407,6 +407,29 @@ fn extract_tags(text: &str) -> Vec<String> {
     tags.into_iter().collect()
 }
 
+/// The text of a card without the tags at its end, which are shown below it. A text of nothing
+/// but tags stays as it is.
+fn without_end_tags(text: &str) -> &str {
+    let is_tag = |word: &str| {
+        word.strip_prefix('#').is_some_and(|t| {
+            t.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/')) && t.chars().any(char::is_alphabetic)
+        })
+    };
+    let mut rest = text.trim_end();
+    loop {
+        let start = rest.rfind(char::is_whitespace).map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
+        // Between tags there may be commas.
+        let word = if rest.len() < text.trim_end().len() { rest[start..].trim_end_matches([',', ';']) } else { &rest[start..] };
+        if !is_tag(word) {
+            return rest;
+        }
+        if start == 0 {
+            return text;
+        }
+        rest = rest[..start].trim_end();
+    }
+}
+
 fn strip_prefix_label<'a>(trimmed: &'a str, label: &str) -> Option<&'a str> {
     let rest = trimmed.strip_prefix(label)?;
     if rest.is_empty() || rest.starts_with(char::is_whitespace) {
@@ -660,6 +683,9 @@ fn list_cards_at(root: &Path, today: NaiveDate) -> Result<FlashcardsSnapshot, St
         deck_set.insert(deck.clone());
 
         let state = store.cards.get(&id).cloned().unwrap_or_default();
+        // Only what is shown: the id above is made of the whole question.
+        let (question, answer) = (without_end_tags(&parsed.question), without_end_tags(&parsed.answer));
+        let in_text = extract_tags(&format!("{question}\n{answer}"));
         let is_new = state.reps == 0 && state.last_reviewed.is_none();
         let is_due = is_new || state.due_date.is_empty() || state.due_date.as_str() <= today_str.as_str();
         if is_new {
@@ -674,9 +700,9 @@ fn list_cards_at(root: &Path, today: NaiveDate) -> Result<FlashcardsSnapshot, St
             deck,
             path: rel_path,
             line: parsed.line,
-            question: parsed.question,
-            answer: parsed.answer,
-            tags: parsed.tags,
+            question: question.to_string(),
+            answer: answer.to_string(),
+            tags: parsed.tags.into_iter().filter(|t| !in_text.contains(t)).collect(),
             due_date: state.due_date.clone(),
             interval_days: state.interval_days,
             ease: sanitize_ease(state.ease),
@@ -937,6 +963,32 @@ A: Interrupted.
 
         assert_eq!(deck_of("root.md"), "General");
         assert_eq!(deck_of("Biology/Cells/mitosis.md"), "Biology");
+    }
+
+    #[test]
+    fn tags_are_shown_once_and_the_card_keeps_its_id() {
+        assert_eq!(without_end_tags("The energy currency #bio"), "The energy currency");
+        assert_eq!(without_end_tags("Two lines\nof text\n#a/b, #c-d  "), "Two lines\nof text");
+        for same in ["Use #dna here", "C# and F#", "Room #12", "#only", "#one #two", "a#b", "", "Cells,"] {
+            assert_eq!(without_end_tags(same), same);
+        }
+
+        let dir = crate::fsutil::tests::temp_dir("flashcard-tags");
+        fs::write(dir.join("a.md"), "What is ATP? #bio :: #cells need it for work #exam\nWhich tag? :: #only\n").unwrap();
+        let today = d(2026, 12, 29);
+        let snap = list_cards_at(&dir, today).unwrap();
+        let card = snap.cards.iter().find(|c| c.line == 1).unwrap();
+        assert_eq!((card.question.as_str(), card.answer.as_str()), ("What is ATP?", "#cells need it for work"));
+        assert_eq!(card.tags, ["bio", "exam"]);
+        // As before the tags were taken out, so that nobody's progress is lost.
+        assert_eq!(card.id, card_id("a.md", "What is ATP? #bio"));
+        let only = snap.cards.iter().find(|c| c.line == 2).unwrap();
+        assert_eq!((only.answer.as_str(), only.tags.len()), ("#only", 0));
+
+        review_card_at(&dir, &card.id, Rating::Good, today).unwrap();
+        assert_eq!(list_cards_at(&dir, today).unwrap().due, 1);
+        assert_eq!(reset_deck_at(&dir, Some("General")).unwrap(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

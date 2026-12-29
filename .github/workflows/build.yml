@@ -159,6 +159,7 @@ jobs:
             src-tauri
             crates/notedeck-types
             crates/notedeck-relay
+            ui-wasm
 
       # The tests write many small databases, and the system disk of the Windows runners is slow.
       - name: Temporary files on the faster disk
@@ -175,6 +176,12 @@ jobs:
 
       - name: Test shared types
         working-directory: crates/notedeck-types
+        run: cargo test
+
+      # The parts that don't touch the page. They are the same everywhere, so one system is enough.
+      - name: Test the user interface's logic
+        if: runner.os == 'Linux'
+        working-directory: ui-wasm
         run: cargo test
 
       # Unix sockets: the relay only builds on Unix.

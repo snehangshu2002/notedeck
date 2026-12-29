@@ -51,6 +51,7 @@ Also run the tests of the shared types crate and check the UI compiles:
 
 ```bash
 (cd ../crates/notedeck-types && cargo test)
+(cd ../ui-wasm && cargo test)    # the logic of the user interface, without a browser
 (cd ../ui-wasm && trunk build)
 ```
 
@@ -124,7 +125,7 @@ can't be merged.
 
 ## Pull request checklist
 
-- [ ] `cargo test` passes in `src-tauri/` and `crates/notedeck-types/`
+- [ ] `cargo test` passes in `src-tauri/`, `crates/notedeck-types/` and `ui-wasm/`
 - [ ] `trunk build` in `ui-wasm/` succeeds with no warnings
 - [ ] New behaviour has unit tests where practical (parsers and renderers especially)
 - [ ] You tried the change in the running app

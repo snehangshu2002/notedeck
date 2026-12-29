@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use notedeck_types::FolderViewRow;
 
-use crate::folder_groups::{groups, slices, Measure, Slice};
+use crate::folder_groups::{bar_step, groups, label_lines, short, slices, Measure, Slice};
 use crate::folder_views::{group_control, row_formula_ctx, sentence, ViewCtx};
 use crate::table_formulas::{eval_formula, format_number, parse_formula, parse_number};
 
@@ -24,33 +24,29 @@ const COLORS: [&str; 12] = [
     "var(--border-strong)",
 ];
 
-fn short(label: &str, max: usize) -> String {
-    if label.chars().count() <= max {
-        label.to_string()
-    } else {
-        format!("{}\u{2026}", label.chars().take(max - 1).collect::<String>())
-    }
-}
-
 fn shown(v: f64) -> String {
     format_number((v * 100.0).round() / 100.0)
 }
 
 /// Upright bars or a line, around a zero line.
 fn upright(data: &[Slice], line: bool) -> AnyView {
-    const STEP: f64 = 64.0;
     const PLOT: f64 = 220.0;
-    let width = (data.len() as f64 * STEP).max(STEP * 6.0);
+    let (step, max) = bar_step(data);
+    let labels: Vec<Vec<String>> = data.iter().map(|s| label_lines(&s.label, max)).collect();
+    let height = PLOT + if labels.iter().any(|l| l.len() > 1) { 80.0 } else { 66.0 };
+    let bar = (step * 0.625).min(64.0);
+    let width = (data.len() as f64 * step).max(384.0);
     let hi = data.iter().map(|s| s.value).fold(0.0, f64::max);
     let lo = data.iter().map(|s| s.value).fold(0.0, f64::min);
     let span = if hi - lo > 0.0 { hi - lo } else { 1.0 };
     let y = move |v: f64| 20.0 + (hi - v) / span * PLOT;
-    let x = |i: usize| i as f64 * STEP + STEP / 2.0;
+    let x = |i: usize| i as f64 * step + step / 2.0;
     let points = data.iter().enumerate().map(|(i, s)| format!("{},{}", x(i), y(s.value))).collect::<Vec<_>>().join(" ");
     let marks = data
         .iter()
+        .zip(labels)
         .enumerate()
-        .map(|(i, s)| {
+        .map(|(i, (s, label))| {
             let (cx, top) = (x(i), y(s.value.max(0.0)));
             let text = format!("{}: {}", s.label, shown(s.value));
             let label_y = if s.value < 0.0 { y(s.value) + 14.0 } else { y(s.value) - 6.0 };
@@ -60,16 +56,18 @@ fn upright(data: &[Slice], line: bool) -> AnyView {
                     {if line {
                         view! { <circle cx=cx cy=y(s.value) r="4" class="fdb-fill"/> }.into_any()
                     } else {
-                        view! { <rect x=cx - 20.0 y=top width="40" height=(s.value.abs() / span * PLOT).max(1.0) rx="3" class="fdb-fill"/> }.into_any()
+                        view! { <rect x=cx - bar / 2.0 y=top width=bar height=(s.value.abs() / span * PLOT).max(1.0) rx="3" class="fdb-fill"/> }.into_any()
                     }}
                     <text x=cx y=label_y class="fdb-value" text-anchor="middle">{shown(s.value)}</text>
-                    <text x=cx y=PLOT + 56.0 class="fdb-axis" text-anchor="middle">{short(&s.label, 9)}</text>
+                    <text y=PLOT + 56.0 class="fdb-axis" text-anchor="middle">
+                        {label.into_iter().enumerate().map(|(n, l)| view! { <tspan x=cx dy=if n == 0 { 0 } else { 14 }>{l}</tspan> }).collect_view()}
+                    </text>
                 </g>
             }
         })
         .collect_view();
     view! {
-        <svg viewBox=format!("0 0 {width} {}", PLOT + 66.0) style=format!("width:{width}px") aria-hidden="true">
+        <svg viewBox=format!("0 0 {width} {height}") style=format!("width:{width}px") aria-hidden="true">
             <line x1="0" x2=width y1=y(0.0) y2=y(0.0) class="fdb-zero"/>
             {(line && data.len() > 1).then(|| view! { <polyline points=points class="fdb-line"/> })}
             {marks}

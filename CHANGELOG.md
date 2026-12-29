@@ -16,6 +16,7 @@ What changed in each version of NoteDeck, newest first.
 - **Flashcards** from `Question :: Answer` lines, with spaced repetition. Your notes are not changed.
 - **Voice recordings** saved beside the note.
 - **Scanned PDFs:** *Recognize text* makes them searchable and selectable, offline.
+- **Fixed:** `Ctrl+F` in a PDF now goes to the find box above the pages instead of opening a second one over it.
 
 ### Optional, and off until you switch them on
 

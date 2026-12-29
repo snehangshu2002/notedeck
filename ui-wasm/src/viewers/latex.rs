@@ -622,6 +622,7 @@ impl Ed {
             can_edit: true,
             find: Some(find),
             clear_find: Some(clear),
+            focus_find: None,
             save: Some(save),
             set_path: Some(set_path),
             goto_line: Some(goto),

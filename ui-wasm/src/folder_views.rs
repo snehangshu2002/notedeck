@@ -6,7 +6,7 @@ use notedeck_types::{FolderViewResult, FolderViewRow};
 use crate::folder::{fmt_full, fmt_when};
 use crate::folder_board::{BoardView, ListView};
 use crate::folder_chart::ChartView;
-use crate::folder_groups::{can_group, default_group, display_value};
+use crate::folder_groups::{can_group, default_group, display_value, is_number};
 use crate::folder_relations::{all_links, refs_of, rollup_cell, Relations, RelationCell, RollupDialog};
 use crate::folder_timeline::TimelineView;
 use crate::state::{use_store, Store};
@@ -872,7 +872,7 @@ pub fn FolderDbView(
                                             }).collect_view();
                                             let r_cells = rollup_vals.iter().map(|col| {
                                                 let value = col[r_idx].clone();
-                                                view! { <td class="fdb-td fdb-formula-cell" title=value.clone()>{value.clone()}</td> }
+                                                view! { <td class="fdb-td fdb-formula-cell" class:fdb-num=is_number(&value) title=value.clone()>{value.clone()}</td> }
                                             }).collect_view();
                                             let f_cells = formulas.iter().enumerate().map(|(f_idx, (f, _))| {
                                                 match &formula_evals[f_idx][r_idx] {

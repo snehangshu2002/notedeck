@@ -317,6 +317,7 @@ async fn mount(st: Rc<Split>, el: Element) {
         can_edit: true,
         find: Some(find),
         clear_find: Some(Rc::new(|| {})),
+        focus_find: None,
         save: Some(save),
         jump_to_heading: None,
         set_path: Some(set_path),

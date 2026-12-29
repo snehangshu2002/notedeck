@@ -3,9 +3,10 @@
 //!
 //! The PDF is never changed. What was read is kept in `<library>/.notedeck/ocr/<key>.json`, where
 //! the key is a hash of the PDF's bytes: it follows the file through renames, moves and the trash,
-//! outlasts the index, and no longer applies once the PDF's content changes.
+//! outlasts the index, and no longer applies once the PDF's content changes. Text whose PDF has been
+//! gone for `KEEP_UNUSED` days is removed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -25,6 +26,10 @@ use crate::{db, fsutil, indexer, library, proc};
 type R<T> = Result<T, String>;
 
 const STORE: &str = ".notedeck/ocr";
+/// Which texts had no PDF at the last full index, and since when (seconds since 1970).
+const UNUSED: &str = "unused.json";
+/// Long enough for a PDF to come back from the trash, a backup or another branch.
+const KEEP_UNUSED: i64 = 90;
 const MAX_FILE_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_PAGE: u32 = 10_000;
 const MAX_PNG_BYTES: usize = 30 * 1024 * 1024;
@@ -482,6 +487,57 @@ pub fn carry(state: &AppState, from: u32, to: u32, rel: &str) {
             Some(p) => format!("{rel}/{p}"),
         };
         let _ = refresh_index(state, to, &file);
+    }
+}
+
+/// The size of the PDF that a file of the store belongs to, from its name.
+fn stored_size(name: &str) -> Option<u64> {
+    let (hash, size) = name.strip_suffix(".json")?.split_once('-')?;
+    (hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u64::from_str_radix(size, 16).ok()).flatten()
+}
+
+/// The sizes of all PDFs below `root`, also in folders that are left out of the library.
+/// `None` if some place could not be read: a PDF may be there.
+fn pdf_sizes(root: &Path) -> Option<HashSet<u64>> {
+    let mut sizes = HashSet::new();
+    for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|e| e.file_name() != ".git") {
+        let entry = entry.ok()?;
+        if entry.file_type().is_file() && library::kind_of(entry.path()) == "pdf" {
+            sizes.insert(entry.metadata().ok()?.len());
+        }
+    }
+    Some(sizes)
+}
+
+/// Remove the texts of PDFs that were changed or deleted long ago. A text counts as used while the
+/// library has any PDF of the same size: that needs no reading of the PDFs, and at worst keeps
+/// a text too many. The first time a text is unused is only noted down.
+pub fn remove_unused(root: &Path, now: i64) {
+    let Ok(dir) = safe_join(root, STORE) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let names = entries.filter_map(|e| e.ok()?.file_name().into_string().ok());
+    let stored: Vec<(String, u64)> = names.filter_map(|n| stored_size(&n).map(|size| (n, size))).collect();
+    if stored.is_empty() {
+        return;
+    }
+    let Some(sizes) = pdf_sizes(root) else { return };
+    let list = dir.join(UNUSED);
+    let before: BTreeMap<String, i64> = std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut unused = BTreeMap::new();
+    for (name, _) in stored.into_iter().filter(|(_, size)| !sizes.contains(size)) {
+        // A clock that was wrong before starts the time again.
+        let since = before.get(&name).copied().filter(|t| *t <= now).unwrap_or(now);
+        if now - since < KEEP_UNUSED * 86_400 || std::fs::remove_file(dir.join(&name)).is_err() {
+            unused.insert(name, since);
+        }
+    }
+    if unused == before {
+        return;
+    }
+    if unused.is_empty() {
+        let _ = std::fs::remove_file(&list);
+    } else if let Ok(json) = serde_json::to_vec(&unused) {
+        let _ = fsutil::atomic_write(&list, &json);
     }
 }
 

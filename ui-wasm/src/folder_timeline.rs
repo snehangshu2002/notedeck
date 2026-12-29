@@ -74,7 +74,7 @@ pub fn TimelineView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>) -
         .map(|m| {
             view! {
                 <span class="fdb-tl-month" style=format!("left:{}px;width:{}px", m.offset * px, m.days * px)>
-                    {(m.days * px >= 50).then_some(m.label)}
+                    {(m.days * px >= 50).then(|| view! { <span>{m.label}</span> })}
                 </span>
             }
         })

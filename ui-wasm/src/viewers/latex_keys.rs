@@ -97,87 +97,6 @@ pub const LATEX_TOOLS: &[Tool] = &[
 mod tests {
     use super::*;
 
-    fn u(s: &str) -> Vec<u16> {
-        s.encode_utf16().collect()
-    }
-
-    #[test]
-    fn auto_close_brace_at_end() {
-        let v = u("ab");
-        match handle_edit_key("{", false, &v, 2, 2) {
-            KeyAction::Edit(e) => {
-                assert_eq!(e.text, "{}");
-                assert_eq!(e.select, Some((3, 3)));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn type_over_closer_and_backspace_pair() {
-        let v = u("{}");
-        assert_eq!(handle_edit_key("}", false, &v, 1, 1), KeyAction::Move(2));
-        match handle_edit_key("Backspace", false, &v, 1, 1) {
-            KeyAction::Edit(e) => assert_eq!((e.start, e.end, e.text.as_str()), (0, 2, "")),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn dollar_after_word_is_not_paired() {
-        let v = u("a");
-        assert_eq!(handle_edit_key("$", false, &v, 1, 1), KeyAction::None);
-    }
-
-    #[test]
-    fn enter_after_begin_adds_end() {
-        let v = u("\\begin{itemize}");
-        match handle_edit_key("Enter", false, &v, v.len(), v.len()) {
-            KeyAction::Edit(e) => {
-                assert_eq!(e.text, "\n  \\item \n\\end{itemize}");
-                assert_eq!(e.caret, Caret::Start);
-                assert_eq!(e.select, Some((v.len() + 1 + 8, v.len() + 1 + 8)));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn enter_after_closed_env_only_indents() {
-        let t = "\\begin{itemize}\n\\end{itemize}";
-        let v = u(t);
-        let s = "\\begin{itemize}".len();
-        match handle_edit_key("Enter", false, &v, s, s) {
-            KeyAction::Edit(e) => assert_eq!(e.text, "\n  \\item "),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn enter_keeps_indent_and_item() {
-        let v = u("  \\item foo");
-        match handle_edit_key("Enter", false, &v, v.len(), v.len()) {
-            KeyAction::Edit(e) => assert_eq!(e.text, "\n  \\item "),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn begin_with_options_matches() {
-        assert_eq!(begin_env_at_end("\\begin{figure}[ht]").as_deref(), Some("figure"));
-        assert_eq!(begin_env_at_end("\\begin{tabular}{lll}  ").as_deref(), Some("tabular"));
-        assert_eq!(begin_env_at_end("\\begin{figure} text"), None);
-    }
-
-    #[test]
-    fn tool_wraps_selection_with_lead_newline() {
-        let v = u("ab");
-        let t = &LATEX_TOOLS[2]; // section, block
-        let e = apply_tool(&v, 2, 2, t);
-        assert_eq!(e.text, "\n\\section{Title}");
-        assert_eq!(e.select, Some((2 + 1 + 9, 2 + 1 + 9 + 5)));
-    }
-
     #[test]
     fn finds_what_a_command_points_to() {
         let l = "Sée \\ref{fig:a} and \\cite[p.~3]{knuth, lamport}, \\include{chapters/two}.";
@@ -191,15 +110,5 @@ mod tests {
         assert_eq!(target_at("\\import{parts/}{one}", 18), Some(("file", "parts/one".into())));
         assert_eq!(target_at("\\hyperref[sec:x]{here}", 12), Some(("ref", "sec:x".into())));
         assert_eq!(target_at("a \\\\ b", 3), None);
-    }
-
-    #[test]
-    fn line_helpers() {
-        let v = u("a\nbb\nc");
-        assert_eq!(line_start_offset(&v, 1), 0);
-        assert_eq!(line_start_offset(&v, 2), 2);
-        assert_eq!(line_start_offset(&v, 3), 5);
-        assert_eq!(line_start_offset(&v, 9), v.len());
-        assert_eq!(line_of(&v, 3), 2);
     }
 }

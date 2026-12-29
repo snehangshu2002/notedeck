@@ -214,6 +214,31 @@ function stickyFillFor(color) {
   }
 }
 
+/** Where to look at `items` first in a window of `width` x `height`: as saved (the origin at 100%)
+ * when something can be seen there, else on the drawing, made smaller if it does not fit. */
+export function openingView(items, width, height) {
+  const view = { panX: 0, panY: 0, zoom: 1 };
+  if (!items.length || width <= 0 || height <= 0) return view;
+  const all = items.map(itemBounds);
+  // More than an edge of it has to show.
+  const shows = (b) => b.x < width - 8 && b.y < height - 8 && b.x + b.w > 8 && b.y + b.h > 8;
+  if (all.some(shows)) return view;
+  const box = (list) => {
+    const x = Math.min(...list.map((b) => b.x));
+    const y = Math.min(...list.map((b) => b.y));
+    return { x, y, w: Math.max(...list.map((b) => b.x + b.w)) - x, h: Math.max(...list.map((b) => b.y + b.h)) - y };
+  };
+  const pad = 40;
+  const fit = (b) => Math.min(1, (width - pad * 2) / Math.max(b.w, 1), (height - pad * 2) / Math.max(b.h, 1));
+  let target = box(all);
+  // Too far apart for the smallest zoom: the middle could be empty, so show the first item.
+  if (fit(target) < MIN_ZOOM) target = all[0];
+  view.zoom = Math.max(MIN_ZOOM, Math.floor(fit(target) * 100) / 100);
+  view.panX = width / 2 - (target.x + target.w / 2) * view.zoom;
+  view.panY = height / 2 - (target.y + target.h / 2) * view.zoom;
+  return view;
+}
+
 export class CanvasCore {
   constructor(host, cb) {
     this.host = host;
@@ -232,6 +257,8 @@ export class CanvasCore {
     this.panX = 0;
     this.panY = 0;
     this.zoom = 1;
+    this.loaded = false;
+    this.opened = false;
 
     this.selectedId = null;
     this.undoStack = [];
@@ -309,7 +336,10 @@ export class CanvasCore {
     this.inlineEditor.addEventListener("keydown", this._onEditorKeyDown);
     this.inlineEditor.addEventListener("blur", this._onEditorBlur);
 
-    this.resizeObserver = new ResizeObserver(() => this.updatePattern());
+    this.resizeObserver = new ResizeObserver(() => {
+      this.showOpening();
+      this.updatePattern();
+    });
     this.resizeObserver.observe(this.host);
   }
 
@@ -377,7 +407,19 @@ export class CanvasCore {
     this.selectedId = null;
     this.undoStack = [];
     this.redoStack = [];
+    this.loaded = true;
+    this.showOpening();
     this.renderAll();
+    this.emitState();
+  }
+
+  /** Once, when the file is loaded and the window has a size. A file read again keeps the view. */
+  showOpening() {
+    const rect = this.svg.getBoundingClientRect();
+    if (this.opened || !this.loaded || !rect.width || !rect.height) return;
+    this.opened = true;
+    Object.assign(this, openingView(this.doc.items, rect.width, rect.height));
+    this.applyTransform();
     this.emitState();
   }
 

@@ -333,6 +333,7 @@ pub fn CanvasView(ctx: ViewerCtx) -> impl IntoView {
                     can_edit: false,
                     find: None,
                     clear_find: None,
+                    focus_find: None,
                     save: Some(do_save),
                     jump_to_heading: None,
                     set_path: Some(set_path),

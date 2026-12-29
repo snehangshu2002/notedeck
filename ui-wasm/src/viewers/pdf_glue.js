@@ -302,6 +302,11 @@ export class PdfCore {
       if (this.cur !== b) return;
       this.cb.onFind(matchesCount.current || 0, matchesCount.total || 0);
     });
+    // Going to the next match only reports it here.
+    eventBus.on("updatefindcontrolstate", ({ state, matchesCount }) => {
+      if (this.cur !== b || state === FIND_PENDING || !matchesCount?.total) return;
+      this.cb.onFind(matchesCount.current || 0, matchesCount.total);
+    });
     return b;
   }
 

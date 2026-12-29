@@ -163,6 +163,49 @@ fn recognized_text_follows_the_file_and_not_its_name() {
 }
 
 #[test]
+fn text_goes_only_long_after_its_pdf() {
+    const DAY: i64 = 86_400;
+    let root = temp_dir("ocr-unused");
+    let dir = root.join(STORE);
+    let texts = || fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name() != UNUSED).count();
+    remove_unused(&root, 0); // no store yet
+    fs::create_dir_all(root.join("build")).unwrap();
+    blank_pdf(&root.join("kept.pdf"), 1, 1);
+    blank_pdf(&root.join("build/hidden.pdf"), 2, 1);
+    blank_pdf(&root.join("changed.pdf"), 3, 1);
+    blank_pdf(&root.join("back.pdf"), 4, 1);
+    for f in ["kept.pdf", "build/hidden.pdf", "changed.pdf", "back.pdf"] {
+        store(&root, f, said(1, "word"));
+    }
+    fs::write(dir.join("notes.json"), "not ours").unwrap();
+    remove_unused(&root, 0);
+    assert!(texts() == 5 && !dir.join(UNUSED).exists());
+
+    // Renaming is no reason; changing and trashing are, but not at once.
+    fs::rename(root.join("kept.pdf"), root.join("renamed.pdf")).unwrap();
+    blank_pdf(&root.join("changed.pdf"), 5, 1);
+    let bin = temp_dir("ocr-unused-bin");
+    fs::rename(root.join("back.pdf"), bin.join("back.pdf")).unwrap();
+    remove_unused(&root, 10 * DAY);
+    remove_unused(&root, (9 + KEEP_UNUSED) * DAY);
+    assert_eq!(texts(), 5);
+
+    // Back from the trash in time: the text is there, and the days count from zero again.
+    fs::rename(bin.join("back.pdf"), root.join("back.pdf")).unwrap();
+    remove_unused(&root, (10 + KEEP_UNUSED) * DAY);
+    assert_eq!((texts(), text_of(&root, "back.pdf").as_str(), text_of(&root, "renamed.pdf").as_str()), (4, "word", "word"));
+    assert!(dir.join("notes.json").exists() && !dir.join(UNUSED).exists());
+    fs::remove_file(root.join("back.pdf")).unwrap();
+    remove_unused(&root, 300 * DAY);
+    remove_unused(&root, 20 * DAY); // the clock was wrong
+    remove_unused(&root, (19 + KEEP_UNUSED) * DAY);
+    assert_eq!(texts(), 4);
+    remove_unused(&root, (20 + KEEP_UNUSED) * DAY);
+    assert_eq!(texts(), 3);
+    assert_eq!(text_of(&root, "build/hidden.pdf"), "word");
+}
+
+#[test]
 fn search_finds_it_through_a_reindex_and_the_trash() {
     let root = temp_dir("ocr-search");
     blank_pdf(&root.join("scan.pdf"), 2, 7);

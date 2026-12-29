@@ -130,6 +130,11 @@ pub fn rollup(values: &[String], kind: AggKind) -> String {
     }
 }
 
+/// Whether the text of a cell is a number, which is written at the right of its column.
+pub fn is_number(text: &str) -> bool {
+    parse_number(text.trim().trim_end_matches('%')).is_some()
+}
+
 // ---------------------------------------------------------------- properties of a row
 
 /// Whether a property can be used to group files.
@@ -211,7 +216,7 @@ pub struct Group {
 
 /// One group per value of `key`. The "no value" group comes first (or last); then the values in
 /// natural order, then the columns the user added, in the order they were added. `always_empty`
-/// keeps the "no value" group when nothing is in it.
+/// keeps the "no value" group when nothing is in it, but then after all the others.
 pub fn groups(rows: &[FolderViewRow], key: &str, added: &[String], empty_last: bool, always_empty: bool) -> Vec<Group> {
     let mut none = Group::default();
     let mut found: std::collections::HashMap<String, Group> = std::collections::HashMap::new();
@@ -236,7 +241,7 @@ pub fn groups(rows: &[FolderViewRow], key: &str, added: &[String], empty_last: b
     out.sort_by(|a, b| natural(&a.value, &b.value).then_with(|| a.value.cmp(&b.value)));
     out.extend(extra);
     if always_empty || !none.rows.is_empty() {
-        if empty_last {
+        if empty_last || none.rows.is_empty() {
             out.push(none);
         } else {
             out.insert(0, none);
@@ -399,6 +404,53 @@ pub struct Slice {
     pub value: f64,
 }
 
+/// The width of a text in average letters: Chinese, Japanese and Korean ones take two.
+fn letters(text: &str) -> usize {
+    text.chars().map(|c| if ('\u{1100}'..='\u{115f}').contains(&c) || c >= '\u{2e80}' { 2 } else { 1 }).sum()
+}
+
+/// `text` cut to `max` letters.
+pub fn short(text: &str, max: usize) -> String {
+    if letters(text) <= max {
+        return text.to_string();
+    }
+    let (kept, _) = split_at_width(text, max.saturating_sub(1));
+    format!("{}\u{2026}", kept.trim_end())
+}
+
+fn split_at_width(text: &str, max: usize) -> (&str, &str) {
+    let mut used = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        used += letters(c.encode_utf8(&mut [0; 4]));
+        used > max
+    });
+    text.split_at(end.map_or(text.len(), |(i, _)| i))
+}
+
+/// A chart label on at most two lines of `max` letters, broken between words where that works.
+pub fn label_lines(label: &str, max: usize) -> Vec<String> {
+    if letters(label) <= max {
+        return vec![label.to_string()];
+    }
+    let (head, tail) = split_at_width(label, max);
+    let at = if tail.starts_with(' ') { head.len() } else { head.rfind(' ').filter(|i| *i > 0).unwrap_or(head.len()) };
+    let (first, rest) = label.split_at(at);
+    vec![first.trim_end().to_string(), short(rest.trim_start(), max)]
+}
+
+/// Width of one letter of a chart label, in pixels.
+const LETTER: f64 = 6.4;
+
+/// The room for each bar of an upright chart, in pixels, and for its label, in letters: enough
+/// for the longest label while the chart stays about as wide as a window.
+pub fn bar_step(data: &[Slice]) -> (f64, usize) {
+    const LEAST: f64 = 64.0;
+    let longest = data.iter().map(|s| letters(&s.label)).max().unwrap_or(0) as f64 * LETTER + 10.0;
+    let most = (840.0 / data.len().max(1) as f64).clamp(LEAST, 160.0);
+    let step = longest.clamp(LEAST, most).round();
+    (step, ((step - 6.0) / LETTER) as usize)
+}
+
 /// The measure of some rows; `values` holds one text per row of the view.
 fn measure_of(rows: &[usize], values: &[String], measure: Measure) -> Option<f64> {
     if measure == Measure::Count {
@@ -478,6 +530,9 @@ mod tests {
         assert_eq!(last.last().unwrap().value, "");
         assert!(groups(&rows[..1], "status", &[], false, false).iter().all(|g| !g.value.is_empty()));
         assert_eq!(groups(&[], "status", &[], false, true).len(), 1);
+        // Empty, it is only there to drop cards into, and never comes before the real columns.
+        let names: Vec<String> = groups(&rows[..1], "status", &strings(&["later"]), false, true).into_iter().map(|g| g.value).collect();
+        assert_eq!(names, ["todo", "later", ""]);
     }
 
     #[test]
@@ -529,6 +584,36 @@ mod tests {
         assert_eq!(rollup(&v, AggKind::CountAll), "3");
         assert_eq!(rollup(&v, AggKind::None), "2, 4");
         assert_eq!(rollup(&[], AggKind::Sum), "");
+    }
+
+    #[test]
+    fn numbers_are_told_from_text() {
+        for yes in ["6", "-2.5", "$1,000", "50%", " 3 "] {
+            assert!(is_number(yes), "{yes}");
+        }
+        for no in ["", "2, 4", "2026-05-01", "North", "%", "3 days"] {
+            assert!(!is_number(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn chart_labels_are_cut_only_without_room() {
+        assert_eq!(label_lines("in progress", 11), ["in progress"]);
+        assert_eq!(label_lines("in progress", 9), ["in", "progress"]);
+        assert_eq!(label_lines("waiting for review", 11), ["waiting for", "review"]);
+        assert_eq!(label_lines("waiting for a second review", 11), ["waiting for", "a second r\u{2026}"]);
+        assert_eq!(label_lines("incomprehensible", 9), ["incompreh", "ensible"]);
+        assert_eq!(label_lines("\u{65e5}\u{672c}\u{8a9e}\u{306e}", 5), ["\u{65e5}\u{672c}", "\u{8a9e}\u{306e}"]);
+        assert_eq!(short("planned", 7), "planned");
+        assert_eq!(short("planned", 5), "plan\u{2026}");
+
+        let bars = |n: usize, label: &str| bar_step(&vec![Slice { label: label.into(), value: 1.0 }; n]);
+        assert_eq!(bars(3, "a").0, 64.0);
+        let (step, max) = bars(4, "in progress");
+        assert!(step < 100.0 && label_lines("in progress", max).len() == 1);
+        assert!(bars(12, "waiting for review").0 * 12.0 <= 840.0);
+        assert!(bars(2, &"long ".repeat(50)).0 <= 160.0);
+        bar_step(&[]);
     }
 
     #[test]

@@ -64,6 +64,9 @@ pub struct ViewerApi {
     /// (query, forward, again) -> count. `again` = step to next/previous match of the same query.
     pub find: Option<Rc<dyn Fn(String, bool, bool) -> LocalFuture<FindCount>>>,
     pub clear_find: Option<Rc<dyn Fn()>>,
+    /// The viewer has a find box of its own: put the cursor there instead of opening the find
+    /// bar. False when the box is not on the page now.
+    pub focus_find: Option<Rc<dyn Fn() -> bool>>,
     /// Ctrl+S / autosave. Resolve Ok(false) when nothing was saved on purpose.
     pub save: Option<SaveFn>,
     /// Outline click: index into the last outline sent through `on_outline`.

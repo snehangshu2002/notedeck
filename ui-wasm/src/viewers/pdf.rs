@@ -137,6 +137,8 @@ struct Inner {
     custom_zoom: RwSignal<Option<(String, String)>>,
     find_text: RwSignal<String>,
     find_label: RwSignal<String>,
+    /// The toolbar's own find box, unless the surface is compact.
+    find_box: NodeRef<html::Input>,
 }
 
 /// Controls one PDF surface (`PdfSurface`). Cheap to clone.
@@ -164,6 +166,7 @@ impl PdfHandle {
             custom_zoom: RwSignal::new(None),
             find_text: RwSignal::new(String::new()),
             find_label: RwSignal::new(String::new()),
+            find_box: NodeRef::new(),
         }))
     }
 
@@ -416,6 +419,14 @@ impl PdfHandle {
         self.0.find_text.try_set(q.to_string());
     }
 
+    /// Put the cursor in the toolbar's own find box. False when it has none.
+    pub fn focus_find(&self) -> bool {
+        let Some(input) = self.0.find_box.get_untracked().filter(|e| e.offset_parent().is_some()) else { return false };
+        let _ = input.focus();
+        input.select();
+        true
+    }
+
     /// SyncTeX inverse search: a click in the document -> (page, x, y) in bp from the page's top-left.
     pub fn inverse_at(&self, client_x: f64, client_y: f64, target: &web_sys::Element) -> Option<(u32, f64, f64)> {
         let core = self.0.core.borrow();
@@ -540,7 +551,7 @@ pub fn PdfSurface(
     let i = handle.0.clone();
     let area_ref = NodeRef::<html::Div>::new();
     let zoom_ref = NodeRef::<html::Select>::new();
-    let find_ref = NodeRef::<html::Input>::new();
+    let find_ref = i.find_box;
 
     {
         let handle = handle.clone();
@@ -774,12 +785,15 @@ pub(super) fn pdf_api(handle: &PdfHandle) -> ViewerApi {
     });
     let h_clear = handle.clone();
     let clear: Rc<dyn Fn()> = Rc::new(move || h_clear.clear_find());
+    let h_focus = handle.clone();
+    let focus_find: Rc<dyn Fn() -> bool> = Rc::new(move || h_focus.focus_find());
     let h_goto = handle.clone();
     let goto_line: Rc<dyn Fn(u32)> = Rc::new(move |page| h_goto.set_page(page));
     ViewerApi {
         can_edit: false,
         find: Some(find),
         clear_find: Some(clear),
+        focus_find: Some(focus_find),
         set_path: Some(Rc::new(|_| {})),
         goto_line: Some(goto_line),
         ..Default::default()

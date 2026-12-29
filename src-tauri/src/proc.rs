@@ -39,7 +39,7 @@ pub fn add_mac_paths() {
 }
 
 /// The missing folders go first, as a shell has them; one that is there keeps its place.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn with_mac_paths(path: &OsStr) -> Option<OsString> {
     let have: Vec<PathBuf> = std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty()).collect();
     let missing = ["/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin"].map(PathBuf::from).into_iter().filter(|p| !have.contains(p));
