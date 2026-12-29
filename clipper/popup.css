@@ -1,0 +1,17 @@
+:root { color-scheme: light dark; }
+body { width: 360px; margin: 0; padding: 12px; font: 13px/1.45 system-ui, sans-serif; }
+[hidden] { display: none !important; }
+h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; }
+h1 img { width: 20px; height: 20px; }
+p { margin: 0 0 10px; }
+label { display: block; margin-bottom: 8px; font-weight: 500; }
+input[type="text"], input[type="password"], select, textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 3px; padding: 5px 7px; font: inherit; font-weight: 400; }
+textarea { font: 11px/1.4 ui-monospace, monospace; resize: vertical; }
+fieldset { display: flex; gap: 14px; margin: 0 0 8px; padding: 0; border: 0; }
+legend { padding: 0; font-weight: 500; }
+fieldset label { display: flex; align-items: center; gap: 4px; margin: 3px 0 0; font-weight: 400; }
+button { padding: 5px 14px; font: inherit; cursor: pointer; }
+button:disabled { cursor: default; }
+#message { padding: 7px 9px; border: 1px solid; border-radius: 6px; overflow-wrap: anywhere; }
+#message.error { color: light-dark(#a4161a, #ff9b9b); }
+.foot { display: flex; gap: 8px; margin: 8px 0 0; }

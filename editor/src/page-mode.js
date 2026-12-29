@@ -7,7 +7,7 @@
  * only source of truth: turning page mode on or off never changes it.
  */
 
-import { Annotation, EditorSelection, EditorState, Facet, Prec, Transaction, findClusterBreak } from '@codemirror/state';
+import { Annotation, EditorSelection, EditorState, Facet, Prec, StateField, Transaction, findClusterBreak } from '@codemirror/state';
 import { EditorView, ViewPlugin, keymap } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { isolateHistory } from '@codemirror/commands';
@@ -24,8 +24,74 @@ import { analyze } from './inline.js';
 import { tableBackspace, tableDelete, tableStep } from './table-nav.js';
 import { fragmentFacet } from './fragment.js';
 import { BLOCK_TARGET_RE, besideId, idAt, idFilter, splitId } from './blockids.js';
+import {
+  PAGE_SETTINGS_CLASSES, pageHeaderExtension, pageSettingsClasses, readPageSettings, samePageSettings,
+} from './page-header.js';
 
 export const pageModeFacet = Facet.define({ combine: (values) => values.some(Boolean) });
+
+/** Reactive per-page settings parsed from YAML front matter. */
+export const pageSettingsField = StateField.define({
+  create: (state) => readPageSettings(state),
+  update(prev, tr) {
+    if (!tr.docChanged) return prev;
+    const next = readPageSettings(tr.state);
+    return samePageSettings(prev, next) ? prev : next;
+  },
+});
+
+function createPageSettingsPlugin() {
+  return ViewPlugin.fromClass(class PageSettingsPlugin {
+    constructor(view) {
+      this.view = view;
+      this.active = !view.state.facet(fragmentFacet);
+      if (!this.active) return;
+      this.hostEl = view.dom.closest('.nd-editor-host');
+      this.lastKey = '';
+      this.locked = false;
+
+      // Also prevent typing/deleting inside nested column/tab pane editors while locked,
+      // while still allowing selection, copying, and clicking Unlock in the page header.
+      this.onBeforeInput = (e) => {
+        if (!this.locked) return;
+        if (e.target?.closest?.('.nd-page-header, .nd-ph-popover, .cm-search')) return;
+        if (e.target?.closest?.('.nd-pane')) e.preventDefault();
+      };
+      this.hostEl?.addEventListener('beforeinput', this.onBeforeInput, true);
+      this.apply();
+    }
+
+    apply() {
+      if (!this.active) return;
+      const settings = this.view.state.field(pageSettingsField);
+      const classes = pageSettingsClasses(settings);
+      const key = classes.join(' ');
+      this.locked = settings.locked;
+      if (key === this.lastKey) return;
+      this.lastKey = key;
+      for (const target of [this.view.dom, this.hostEl]) {
+        if (!target) continue;
+        for (const cls of PAGE_SETTINGS_CLASSES) {
+          target.classList.toggle(cls, classes.includes(cls));
+        }
+      }
+    }
+
+    update(update) {
+      if (!this.active) return;
+      if (update.docChanged) this.apply();
+    }
+
+    destroy() {
+      if (!this.active) return;
+      this.hostEl?.removeEventListener('beforeinput', this.onBeforeInput, true);
+      for (const target of [this.view.dom, this.hostEl]) {
+        if (!target) continue;
+        for (const cls of PAGE_SETTINGS_CLASSES) target.classList.remove(cls);
+      }
+    }
+  });
+}
 
 const HR_RE = /^\s*(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/;
 const QUOTE_RE = /^ {0,3}(?:>[ \t]?)+/;
@@ -1211,10 +1277,19 @@ function titleWatcher(onTitleLeave) {
 export function pageExtension({ onTitleLeave } = {}) {
   return [
     pageModeFacet.of(true),
+    pageSettingsField,
+    Prec.highest(EditorState.readOnly.computeN([pageSettingsField], (state) => (
+      state.field(pageSettingsField).locked ? [true] : []
+    ))),
+    Prec.highest(EditorView.editable.computeN([pageSettingsField], (state) => (
+      state.field(pageSettingsField).locked ? [false] : []
+    ))),
+    createPageSettingsPlugin(),
     toggleState,
     // Listed before `pageFilter`, so that it sees what that one lets through.
     idFilter((tr) => tr.annotation(blockEdit)),
     pageFilter,
+    pageHeaderExtension(),
     Prec.highest(keymap.of([
       { key: 'Backspace', run: run(pageBackspace) },
       { key: 'Delete', run: run(pageDelete) },

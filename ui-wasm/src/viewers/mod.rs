@@ -21,6 +21,7 @@ use leptos::prelude::*;
 use notedeck_types::{HeadingItem, WordStats};
 
 pub mod basic;
+pub mod canvas;
 pub mod common;
 pub mod disk;
 pub mod docx;
@@ -139,6 +140,7 @@ pub fn Viewer(ctx: ViewerCtx) -> impl IntoView {
         ("docx", _) => docx::DocxView(docx::DocxViewProps { ctx }).into_any(),
         ("sheet", _) => sheet::SheetView(sheet::SheetViewProps { ctx }).into_any(),
         ("notebook", _) => notebook::NotebookViewer(notebook::NotebookViewerProps { ctx }).into_any(),
+        ("canvas", _) => canvas::CanvasView(canvas::CanvasViewProps { ctx }).into_any(),
         ("pptx", _) => pptx::PptxView(pptx::PptxViewProps { ctx }).into_any(),
         ("office", _) => office::OfficeView(office::OfficeViewProps { ctx }).into_any(),
         _ => basic::OtherView(basic::OtherViewProps { ctx, message: String::new() }).into_any(),

@@ -149,6 +149,57 @@ fn push_escaped(out: &mut String, s: &str) {
     }
 }
 
+fn push_attr_escaped(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// Render validated `icon`, `cover`, and `cover_pos` from front matter as a Reading View header.
+/// Presets use CSS classes generated from `page::COVER_PRESETS` (no inline styles); image covers
+/// accept only `page::is_safe_cover_path`-validated relative paths with HTML-escaped attributes.
+fn render_page_header(text: &str) -> String {
+    let header = page::parse_header(text);
+    if header.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<header class=\"nd-page-header");
+    if header.cover.is_some() {
+        out.push_str(" has-cover");
+    }
+    if header.icon.is_some() {
+        out.push_str(" has-icon");
+    }
+    out.push_str("\">");
+    match &header.cover {
+        Some(page::Cover::Preset { id, .. }) => {
+            out.push_str("<div class=\"nd-page-cover nd-page-cover-preset\" data-cover=\"");
+            push_attr_escaped(&mut out, id);
+            out.push_str("\" aria-hidden=\"true\"></div>");
+        }
+        Some(page::Cover::Image(rel)) => {
+            out.push_str("<div class=\"nd-page-cover nd-page-cover-img\"><img class=\"nd-page-cover-el\" src=\"");
+            push_attr_escaped(&mut out, rel);
+            out.push_str(&format!("\" alt=\"\" style=\"object-position:center {}%\"></div>", header.cover_pos));
+        }
+        None => {}
+    }
+    if let Some(icon) = &header.icon {
+        out.push_str("<div class=\"nd-page-icon\" aria-hidden=\"true\">");
+        push_escaped(&mut out, icon);
+        out.push_str("</div>");
+    }
+    out.push_str("</header>\n");
+    out
+}
+
 struct SyntectAdapter;
 
 impl SyntaxHighlighterAdapter for SyntectAdapter {
@@ -623,6 +674,23 @@ fn render_with(text: &str, o: &Options, live_blocks: bool, copy: bool) -> Render
         let title = usize::from(page::is_page(text) && page::title(text).is_some() && outline.first().is_some_and(|h| h.level == 1));
         html = html.replace(page::TOC, &contents(&outline[title..]));
     }
+    if live_blocks {
+        let settings = page::parse_settings(text);
+        let header_html = render_page_header(text);
+        if !header_html.is_empty() {
+            html.insert_str(0, &header_html);
+        }
+        let classes = settings.css_classes();
+        if !classes.is_empty() {
+            let class_attr = classes.join(" ");
+            let badge = if settings.locked {
+                "<div class=\"nd-page-lock-badge\" data-locked=\"true\"><svg viewBox=\"0 0 16 16\" width=\"12\" height=\"12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3.5\" y=\"7\" width=\"9\" height=\"6.5\" rx=\"1.5\"/><path d=\"M5.5 7V5a2.5 2.5 0 0 1 5 0v2\"/></svg><span>Locked</span></div>\n"
+            } else {
+                ""
+            };
+            html = format!("<div class=\"nd-page-body {class_attr}\">{badge}{html}</div>");
+        }
+    }
     Rendered { html, outline, stats: word_stats(text, true) }
 }
 
@@ -956,12 +1024,14 @@ pub fn word_stats(text: &str, markdown: bool) -> WordStats {
 }
 
 pub(crate) fn strip_front_matter(text: &str) -> &str {
-    let rest = text.strip_prefix("---\r\n").or_else(|| text.strip_prefix("---\n"));
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = trimmed.strip_prefix("---\r\n").or_else(|| trimmed.strip_prefix("---\n"));
     let Some(rest) = rest else { return text };
     let mut pos = 0;
     for line in rest.split_inclusive('\n') {
         pos += line.len();
-        if line.trim_end_matches(['\r', '\n']) == "---" && line.ends_with('\n') {
+        let clean = line.trim_end_matches(['\r', '\n']);
+        if (clean == "---" || clean == "...") && line.ends_with('\n') {
             return &rest[pos..];
         }
     }
@@ -1038,12 +1108,25 @@ fn strip_css_comments(s: &str) -> String {
     out
 }
 
+fn cover_preset_css() -> String {
+    let mut out = String::new();
+    for (id, bg) in page::COVER_PRESETS {
+        out.push_str(".nd-page-cover-preset[data-cover=\"");
+        out.push_str(id);
+        out.push_str("\"] { background: ");
+        out.push_str(bg);
+        out.push_str("; }\n");
+    }
+    out
+}
+
 pub fn page_css() -> &'static str {
     static CSS: OnceLock<String> = OnceLock::new();
     CSS.get_or_init(|| {
         let light = scoped_syntect_css("pre.nd-hl", pick_theme("light"));
         let dark = scoped_syntect_css("html[data-theme=dark] pre.nd-hl", pick_theme("dark"));
-        format!("{BASE_CSS}\n{COLOR_CSS}\n{BLOCK_CSS}\n{light}\n{dark}")
+        let presets = cover_preset_css();
+        format!("{BASE_CSS}\n{COLOR_CSS}\n{BLOCK_CSS}\n{presets}\n{light}\n{dark}\n{SYNTAX_OVERRIDE_CSS}")
     })
     .as_str()
 }
@@ -1117,8 +1200,8 @@ pub fn highlight_code(path: &str, text: &str, theme: &str) -> String {
 }
 
 const BASE_CSS: &str = r#"
-:root { color-scheme: light; --fg:#171717; --bg:#ffffff; --muted:#525252; --border:#e5e5e5; --code:#f4f4f5; --link:#2563eb; --accent:#2563eb; --mark:#fef08a; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-html[data-theme=dark] { color-scheme: dark; --fg:#eceef2; --bg:#000000; --muted:#9ea6b2; --border:#26282b; --code:#111214; --link:#5eb894; --accent:#5eb894; --mark:#6e581a; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='%23111815' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+:root { color-scheme: light; --fg:#171717; --bg:#ffffff; --muted:#525252; --border:#e5e5e5; --code:#f4f4f5; --nd-code-bg:#f7f6f3; --nd-code-border:rgba(15,23,42,0.08); --nd-code-fg:#24292f; --nd-inline-code-bg:rgba(135,131,120,0.15); --nd-inline-code-fg:#d44040; --link:#2563eb; --accent:#2563eb; --mark:#fef08a; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+html[data-theme=dark] { color-scheme: dark; --fg:#eceef2; --bg:#000000; --muted:#9ea6b2; --border:#26282b; --code:#111214; --nd-code-bg:#20232a; --nd-code-border:rgba(255,255,255,0.08); --nd-code-fg:#e4e7ee; --nd-inline-code-bg:rgba(135,131,120,0.22); --nd-inline-code-fg:#ff7b72; --link:#5eb894; --accent:#5eb894; --mark:#6e581a; --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5' stroke='%23111815' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 html { background: var(--bg); }
 body { color: var(--fg); background: var(--bg); font: 15px/1.66 "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
        box-sizing: border-box; max-width: 800px; margin: 0 auto; padding: 1.2rem 40px 6rem; overflow-wrap: break-word; }
@@ -1129,9 +1212,35 @@ h3 { font-size: 1.1em; }
 a { color: var(--link); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 2px; }
 a:hover { text-decoration-color: currentColor; }
 code, pre { font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", "DejaVu Sans Mono", monospace; font-size: .9em; }
-code { background: var(--code); padding: .15em .35em; border-radius: 5px; }
-pre { background: var(--code); padding: 1em; border-radius: 8px; overflow: auto; }
-pre code { background: none; padding: 0; }
+code { background: var(--nd-inline-code-bg); color: var(--nd-inline-code-fg); padding: .16em .38em; border-radius: 4px; font-size: .87em; }
+pre { background: var(--nd-code-bg); color: var(--nd-code-fg); border: 1px solid var(--nd-code-border); padding: 1.05em 1.2em; border-radius: 10px; overflow: auto; line-height: 1.55; }
+pre code { background: none; color: inherit; padding: 0; border-radius: 0; font-size: 1em; }
+.nd-code-block { position: relative; margin: 1em 0; border-radius: 10px; border: 1px solid var(--nd-code-border); background: var(--nd-code-bg); overflow: hidden; }
+.nd-code-block > pre { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 2.35em 1.2em 1.05em; }
+.nd-code-block.is-wrapped > pre, pre.is-wrapped { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.nd-code-toolbar { position: absolute; top: 8px; right: 8px; z-index: 2; display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; border-radius: 7px; border: 1px solid var(--nd-code-border); background: color-mix(in srgb, var(--nd-code-bg) 82%, var(--fg) 6%); backdrop-filter: blur(6px); font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 11.5px; line-height: 1.2; color: var(--muted); opacity: .82; transition: opacity .15s ease; }
+.nd-code-block:hover .nd-code-toolbar, .nd-code-block:focus-within .nd-code-toolbar { opacity: 1; }
+.nd-code-lang { padding: 2px 7px; font-weight: 500; user-select: none; white-space: nowrap; }
+.nd-code-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.nd-code-btn:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); }
+.nd-code-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nd-code-btn.is-active { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.nd-code-btn.is-copied { color: #16a34a; }
+html[data-theme=dark] .nd-code-btn.is-copied { color: #4ade80; }
+.nd-code-btn svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.nd-page-header { margin: 0 0 .85rem; }
+.nd-page-header.has-cover { margin-bottom: 1rem; }
+.nd-page-cover { width: 100%; height: 220px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--code); }
+.nd-page-cover-el { display: block; width: 100%; height: 100%; object-fit: cover; }
+.nd-page-icon { font-size: 56px; line-height: 1.15; margin-top: .25rem; user-select: none; }
+.nd-page-header.has-cover .nd-page-icon { position: relative; z-index: 1; margin: -36px 0 0 14px; display: inline-block; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .18)); }
+body:has(> .nd-page-body.nd-full-width) { max-width: none; }
+.nd-page-body.nd-font-serif { font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, Cambria, "Times New Roman", serif; }
+.nd-page-body.nd-font-mono { font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", "DejaVu Sans Mono", Menlo, monospace; }
+.nd-page-body.nd-small-text { font-size: 13px; line-height: 1.58; }
+.nd-page-body.nd-locked input.nd-task { pointer-events: none; opacity: 0.65; }
+.nd-page-lock-badge { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 .6rem; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--code); color: var(--muted); font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 12px; font-weight: 500; user-select: none; }
+@media print { .nd-code-toolbar { display: none; } .nd-code-block > pre { padding: 1em; white-space: pre-wrap; } .nd-page-cover { height: 140px; border-radius: 6px; } .nd-page-lock-badge { display: none; } }
 blockquote { margin: 0; padding: 0 1em; color: var(--muted); border-left: .25em solid var(--border); }
 table { border-collapse: collapse; display: block; overflow: auto; }
 th, td { border-bottom: 1px solid var(--border); padding: 7px 10px; }
@@ -1280,13 +1389,45 @@ div.nd-tabs > details > summary { font-weight: 600; }
 }
 "#;
 
+/* Notion-aligned syntax colors matching editor/src/index.js darkHighlight/lightHighlight. */
+const SYNTAX_OVERRIDE_CSS: &str = r#"
+pre.nd-hl { color: #24292f; }
+pre.nd-hl .keyword, pre.nd-hl .storage.type, pre.nd-hl .storage.modifier { color: #7c3aed; }
+pre.nd-hl .string, pre.nd-hl .markup.inserted { color: #0f7b45; }
+pre.nd-hl .comment, pre.nd-hl .punctuation.definition.comment { color: #6e7781; font-style: italic; }
+pre.nd-hl .constant, pre.nd-hl .constant.numeric, pre.nd-hl .constant.language, pre.nd-hl .constant.other { color: #c2410c; }
+pre.nd-hl .entity.name.function, pre.nd-hl .support.function, pre.nd-hl .variable.function, pre.nd-hl .entity.name.label { color: #1d4ed8; }
+pre.nd-hl .entity.name.type, pre.nd-hl .entity.name.class, pre.nd-hl .entity.name.struct, pre.nd-hl .entity.name.enum, pre.nd-hl .entity.name.trait, pre.nd-hl .entity.name.interface, pre.nd-hl .entity.name.namespace, pre.nd-hl .support.type, pre.nd-hl .support.class, pre.nd-hl .entity.other.inherited-class, pre.nd-hl .meta.annotation { color: #b45309; }
+pre.nd-hl .entity.name.tag, pre.nd-hl .markup.deleted, pre.nd-hl .support.macro, pre.nd-hl .variable.other.member { color: #cf222e; }
+pre.nd-hl .keyword.operator, pre.nd-hl .constant.character.escape, pre.nd-hl .string.regexp, pre.nd-hl .entity.other.attribute-name, pre.nd-hl .markup.underline.link { color: #0e7490; }
+pre.nd-hl .invalid { color: #cf222e; }
+html[data-theme=dark] pre.nd-hl { color: #e4e7ee; }
+html[data-theme=dark] pre.nd-hl .keyword, html[data-theme=dark] pre.nd-hl .storage.type, html[data-theme=dark] pre.nd-hl .storage.modifier { color: #b794f6; }
+html[data-theme=dark] pre.nd-hl .string, html[data-theme=dark] pre.nd-hl .markup.inserted { color: #7ee29a; }
+html[data-theme=dark] pre.nd-hl .comment, html[data-theme=dark] pre.nd-hl .punctuation.definition.comment { color: #858e9e; font-style: italic; }
+html[data-theme=dark] pre.nd-hl .constant, html[data-theme=dark] pre.nd-hl .constant.numeric, html[data-theme=dark] pre.nd-hl .constant.language, html[data-theme=dark] pre.nd-hl .constant.other { color: #ff9e68; }
+html[data-theme=dark] pre.nd-hl .entity.name.function, html[data-theme=dark] pre.nd-hl .support.function, html[data-theme=dark] pre.nd-hl .variable.function, html[data-theme=dark] pre.nd-hl .entity.name.label { color: #79b8ff; }
+html[data-theme=dark] pre.nd-hl .entity.name.type, html[data-theme=dark] pre.nd-hl .entity.name.class, html[data-theme=dark] pre.nd-hl .entity.name.struct, html[data-theme=dark] pre.nd-hl .entity.name.enum, html[data-theme=dark] pre.nd-hl .entity.name.trait, html[data-theme=dark] pre.nd-hl .entity.name.interface, html[data-theme=dark] pre.nd-hl .entity.name.namespace, html[data-theme=dark] pre.nd-hl .support.type, html[data-theme=dark] pre.nd-hl .support.class, html[data-theme=dark] pre.nd-hl .entity.other.inherited-class, html[data-theme=dark] pre.nd-hl .meta.annotation { color: #f6c177; }
+html[data-theme=dark] pre.nd-hl .entity.name.tag, html[data-theme=dark] pre.nd-hl .markup.deleted, html[data-theme=dark] pre.nd-hl .support.macro, html[data-theme=dark] pre.nd-hl .variable.other.member { color: #f28b82; }
+html[data-theme=dark] pre.nd-hl .keyword.operator, html[data-theme=dark] pre.nd-hl .constant.character.escape, html[data-theme=dark] pre.nd-hl .string.regexp, html[data-theme=dark] pre.nd-hl .entity.other.attribute-name, html[data-theme=dark] pre.nd-hl .markup.underline.link { color: #7dd3e8; }
+html[data-theme=dark] pre.nd-hl .invalid { color: #ff6b6b; }
+"#;
+
 pub fn page(body_html: &str, theme: &str, base: Option<&str>) -> String {
     let base_tag = base.map(|b| format!("<base href=\"{b}\">")).unwrap_or_default();
     let theme = if theme == "dark" { "dark" } else { "light" };
     let css = page_css();
-    // The bridge (without a token) only typesets math, draws diagrams and makes tabs work; it
-    // loads KaTeX and Mermaid from /__nd/vendor/.
-    let math = if body_html.contains("data-math-style") || body_html.contains("class=\"nd-mermaid\"") || body_html.contains("class=\"nd-tabs\"") { "<script src=\"/__nd/frame-bridge.js\"></script>" } else { "" };
+    // The bridge (without a token) only typesets math, draws diagrams, makes tabs work and wires
+    // fenced code block toolbars; it loads KaTeX and Mermaid from /__nd/vendor/.
+    let math = if body_html.contains("data-math-style")
+        || body_html.contains("class=\"nd-mermaid\"")
+        || body_html.contains("class=\"nd-tabs\"")
+        || body_html.contains("nd-hl")
+    {
+        "<script src=\"/__nd/frame-bridge.js\"></script>"
+    } else {
+        ""
+    };
     format!(
         "<!DOCTYPE html><html data-theme=\"{theme}\"><head><meta charset=\"utf-8\">{base_tag}<style>{css}</style></head><body>{body_html}{math}</body></html>"
     )
@@ -1729,5 +1870,108 @@ mod tests {
         assert!(!adds_active_content("", cells));
         // A line break is nothing more than that.
         assert!(adds_active_content("", "a<br onclick=x>b\n"));
+    }
+
+    #[test]
+    fn page_header_renders_presets_and_safe_images_and_hides_raw_keys() {
+        let md_preset = "---\neditor: page\nicon: \"\u{1f680}\"\ncover: gradient:ocean\ncover_pos: 25\n---\n\n# Launch\n";
+        assert!(page::is_page(md_preset));
+        let html = render(md_preset);
+        assert!(html.contains("class=\"nd-page-header has-cover has-icon\""), "{html}");
+        assert!(html.contains("data-cover=\"gradient:ocean\""), "{html}");
+        assert!(html.contains("class=\"nd-page-icon\" aria-hidden=\"true\">\u{1f680}</div>"), "{html}");
+        assert!(!html.contains("gradient:ocean</"), "{html}");
+        assert!(!html.contains("cover_pos"), "{html}");
+        // Presets have CSS rules from the shared list and no inline styles on preset divs.
+        assert!(!html.contains("style=\"background"), "{html}");
+        for (id, css) in page::COVER_PRESETS {
+            assert!(page_css().contains(&format!("[data-cover=\"{id}\"] {{ background: {css}; }}")), "{id}");
+        }
+
+        let md_img = "---\neditor: page\ncover: assets/my%20cover.png\ncover_pos: 180\n---\n\n# Pic\n";
+        let html = render(md_img);
+        assert!(html.contains("<img class=\"nd-page-cover-el\" src=\"assets/my%20cover.png\" alt=\"\" style=\"object-position:center 100%\">"), "{html}");
+        assert!(!html.contains("cover_pos"), "{html}");
+
+        // Apostrophes in valid filenames are safely attribute-escaped.
+        let md_apos = "---\neditor: page\ncover: \"assets/bob's.png\"\n---\n# Pic\n";
+        assert!(render(md_apos).contains("src=\"assets/bob&#39;s.png\""));
+
+        // Unsafe covers are dropped; raw front matter never leaks.
+        for bad in ["../secret.png", "https://evil.example/a.png", "javascript:alert(1)//.png", "data:image/png;base64,abc.png", "/etc/a.png", "assets/a\\\"onerror=alert(1).png", "assets/<svg>.png"] {
+            let md = format!("---\neditor: page\ncover: \"{bad}\"\n---\n# Safe\n");
+            let html = render(&md);
+            assert!(!html.contains("nd-page-cover"), "{bad}: {html}");
+            assert!(!html.contains("onerror="), "{bad}: {html}");
+        }
+
+        // Unsandboxed renderers never emit cover image tags.
+        assert!(!render_inert(md_img).contains("nd-page-header"));
+        assert!(!render_copy(md_img).contains("nd-page-header"));
+
+        // Rendered page with fenced code loads frame-bridge.js and has no inline event handlers.
+        let code_html = render("```rust\nfn x() {}\n```\n");
+        let doc = page(&code_html, "dark", None);
+        assert!(doc.contains("/__nd/frame-bridge.js"), "{doc}");
+        assert!(!doc.contains("onclick="), "{doc}");
+    }
+
+    #[test]
+    fn page_css_includes_notion_syntax_and_inline_code_tokens() {
+        let css = page_css();
+        for needle in [
+            "--nd-code-bg:#f7f6f3",
+            "--nd-code-bg:#20232a",
+            "--nd-inline-code-fg:#d44040",
+            "--nd-inline-code-fg:#ff7b72",
+            "#7c3aed",
+            "#b794f6",
+            "#0f7b45",
+            "#7ee29a",
+            "#6e7781",
+            "#858e9e",
+            "#c2410c",
+            "#ff9e68",
+            ".nd-code-toolbar",
+            ".nd-page-cover",
+            ".nd-font-serif",
+            ".nd-font-mono",
+            ".nd-small-text",
+            ".nd-full-width",
+            ".nd-locked",
+            ".nd-page-lock-badge",
+        ] {
+            assert!(css.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn page_settings_apply_classes_badge_and_hide_raw_keys() {
+        let md = "---\neditor: page\nfont: serif\nsmall_text: true\nfull_width: true\nlocked: true\n---\n\n# Styled\n\nBody text.\n";
+        let html = render(md);
+        assert!(html.contains("nd-page-body nd-font-serif nd-small-text nd-full-width nd-locked"), "{html}");
+        assert!(html.contains("class=\"nd-page-lock-badge\""), "{html}");
+        assert!(html.contains("<h1>") || html.contains("Styled"), "{html}");
+        for raw in ["small_text", "full_width", "locked: true", "font: serif"] {
+            assert!(!html.contains(raw), "raw front matter leaked ({raw}): {html}");
+        }
+
+        let md_mono = "\u{feff}---\r\neditor: page\r\nfont: mono\r\n...\r\n\n# Mono\n";
+        let html_mono = render(md_mono);
+        assert!(html_mono.contains("nd-page-body nd-font-mono"), "{html_mono}");
+        assert!(!html_mono.contains("nd-page-lock-badge"), "{html_mono}");
+        assert!(!html_mono.contains("font: mono"), "{html_mono}");
+
+        let md_default = "---\neditor: page\nfont: sans\nsmall_text: false\nfull_width: false\nlocked: false\n---\n\n# Default\n";
+        let html_default = render(md_default);
+        assert!(!html_default.contains("nd-page-body"), "{html_default}");
+        assert!(!html_default.contains("nd-font-serif") && !html_default.contains("nd-font-mono"), "{html_default}");
+        assert!(!html_default.contains("small_text") && !html_default.contains("full_width") && !html_default.contains("locked"), "{html_default}");
+
+        // Unsandboxed renderers never wrap with page-body or emit lock badge.
+        assert!(!render_inert(md).contains("nd-page-body"));
+        assert!(!render_copy(md).contains("nd-page-body"));
+        assert!(!render_inert(md).contains("nd-page-lock-badge"));
+        assert!(!render_copy(md).contains("nd-page-lock-badge"));
     }
 }

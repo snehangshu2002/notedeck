@@ -291,8 +291,169 @@
     mmdQueue = mmdQueue.then(run).catch(function() {});
     return mmdQueue;
   }
+  // ---- Code blocks: wrap fenced code `<pre class="nd-hl">` with a floating top-right toolbar
+  // (language label, Copy button, Wrap toggle). All wiring stays in this external script (no
+  // inline handlers or inline scripts) so NOTE_CSP stays clean.
+  var CODE_LANG_NAMES = {
+    js: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", javascript: "JavaScript", jsx: "JSX",
+    ts: "TypeScript", mts: "TypeScript", cts: "TypeScript", typescript: "TypeScript", tsx: "TSX",
+    py: "Python", python: "Python", pyw: "Python",
+    rs: "Rust", rust: "Rust",
+    json: "JSON", jsonc: "JSONC",
+    yml: "YAML", yaml: "YAML",
+    toml: "TOML",
+    sh: "Bash", bash: "Bash", zsh: "Zsh", shell: "Shell", console: "Shell",
+    ps1: "PowerShell", pwsh: "PowerShell", powershell: "PowerShell",
+    sql: "SQL",
+    html: "HTML", htm: "HTML", xhtml: "XHTML", xml: "XML", svg: "SVG",
+    css: "CSS", scss: "SCSS", less: "Less",
+    go: "Go", golang: "Go",
+    c: "C", h: "C", cpp: "C++", cc: "C++", cxx: "C++", hpp: "C++", hh: "C++", hxx: "C++", "c++": "C++",
+    java: "Java",
+    cs: "C#", csharp: "C#", "c#": "C#",
+    rb: "Ruby", ruby: "Ruby",
+    php: "PHP",
+    swift: "Swift",
+    kt: "Kotlin", kotlin: "Kotlin",
+    r: "R",
+    lua: "Lua",
+    md: "Markdown", markdown: "Markdown", mdown: "Markdown", mkd: "Markdown",
+    diff: "Diff", patch: "Patch",
+    dockerfile: "Dockerfile", docker: "Dockerfile",
+    ini: "INI", cfg: "INI", conf: "Config",
+    graphql: "GraphQL", gql: "GraphQL",
+    tex: "LaTeX", latex: "LaTeX",
+    plain: "Plain text", plaintext: "Plain text", text: "Plain text", txt: "Plain text"
+  };
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function makeSvgIcon(paths) {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < paths.length; i++) {
+      var p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", paths[i]);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+  function codeLangLabel(pre, code) {
+    var raw = pre.getAttribute("data-lang") || pre.getAttribute("lang") || "";
+    if (!raw && code && code.className) {
+      var m = /(?:^|\s)language-([^\s]+)/.exec(code.className);
+      if (m) raw = m[1];
+    }
+    raw = String(raw || "").trim();
+    if (!raw) return "Plain text";
+    var low = raw.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(CODE_LANG_NAMES, low) ? CODE_LANG_NAMES[low] : raw;
+  }
+  function copyText(text, done) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(function() { done(true); }, function() { fallbackCopy(text, done); });
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+  function fallbackCopy(text, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    var sel = document.getSelection();
+    var saved = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    ta.remove();
+    if (saved && sel) {
+      try { sel.removeAllRanges(); sel.addRange(saved); } catch (e) {}
+    }
+    done(ok);
+  }
+  function wireCodeBlocks() {
+    var pres = document.querySelectorAll("pre.nd-hl");
+    for (var i = 0; i < pres.length; i++) (function(pre) {
+      if (pre.parentElement && pre.parentElement.classList.contains("nd-code-block")) return;
+      if (pre.closest && pre.closest(".nd-mermaid, .nd-html-live, .nd-embed-card")) return;
+      var code = pre.querySelector(":scope > code");
+      if (code && code.hasAttribute("data-math-style")) return;
+
+      var wrap = document.createElement("div");
+      wrap.className = "nd-code-block";
+
+      var bar = document.createElement("div");
+      bar.className = "nd-code-toolbar";
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "Code block actions");
+
+      var langEl = document.createElement("span");
+      langEl.className = "nd-code-lang";
+      langEl.textContent = codeLangLabel(pre, code);
+
+      var wrapBtn = document.createElement("button");
+      wrapBtn.type = "button";
+      wrapBtn.className = "nd-code-btn nd-code-wrap";
+      wrapBtn.setAttribute("aria-pressed", "false");
+      wrapBtn.title = "Toggle line wrap";
+      wrapBtn.appendChild(makeSvgIcon(["M3 6h18", "M3 12h15a3 3 0 1 1 0 6h-4", "M16 16l-2 2 2 2", "M3 18h7"]));
+      var wrapLabel = document.createElement("span");
+      wrapLabel.textContent = "Wrap";
+      wrapBtn.appendChild(wrapLabel);
+      wrapBtn.addEventListener("click", function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var on = wrap.classList.toggle("is-wrapped");
+        wrapBtn.classList.toggle("is-active", on);
+        wrapBtn.setAttribute("aria-pressed", String(on));
+        if (TOKEN) postSize();
+      });
+
+      var copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "nd-code-btn nd-code-copy";
+      copyBtn.title = "Copy code";
+      var copyIcon = makeSvgIcon(["M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z", "M5 15H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"]);
+      var checkIcon = makeSvgIcon(["M20 6L9 17l-5-5"]);
+      var copyLabel = document.createElement("span");
+      copyLabel.textContent = "Copy";
+      copyBtn.appendChild(copyIcon);
+      copyBtn.appendChild(copyLabel);
+      var resetTimer = null;
+      copyBtn.addEventListener("click", function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var text = (code || pre).textContent || "";
+        copyText(text, function(ok) {
+          if (!ok) return;
+          copyBtn.classList.add("is-copied");
+          copyBtn.replaceChild(checkIcon, copyBtn.firstChild);
+          copyLabel.textContent = "Copied";
+          clearTimeout(resetTimer);
+          resetTimer = setTimeout(function() {
+            copyBtn.classList.remove("is-copied");
+            if (copyBtn.firstChild !== copyIcon) copyBtn.replaceChild(copyIcon, copyBtn.firstChild);
+            copyLabel.textContent = "Copy";
+          }, 1600);
+        });
+      });
+
+      bar.appendChild(langEl);
+      bar.appendChild(wrapBtn);
+      bar.appendChild(copyBtn);
+
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(bar);
+      wrap.appendChild(pre);
+    })(pres[i]);
+  }
+
   // A page opened by `?render=md` has no token and no app to talk to: only draw.
-  if (!TOKEN) { wireTabs(); renderMermaid(); return; }
+  if (!TOKEN) { wireTabs(); wireCodeBlocks(); renderMermaid(); return; }
   var suppressScroll = false;
   var suppressTimer = null;
   var scrollRaf = null;
@@ -362,8 +523,8 @@
       acceptNode: function(node) {
         var p = node.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
-        // A <mark> inside a drawing would break it.
-        if (p.closest && p.closest("svg, .nd-mermaid-menu")) return NodeFilter.FILTER_REJECT;
+        // A <mark> inside a drawing would break it, and toolbar buttons shouldn't match find.
+        if (p.closest && p.closest("svg, .nd-mermaid-menu, .nd-code-toolbar")) return NodeFilter.FILTER_REJECT;
         // A tab's name is found on its tab, not in the heading that only paper shows.
         if (p.tagName === "SUMMARY" && p.parentElement && p.parentElement.parentElement && p.parentElement.parentElement.classList.contains("nd-tabs-on")) return NodeFilter.FILTER_REJECT;
         var tag = p.tagName;
@@ -473,7 +634,7 @@
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
     var text = "", at = [], node;
     while ((node = walker.nextNode())) {
-      if (node.parentElement.closest("script, style, .nd-tablist, .nd-synced-bar")) continue;
+      if (node.parentElement.closest("script, style, .nd-tablist, .nd-synced-bar, .nd-code-toolbar")) continue;
       for (var i = 0; i < node.data.length; i++) {
         var space = /\s/.test(node.data[i]);
         if (space && (!text || text[text.length - 1] === " ")) continue;
@@ -740,6 +901,7 @@
       hits = [];
       document.body.innerHTML = d.html;
       wireTabs();
+      wireCodeBlocks();
       wireNote();
       markComments();
       var restore = function() {
@@ -848,6 +1010,7 @@
     }
   });
   wireTabs();
+  wireCodeBlocks();
   wireNote();
   renderMermaid();
 })();

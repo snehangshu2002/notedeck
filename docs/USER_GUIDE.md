@@ -1152,6 +1152,21 @@ tags: [garden, science]
 
 ![A folder as cards](screenshots/guide/folder-gallery.png)
 
+**Board** puts the files in columns by one property, such as `status`. Drag a card to another column, or use the menu on
+the card, and the note's property changes. **Add column** makes a column for a new value, and **New** makes a page that
+already has the column's value. A locked page can't be moved.
+
+**List** shows the same groups as short rows that fold.
+
+**Timeline** draws each file as a bar between two dates. Choose the properties for the start and the end, written like
+`2026-12-28`. Files without a date are listed below.
+
+**Chart** counts the files for each value of a property, or shows the sum or average of a number.
+
+**Link tables together:** write a link in a property, such as `project: "[[Apollo]]"`. The table shows it as a button that
+opens the note. **Rollup** at the end of the title row adds a column with values from the linked notes, such as the sum of
+their `budget`.
+
 ---
 
 ## 10. Daily notes, templates and quick capture

@@ -68,7 +68,7 @@ pub fn TopBar() -> impl IntoView {
                 <span class="tb-sep"></span>
                 <NavGroup/>
                 {move || match (store.main.get(), store.current.get()) {
-                    (MainView::File(_) | MainView::Folder, Some(Current::Entry { root, path, .. })) => view! { <Breadcrumb root=root path=path/> }.into_any(),
+                    (MainView::File(_) | MainView::Folder, Some(Current::Entry { root, path, is_dir, .. })) => view! { <Breadcrumb root=root path=path is_dir=is_dir/> }.into_any(),
                     (MainView::Tag(t), _) => plain(Some("tag"), format!("#{t}")),
                     (MainView::Missing(name), _) => plain(None, name),
                     (MainView::Graph, _) => plain(None, "Graph".into()),
@@ -106,16 +106,25 @@ pub fn DocHead() -> impl IntoView {
     let name = move || {
         store.current.with(|c| match c {
             Some(Current::Entry { root, path, .. }) if path.is_empty() => store.root_name(*root),
-            Some(Current::Entry { path, .. }) => crate::util::base_name(path).to_string(),
+            Some(Current::Entry { path, is_dir, .. }) => crate::util::entry_display_name(path, *is_dir).to_string(),
             Some(Current::Tag(t)) => format!("#{t}"),
             None => String::new(),
+        })
+    };
+    let zen_icon = move || {
+        store.current.with(|c| match c {
+            Some(Current::Entry { root, path, is_dir: false, .. }) => store.page_icon(*root, path),
+            _ => None,
         })
     };
     view! {
         <div id="doc-head" hidden=empty>
             <button class="icon-btn" id="tb-sidebar-toggle" title=move || store.tip("Show sidebar", "toggle-sidebar") aria-label="Show sidebar"
                 hidden=move || !store.sidebar_collapsed.get() on:click=move |_| store.toggle_sidebar()>{icon_view("panelLeft", "")}</button>
-            <span class="zen-name" hidden=move || !store.zen.get()>{name}</span>
+            <span class="zen-name" hidden=move || !store.zen.get()>
+                {move || zen_icon().map(|emoji| view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> })}
+                {name}
+            </span>
             <crate::tabs::TabBar/>
             {move || (compact.get() && !on_loose(store)).then(|| view! { <Tags inline=2/> })}
             <Toolbar/>
@@ -162,12 +171,23 @@ pub fn StatusPath() -> impl IntoView {
     let store = use_store();
     move || {
         store.config.track();
-        let Some(Current::Entry { root, path, .. }) = store.current.get() else { return ().into_any() };
+        let Some(Current::Entry { root, path, is_dir, .. }) = store.current.get() else { return ().into_any() };
         let loose = store.loose_path(root);
         // A single file is named alone: its folder is not open.
         let mut parts = if loose.is_some() { Vec::new() } else { vec![store.root_name(root)] };
-        parts.extend(path.split('/').filter(|p| !p.is_empty()).map(String::from));
-        let title = loose.unwrap_or_else(|| parts.join(" / "));
+        let segs: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let seg_count = segs.len();
+        for (i, seg) in segs.into_iter().enumerate() {
+            let shown = if i + 1 == seg_count { crate::util::entry_display_name(seg, is_dir) } else { seg };
+            parts.push(shown.to_string());
+        }
+        let title = loose.unwrap_or_else(|| {
+            if path.is_empty() {
+                store.root_name(root)
+            } else {
+                format!("{} / {}", store.root_name(root), path.replace('/', " / "))
+            }
+        });
         let last = parts.len() - 1;
         view! {
             <span class="status-path" title=title>
@@ -182,11 +202,18 @@ pub fn StatusPath() -> impl IntoView {
 }
 
 #[component]
-fn Breadcrumb(root: u32, path: String) -> impl IntoView {
+fn Breadcrumb(root: u32, path: String, is_dir: bool) -> impl IntoView {
     let store = use_store();
     if let Some(full) = store.loose_path(root) {
+        let shown = crate::util::entry_display_name(&path, is_dir).to_string();
+        let leaf_path = path.clone();
         return view! {
-            <nav class="breadcrumb" aria-label="Location" title=full><span class="crumb current">{path}</span></nav>
+            <nav class="breadcrumb" aria-label="Location" title=full>
+                <span class="crumb current">
+                    {move || (!is_dir).then(|| store.page_icon(root, &leaf_path)).flatten().map(|emoji| view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> })}
+                    {shown}
+                </span>
+            </nav>
             <button class="pill-btn" id="open-its-folder" title=names::OPEN_ITS_FOLDER aria-label=names::OPEN_ITS_FOLDER
                 on:click=move |_| spawn(async move { store.open_its_folder(root).await })>{icon_view("folderOpen", "")}<span>{names::OPEN_ITS_FOLDER}</span></button>
         }
@@ -206,7 +233,14 @@ fn Breadcrumb(root: u32, path: String) -> impl IntoView {
             crumbs.push(view! { <span class="crumb-sep">"/"</span> }.into_any());
         }
         if i == n - 1 {
-            crumbs.push(view! { <span class="crumb current" title=p.clone()>{p.clone()}</span> }.into_any());
+            let shown = crate::util::entry_display_name(&p, is_dir).to_string();
+            let leaf_path = acc.clone();
+            crumbs.push(view! {
+                <span class="crumb current" title=p>
+                    {move || (!is_dir).then(|| store.page_icon(root, &leaf_path)).flatten().map(|emoji| view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> })}
+                    {shown}
+                </span>
+            }.into_any());
         } else {
             above.push((Some(p.clone()), acc.clone()));
             crumbs.push(view! { <button class="crumb" data-path=acc.clone()>{p}</button> }.into_any());
@@ -330,6 +364,11 @@ fn FileActions(kind: String) -> impl IntoView {
                     {icon_view("comment", "")}
                     <span class="comments-count" hidden=move || store.comments.open_count() == 0>{move || store.comments.open_count()}</span>
                 </button>
+            })}
+            {move || crate::ai_panel::enabled().then(|| view! {
+                <button class="icon-btn" id="tb-ai" title=move || store.tip("AI assistant", "ai-assistant") aria-label="AI assistant"
+                    aria-pressed=move || crate::ai_panel::is_open().to_string()
+                    on:click=move |_| crate::ai_panel::toggle_panel(store)>{icon_view("sparkle", "")}</button>
             })}
             <button class="pill-btn tb-note-btn" id="tb-notes" title=move || store.tip("Companion note and file information", "companion-note")
                 class:active=move || store.notes_visible() class:has-note=move || store.meta.with(|m| m.has_note)

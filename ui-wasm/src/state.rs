@@ -143,6 +143,8 @@ pub struct Store {
     pub folder_filter: RwSignal<String>,
     /// Bumped whenever a library's index changed.
     pub index_rev: RwSignal<u64>,
+    /// Page emoji icons indexed from YAML front matter: `(root, rel_path) -> sanitized emoji`.
+    pub page_icons: RwSignal<HashMap<(u32, String), String>>,
 
     // status bar
     pub words: RwSignal<Option<WordStats>>,
@@ -280,6 +282,7 @@ impl Store {
             folder_sort: RwSignal::new(crate::folder::sort_from_storage()),
             folder_filter: RwSignal::new(String::new()),
             index_rev: RwSignal::new(0),
+            page_icons: RwSignal::new(HashMap::new()),
             words: RwSignal::new(None),
             find_open: RwSignal::new(false),
             find_query: RwSignal::new(String::new()),
@@ -353,6 +356,45 @@ impl Store {
 
     pub fn root_name(&self, id: u32) -> String {
         self.root_by_id(id).map(|r| r.name).unwrap_or_else(|| "Folder".into())
+    }
+
+    /// Sanitized page emoji icon for `(root, path)`, if set (reactive).
+    pub fn page_icon(&self, root: u32, path: &str) -> Option<String> {
+        if path.is_empty() {
+            return None;
+        }
+        self.page_icons
+            .with(|m| m.get(&(root, path.to_string())).cloned())
+            .and_then(|raw| notedeck_types::page::sanitize_icon(&raw))
+    }
+
+    /// Replace cached page emoji icons for `root` (skips notifying listeners when unchanged).
+    pub fn set_page_icons(&self, root: u32, icons: HashMap<String, String>) {
+        let clean: HashMap<String, String> = icons
+            .into_iter()
+            .filter_map(|(path, raw)| notedeck_types::page::sanitize_icon(&raw).map(|icon| (path, icon)))
+            .collect();
+        let unchanged = self.page_icons.with_untracked(|m| {
+            let mut count = 0usize;
+            for ((r, p), v) in m.iter() {
+                if *r == root {
+                    if clean.get(p) != Some(v) {
+                        return false;
+                    }
+                    count += 1;
+                }
+            }
+            count == clean.len()
+        });
+        if unchanged {
+            return;
+        }
+        self.page_icons.update(|m| {
+            m.retain(|(r, _), _| *r != root);
+            for (path, icon) in clean {
+                m.insert((root, path), icon);
+            }
+        });
     }
 
     /// Find a node in the loaded trees. `path == ""` is the library root as a synthetic folder
@@ -446,6 +488,22 @@ impl Store {
 
 pub fn use_store() -> Store {
     expect_context::<Store>()
+}
+
+/// Fetch and update cached page emoji icons for `root` from the backend index.
+#[allow(dead_code)] // Called by app.rs hook wired by backend-wire.
+pub async fn refresh_page_icons(store: Store, root: u32) {
+    if store.is_loose(root) {
+        return;
+    }
+    if let Ok(icons) = crate::tauri::invoke::<_, HashMap<String, String>>(
+        "page_icons",
+        &serde_json::json!({ "root": root }),
+    )
+    .await
+    {
+        store.set_page_icons(root, icons);
+    }
 }
 
 /// The node at `path` below `nodes` (`/`-separated, as in the tree).

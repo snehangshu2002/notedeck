@@ -2,7 +2,7 @@
 //! Holds the full-text index, companion file notes, tags, favorites and recently opened files.
 //! Paths are stored relative to the library root so the folder can be moved.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1013,6 +1013,23 @@ pub fn paths_with_prop(conn: &Connection, key: &str, value: &str) -> rusqlite::R
     rows.collect()
 }
 
+/// All sanitized page emoji icons (`path -> emoji`) indexed in `note_props`.
+#[allow(dead_code)] // Wired into commands.rs by backend-wire.
+pub fn page_icons(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, value FROM note_props WHERE key = 'icon' AND value_type = 'string'",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (path, raw) = row?;
+        if let Some(icon) = notedeck_types::page::sanitize_icon(&raw) {
+            out.insert(path, icon);
+        }
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- pdf_annotations
 
 /// The colour goes into a style attribute, and the database may have come with a shared library.
@@ -1693,5 +1710,35 @@ mod tests {
         // Ordinary text keeps its rules, stars, dollars and underscores.
         assert_eq!(plain_markdown("Alpha beta\n---\nsnake_case 2 * 3 and $x_1$ [see](a.md)"), "Alpha beta snake_case 2 * 3 and $x_1$ see");
         assert_eq!(snippet_html("a <b>\n\u{1}c\u{2}", false), "a &lt;b&gt; <mark>c</mark>");
+    }
+
+    #[test]
+    fn page_icons_reads_sanitized_string_icons_only() {
+        let mut conn = mem_db();
+        upsert_note_prop(&conn, "a.md", "icon", " 🚀 ", "string").unwrap();
+        upsert_note_prop(&conn, "b.md", "icon", "👨‍💻", "string").unwrap();
+        upsert_note_prop(&conn, "empty.md", "icon", "   ", "string").unwrap();
+        upsert_note_prop(&conn, "ctrl.md", "icon", "bad\nicon", "string").unwrap();
+        upsert_note_prop(&conn, "long.md", "icon", &"x".repeat(40), "string").unwrap();
+        upsert_note_prop(&conn, "bool.md", "icon", "true", "bool").unwrap();
+        upsert_note_prop(&conn, "num.md", "icon", "42", "number").unwrap();
+        upsert_note_prop(&conn, "other.md", "title", "Hello", "string").unwrap();
+
+        let icons = page_icons(&conn).unwrap();
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons.get("a.md").map(String::as_str), Some("🚀"));
+        assert_eq!(icons.get("b.md").map(String::as_str), Some("👨‍💻"));
+
+        // Renaming a note moves its icon.
+        rename_path(&mut conn, "a.md", "moved.md").unwrap();
+        let icons = page_icons(&conn).unwrap();
+        assert!(!icons.contains_key("a.md"));
+        assert_eq!(icons.get("moved.md").map(String::as_str), Some("🚀"));
+
+        // Replacing front-matter props without icon removes it.
+        replace_note_props(&conn, "moved.md", &[]).unwrap();
+        let icons = page_icons(&conn).unwrap();
+        assert!(!icons.contains_key("moved.md"));
+        assert_eq!(icons.len(), 1);
     }
 }

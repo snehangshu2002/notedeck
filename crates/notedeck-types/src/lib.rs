@@ -6,10 +6,12 @@
 //! as a string), and `Option`/default/skip attributes are unchanged. Types the UI only reads
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
+pub mod ai;
 pub mod calendar;
 pub mod comments;
 pub mod daily;
 pub mod google;
+pub mod ocr;
 pub mod page;
 pub mod shortcuts;
 pub mod updates;
@@ -764,6 +766,25 @@ pub struct FolderViewResult {
     pub all_exts: Vec<String>,
 }
 
+/// One `[[link]]` in a property of the file `from`, for `resolve_relations`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(default)]
+pub struct RelationLink {
+    pub from: String,
+    /// What stands between the brackets.
+    pub target: String,
+}
+
+/// The file a relation links to, with its properties.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct RelationNote {
+    pub path: String,
+    pub title: String,
+    pub props: BTreeMap<String, String>,
+    pub prop_types: BTreeMap<String, String>,
+}
+
 /// Non-destructive highlight/comment attached to a PDF page (mirrored to `.notes.md` sidecar).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -1182,6 +1203,7 @@ pub fn kind_of_ext(ext: &str) -> &'static str {
         "pdf" => "pdf",
         "tex" | "ltx" | "latex" => "latex",
         "ipynb" => "notebook",
+        "canvas" => "canvas",
         "docx" => "docx",
         "xlsx" | "xlsm" | "xls" | "ods" | "csv" | "tsv" => "sheet",
         "pptx" => "pptx",
@@ -1203,7 +1225,7 @@ pub fn kind_of(path: &str) -> &'static str {
 }
 
 /// Kinds that have an editor.
-pub const EDITABLE: &[&str] = &["markdown", "html", "text", "sheet", "latex", "notebook"];
+pub const EDITABLE: &[&str] = &["markdown", "html", "text", "sheet", "latex", "notebook", "canvas"];
 
 #[cfg(test)]
 mod tests {
@@ -1474,6 +1496,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(se.line, "Installing ipykernel...");
+    }
+
+    #[test]
+    fn canvas_kind_and_editable() {
+        assert_eq!(kind_of_ext("canvas"), "canvas");
+        assert_eq!(kind_of("boards/Architecture.CANVAS"), "canvas");
+        assert!(EDITABLE.contains(&"canvas"));
     }
 }
 

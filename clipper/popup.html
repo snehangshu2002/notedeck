@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Clip to NoteDeck</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1><img src="icon.png" alt="">Clip to NoteDeck</h1>
+  <p id="message" role="status" hidden></p>
+
+  <form id="pair" hidden>
+    <p>In NoteDeck, open Settings, Web clipper, switch it on and copy the pairing code.</p>
+    <label>Pairing code<input id="code" type="password" autocomplete="off" spellcheck="false" required></label>
+    <button type="submit">Pair</button>
+  </form>
+
+  <form id="clip" hidden>
+    <fieldset>
+      <legend>Save</legend>
+      <label><input type="radio" name="mode" value="article" checked>Article</label>
+      <label><input type="radio" name="mode" value="selection">Selection</label>
+      <label><input type="radio" name="mode" value="bookmark">Bookmark</label>
+    </fieldset>
+    <label>Title<input id="title" type="text" maxlength="300"></label>
+    <label>Folder<select id="folder" required></select></label>
+    <label>Tags<input id="tags" type="text" placeholder="reading, work/research"></label>
+    <label>Preview<textarea id="preview" readonly rows="8"></textarea></label>
+    <button id="save" type="submit" disabled>Save</button>
+  </form>
+
+  <p class="foot"><button id="again" type="button" hidden>Try again</button><button id="repair" type="button" hidden>Change pairing code</button></p>
+
+  <script src="convert.js"></script>
+  <script src="connect.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

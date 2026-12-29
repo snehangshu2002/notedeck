@@ -3417,6 +3417,56 @@ mod tests {
         AppState::for_test(&t.0.join("state"), &[lib])
     }
 
+    /// Finds a POSIX `sh` for running server-side command-line checks in tests.
+    /// On Unix, always returns `"sh"` so the check fails if it is missing.
+    /// On Windows, checks `PATH`, then Git for Windows's bundled `bin/sh.exe`
+    /// (preferred so MSYS puts GNU `find` ahead of `System32\find.exe`) or `usr/bin/sh.exe`.
+    fn find_sh() -> Option<PathBuf> {
+        #[cfg(not(windows))]
+        {
+            Some(PathBuf::from("sh"))
+        }
+        #[cfg(windows)]
+        {
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let cand = dir.join("sh.exe");
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+            if let Ok(out) = Command::new("git").arg("--exec-path").output() {
+                if out.status.success() {
+                    let exec_path = String::from_utf8_lossy(&out.stdout);
+                    let mut usr_bin_sh = None;
+                    for dir in std::path::Path::new(exec_path.trim()).ancestors() {
+                        let bin_sh = dir.join("bin").join("sh.exe");
+                        if bin_sh.is_file() {
+                            return Some(bin_sh);
+                        }
+                        if usr_bin_sh.is_none() {
+                            let cand = dir.join("usr").join("bin").join("sh.exe");
+                            if cand.is_file() {
+                                usr_bin_sh = Some(cand);
+                            }
+                        }
+                    }
+                    if usr_bin_sh.is_some() {
+                        return usr_bin_sh;
+                    }
+                }
+            }
+            for fallback in [r"C:\Program Files\Git\bin\sh.exe", r"C:\Program Files (x86)\Git\bin\sh.exe"] {
+                let cand = PathBuf::from(fallback);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+            None
+        }
+    }
+
     #[test]
     fn finds_nested_repositories() {
         let (t, _bare, lib, _app, _b) = nested();
@@ -3442,10 +3492,27 @@ mod tests {
         assert!(nearest_repo(&loc, "../x").is_err());
 
         // The same through the command line used on a server.
-        let out = Command::new("sh").arg("-c").arg(remote_scan_script(lib.to_str().unwrap())).output().unwrap();
-        let mut found = parse_scan(&String::from_utf8_lossy(&out.stdout));
-        found.sort();
-        assert_eq!(found, ["linked", "projects/app", "second"], "{}", String::from_utf8_lossy(&out.stderr));
+        if let Some(sh) = find_sh() {
+            let base = if cfg!(windows) { lib.to_str().unwrap().replace('\\', "/") } else { lib.to_str().unwrap().to_string() };
+            let mut cmd = Command::new(&sh);
+            cmd.arg("-c").arg(remote_scan_script(&base));
+            #[cfg(windows)]
+            if let Some(parent) = sh.parent().filter(|p| p.ends_with(std::path::Path::new("usr").join("bin"))) {
+                // Ensure MSYS coreutils (GNU `find`) win over `System32\find.exe`.
+                let mut path = std::ffi::OsString::from(parent);
+                if let Some(existing) = std::env::var_os("PATH") {
+                    path.push(";");
+                    path.push(existing);
+                }
+                cmd.env("PATH", path);
+            }
+            let out = cmd.output().unwrap();
+            let mut found = parse_scan(&String::from_utf8_lossy(&out.stdout));
+            found.sort();
+            assert_eq!(found, ["linked", "projects/app", "second"], "{}", String::from_utf8_lossy(&out.stderr));
+        } else {
+            eprintln!("skipping remote_scan_script check: POSIX sh not found on PATH or in Git for Windows");
+        }
 
         // A library inside a repository is listed as "" too.
         let inner = lib.join("projects/app/sub");

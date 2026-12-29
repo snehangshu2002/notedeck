@@ -12,6 +12,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
 use crate::comments::Surface;
+use crate::minimap::{HeadingMinimap, ScrollSpy};
 use super::disk::Disk;
 use super::text::editor_disk_api;
 use super::common::{dir_url, frame, next_token, preview_url, show_load_error};
@@ -155,6 +156,8 @@ struct Tasks {
     pf: Rc<RefCell<Option<HtmlIFrameElement>>>,
     token: String,
     outline: Rc<RefCell<Vec<HeadingItem>>>,
+    spy: ScrollSpy,
+    locked: RwSignal<bool>,
     text: RefCell<String>,
     queue: RefCell<VecDeque<(usize, bool)>>,
     busy: Cell<bool>,
@@ -195,6 +198,9 @@ impl Tasks {
             return Err(NOT_UTF8.into());
         }
         let shown = self.text.borrow().clone();
+        if page::parse_settings(&shown).locked {
+            return Err("This page is locked. Unlock it to check off tasks.".into());
+        }
         let next = match &on_disk {
             Ok(t) if *t == shown => flip_task(&shown, line, checked),
             _ => None,
@@ -209,6 +215,7 @@ impl Tasks {
             (None, Err(e)) => (shown, Err(format!("Cannot save the task: {e}"))),
         };
         *self.text.borrow_mut() = text.clone();
+        self.locked.set(page::parse_settings(&text).locked);
         if let Ok(r) = render_md(&text).await {
             if let Some(f) = self.pf.borrow().as_ref() {
                 let html = page::fill_breadcrumb(&r.html, &crumbs(self.store, root, &path));
@@ -217,6 +224,7 @@ impl Tasks {
             (self.ctx.on_stats)(r.stats);
             (self.ctx.on_outline)(r.outline.clone());
             *self.outline.borrow_mut() = r.outline;
+            self.spy.refresh(&self.outline.borrow());
         }
         result
     }
@@ -234,6 +242,8 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
     let guard: Rc<RefCell<Option<super::text_util::MsgGuard>>> = Rc::new(RefCell::new(None));
     let store = use_store();
     let wide = RwSignal::new(md_wide());
+    let locked = RwSignal::new(false);
+    let spy = ScrollSpy::new(recall_line(ctx.root, &ctx.path));
     let comments: Rc<Cell<u64>> = Rc::default();
     (ctx.keep_view)(Rc::new(|| None)); // `recall_line` below knows the place
 
@@ -309,6 +319,8 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                 (ctx.on_stats)(r.stats);
                 (ctx.on_outline)(r.outline.clone());
                 *outline.borrow_mut() = r.outline;
+                spy.refresh(&outline.borrow());
+                locked.set(page::parse_settings(&text).locked);
 
                 let theme = ctx.theme.get_untracked();
                 let base = dir_url(ctx.root, &path.borrow());
@@ -344,11 +356,13 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                         pf: pf.clone(),
                         token: token.clone(),
                         outline: outline.clone(),
+                        spy,
+                        locked,
                         text: RefCell::new(text),
                         queue: RefCell::default(),
                         busy: Cell::new(false),
                     });
-                    let (path, tk, pf_msg, root) = (path.clone(), token.clone(), pf.clone(), ctx.root);
+                    let (path, tk, pf_msg, root, ol_msg) = (path.clone(), token.clone(), pf.clone(), ctx.root, outline.clone());
                     listen_frame(
                         move || pf.borrow().clone(),
                         token.clone(),
@@ -359,6 +373,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                                 waiter.deliver(c);
                             } else if m.kind == "scroll" {
                                 remember_line(root, &path.borrow(), m.line);
+                                spy.on_scroll(&ol_msg.borrow(), m.line, Some(m.ratio));
                             } else if m.kind == "toggle-task" {
                                 tasks.clone().toggle(m.line as usize, m.checked);
                             } else {
@@ -453,7 +468,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
         }
     };
     view! {
-        <div class="md-view">
+        <div class="md-view" class:nd-locked=move || locked.get()>
             <div class="nd-host" node_ref=host></div>
             <button
                 class="icon-btn md-wide-btn"
@@ -463,6 +478,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                 inner_html=icon("width", "")
                 on:click=on_wide
             ></button>
+            <HeadingMinimap spy=spy/>
         </div>
     }
 }
@@ -521,6 +537,7 @@ struct MdEd {
     frame_ready: Cell<bool>,
     pending_html: RefCell<Option<String>>,
     outline: RefCell<Vec<HeadingItem>>,
+    spy: ScrollSpy,
     render_seq: Cell<u64>,
     destroyed: Cell<bool>,
     scroll_sync: Cell<bool>,
@@ -534,6 +551,7 @@ struct MdEd {
     comments: Cell<u64>,
     /// The note is a page (`editor: page`). It opens in Live, and its mode choice is its own.
     page: Cell<bool>,
+    locked: RwSignal<bool>,
     store: Store,
 }
 
@@ -565,6 +583,7 @@ impl MdEd {
         (self.ctx.on_stats)(r.stats);
         (self.ctx.on_outline)(r.outline.clone());
         *self.outline.borrow_mut() = r.outline;
+        self.spy.refresh(&self.outline.borrow());
 
         if self.mode.get_untracked() != MdMode::Split {
             return;
@@ -617,7 +636,9 @@ impl MdEd {
         self.mode.set(m);
         // The property may have been typed or removed since (in Source).
         if let Some(ed) = self.editor.borrow().as_ref() {
-            self.page.set(page::is_page(&ed.get_value()));
+            let val = ed.get_value();
+            self.page.set(page::is_page(&val));
+            self.locked.set(page::parse_settings(&val).locked);
             ed.set_page(self.page.get());
             ed.set_mode(m.cm_mode());
         }
@@ -837,6 +858,8 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
     let store = use_store();
     let wide = RwSignal::new(md_wide());
     let sync_sig = RwSignal::new(storage_get("ndScrollSync").as_deref() != Some("0"));
+    let locked_sig = RwSignal::new(false);
+    let spy = ScrollSpy::new(recall_line(ctx.root, &ctx.path));
 
     let st = Rc::new(MdEd {
         ctx: ctx.clone(),
@@ -850,6 +873,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         frame_ready: Cell::new(false),
         pending_html: RefCell::new(None),
         outline: RefCell::new(Vec::new()),
+        spy,
         render_seq: Cell::new(0),
         destroyed: Cell::new(false),
         scroll_sync: Cell::new(sync_sig.get_untracked()),
@@ -859,6 +883,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         live_tokens: RefCell::new(HashSet::new()),
         drop_target: Cell::new(None),
         page: Cell::new(false),
+        locked: locked_sig,
         comments: Cell::new(0),
         store,
     });
@@ -912,6 +937,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         if m.kind == "find-count" {
                             (st3.ctx.on_find_count)(FindCount { current: m.current, total: m.total });
                         } else if m.kind == "scroll" {
+                            if m.line >= 1.0 || m.ratio > 0.0 {
+                                st3.spy.on_scroll(&st3.outline.borrow(), m.line, Some(m.ratio));
+                            }
                             if st3.scroll_sync.get() && m.line >= 1.0 {
                                 if let Some(ed) = st3.editor.borrow().as_ref() {
                                     ed.scroll_to_line(m.line);
@@ -954,6 +982,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                 }
                 *st.original.borrow_mut() = text.clone();
                 st.page.set(page::is_page(&text));
+                st.locked.set(page::parse_settings(&text).locked);
                 if st.page.get() {
                     st.mode.set(MdMode::Live);
                 }
@@ -984,6 +1013,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     base_url: Some(dir_url(ctx.root, &p)),
                     on_change: Some(Rc::new(move |value: String| {
                         let dirty = value != *st_chg.original.borrow();
+                        st_chg.locked.set(page::parse_settings(&value).locked);
                         (st_chg.ctx.on_dirty)(dirty);
                         // Rendering gives the word count and outline too, so it is all
                         // that is needed.
@@ -1007,6 +1037,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                                 return; // being removed, which scrolls to the top
                             }
                             remember_line(root, &st.path.borrow(), line);
+                            st.spy.on_scroll(&st.outline.borrow(), line, None);
                             if st.scroll_sync.get() && st.mode.get_untracked() == MdMode::Split {
                                 st.post(serde_json::json!({"type": "scroll-line", "line": line}));
                             }
@@ -1224,7 +1255,9 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                         Box::pin(async move {
                             loaded.await?;
                             if let Some(st) = st.upgrade() {
-                                st.page.set(page::is_page(&ed.get_value()));
+                                let val = ed.get_value();
+                                st.page.set(page::is_page(&val));
+                                st.locked.set(page::parse_settings(&val).locked);
                                 ed.set_page(st.page.get());
                             }
                             Ok(())
@@ -1299,6 +1332,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
             class:mode-live=move || mode_sig.get() == MdMode::Live
             class:mode-raw=move || mode_sig.get() == MdMode::Raw
             class:mode-split=move || mode_sig.get() == MdMode::Split
+            class:nd-locked=move || locked_sig.get()
             node_ref=wrap_ref
         >
             <div class="split-edit">
@@ -1357,6 +1391,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     }
                 }></div>
             <div class="split-preview" node_ref=pv_ref></div>
+            <HeadingMinimap spy=spy/>
         </div>
     }
 }

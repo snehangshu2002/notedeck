@@ -172,10 +172,19 @@ fn names_array(names: &[String]) -> js_sys::Array {
     names.iter().map(|n| JsValue::from_str(n)).collect()
 }
 
+fn parse_root_from_base_url(url: &str) -> Option<u32> {
+    let rest = url
+        .strip_prefix("http://notefile.localhost/")
+        .or_else(|| url.strip_prefix("notefile://localhost/"))?;
+    rest.split('/').next()?.parse::<u32>().ok()
+}
+
 struct Inner {
     core: RefCell<Option<EditorCore>>,
     keep: RefCell<Vec<Box<dyn Any>>>,
     destroyed: Cell<bool>,
+    root: Rc<Cell<Option<u32>>>,
+    note: Rc<RefCell<String>>,
 }
 
 /// Load the CodeMirror bundle (first call only). Await this before `EditorHandle::mount`.
@@ -220,11 +229,44 @@ impl EditorHandle {
             set("collab", c.into());
         }
 
+        let root_ref = Rc::new(Cell::new(cbs.base_url.as_deref().and_then(parse_root_from_base_url)));
+        let note_ref = Rc::new(RefCell::new(cfg.note.clone()));
+
         if let Some(url) = cbs.base_url {
             set("baseUrl", JsValue::from_str(&url));
         }
 
         let mut keep: Vec<Box<dyn Any>> = Vec::new();
+
+        // Offline local cover image picker reusing NoteDeck's existing image asset commands.
+        if root_ref.get().is_some() {
+            let root_pick = root_ref.clone();
+            let note_pick = note_ref.clone();
+            let cb = Closure::<dyn FnMut() -> js_sys::Promise>::new(move || {
+                let (root_pick, note_pick) = (root_pick.clone(), note_pick.clone());
+                future_to_promise(async move {
+                    let Some(root) = root_pick.get() else {
+                        return Ok(JsValue::from_str(""));
+                    };
+                    let note = note_pick.borrow().clone();
+                    let paths: Vec<String> = match crate::tauri::invoke("pick_attachments", &serde_json::json!({ "kind": "image" })).await {
+                        Ok(paths) => paths,
+                        Err(e) => {
+                            crate::util::toast_err(e);
+                            return Ok(JsValue::from_str(""));
+                        }
+                    };
+                    let Some(first) = paths.into_iter().next() else {
+                        return Ok(JsValue::from_str(""));
+                    };
+                    let links = super::note_links::add_dropped_images(root, &note, vec![first]).await;
+                    let rel = links.into_iter().next().unwrap_or_default();
+                    Ok(JsValue::from_str(&rel))
+                })
+            });
+            set("onPickCoverImage", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
 
         if let Some(f) = cbs.on_change {
             let cb = Closure::<dyn FnMut(String)>::new(move |v: String| f(v));
@@ -361,6 +403,8 @@ impl EditorHandle {
             core: RefCell::new(Some(core)),
             keep: RefCell::new(keep),
             destroyed: Cell::new(false),
+            root: root_ref,
+            note: note_ref,
         })))
     }
 
@@ -494,6 +538,7 @@ impl EditorHandle {
 
     /// The note has a new path.
     pub fn set_note(&self, path: &str) {
+        *self.0.note.borrow_mut() = path.to_string();
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.set_note(path);
         }
@@ -507,6 +552,7 @@ impl EditorHandle {
     }
 
     pub fn set_base_url(&self, url: &str) {
+        self.0.root.set(parse_root_from_base_url(url));
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.set_base_url(url);
         }

@@ -72,6 +72,12 @@ extern "C" {
     fn selection_rect(this: &PdfCore) -> JsValue;
     #[wasm_bindgen(method, js_name = setView)]
     fn set_view(this: &PdfCore, json: &str);
+    #[wasm_bindgen(method, js_name = ocrSet)]
+    fn ocr_set(this: &PdfCore, pages: &JsValue);
+    #[wasm_bindgen(method, js_name = ocrHasText)]
+    fn ocr_has_text(this: &PdfCore, page: u32) -> js_sys::Promise;
+    #[wasm_bindgen(method, js_name = ocrRender)]
+    fn ocr_render(this: &PdfCore, page: u32) -> js_sys::Promise;
     #[wasm_bindgen(method)]
     fn clear(this: &PdfCore);
     #[wasm_bindgen(method)]
@@ -122,6 +128,8 @@ struct Inner {
     /// Page asked for before the document finished loading.
     pending_page: Cell<Option<u32>>,
     has_doc: RwSignal<bool>,
+    /// Goes up with every document that opens (also the same file, changed on disk).
+    loaded: RwSignal<u32>,
     placeholder: RwSignal<String>,
     pages: RwSignal<u32>,
     page: RwSignal<String>,
@@ -148,6 +156,7 @@ impl PdfHandle {
             next_view: RefCell::new(None),
             pending_page: Cell::new(None),
             has_doc: RwSignal::new(false),
+            loaded: RwSignal::new(0),
             placeholder: RwSignal::new(String::new()),
             pages: RwSignal::new(0),
             page: RwSignal::new("1".into()),
@@ -209,9 +218,11 @@ impl PdfHandle {
             let _ = js_sys::Reflect::set(&cb, &JsValue::from_str(name), f);
         };
         let (has_doc, pages, page, zoom, custom, label) = (i.has_doc, i.pages, i.page, i.zoom, i.custom_zoom, i.find_label);
+        let loaded = i.loaded;
         let on_doc = Closure::<dyn Fn(u32)>::new(move |n: u32| {
             has_doc.try_set(true);
             pages.try_set(n);
+            loaded.try_update(|v| *v += 1);
         });
         let on_page = Closure::<dyn Fn(u32)>::new(move |n: u32| {
             page.try_set(n.to_string());
@@ -363,6 +374,34 @@ impl PdfHandle {
         let rect_json = js_sys::Reflect::get(&v, &JsValue::from_str("rect_json")).ok()?.as_string()?;
         let quote = js_sys::Reflect::get(&v, &JsValue::from_str("quote")).ok()?.as_string()?;
         Some((page, rect_json, quote))
+    }
+
+    /// Counts the documents opened (0: none yet).
+    pub fn loaded(&self) -> RwSignal<u32> {
+        self.0.loaded
+    }
+
+    /// The number of pages and the one being read.
+    pub fn place(&self) -> (RwSignal<u32>, RwSignal<String>) {
+        (self.0.pages, self.0.page)
+    }
+
+    /// Use recognized text (a list of `OcrPage`) for pages without their own.
+    pub fn ocr_set(&self, pages: &[notedeck_types::ocr::OcrPage]) {
+        if let (Some(core), Ok(v)) = (self.0.core.borrow().as_ref(), serde_wasm_bindgen::to_value(pages)) {
+            core.ocr_set(&v);
+        }
+    }
+
+    pub async fn ocr_has_text(&self, page: u32) -> Result<bool, String> {
+        let p = self.0.core.borrow().as_ref().map(|c| c.ocr_has_text(page)).ok_or("closed")?;
+        Ok(JsFuture::from(p).await.map_err(|e| js_err(&e))?.is_truthy())
+    }
+
+    /// The picture of a page, as a PNG.
+    pub async fn ocr_render(&self, page: u32) -> Result<js_sys::Uint8Array, String> {
+        let p = self.0.core.borrow().as_ref().map(|c| c.ocr_render(page)).ok_or("closed")?;
+        Ok(JsFuture::from(p).await.map_err(|e| js_err(&e))?.unchecked_into())
     }
 
     pub fn clear_find(&self) {
@@ -892,8 +931,13 @@ pub fn PdfFileView(ctx: ViewerCtx) -> impl IntoView {
         })
     });
 
+    // Text recognition keeps its results in the library's own folder: not on a server.
+    let ocr_handle = handle.clone();
+    let ocr_bar = (!ctx.remote).then(|| view! { <crate::ocr::OcrBar handle=ocr_handle root=ctx.root path=ctx.path.clone()/> });
+
     view! {
         <div class="nd-pdf-wrap" node_ref=wrap_ref on:mouseup=on_mouseup>
+            {ocr_bar}
             <PdfSurface handle=handle/>
             {move || sel_pending.get().map(|(page, _, _)| {
                 let pos_style = sel_pos

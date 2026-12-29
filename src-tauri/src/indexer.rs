@@ -359,7 +359,7 @@ pub fn locate_terms(path: &Path, terms: &[String]) -> (Option<u32>, Option<u32>)
         }
         "text" | "latex" => (None, first(read_string(path).lines(), terms)),
         "pdf" => {
-            let pages = pdftext::read(path).pages;
+            let pages = crate::ocr::with_recognized(path, pdftext::read(path).pages);
             (first(pages.iter().map(String::as_str), terms), None)
         }
         _ => (None, None),
@@ -372,6 +372,7 @@ pub fn extract_text(path: &Path) -> String {
         "html" => strip_html(&read_string(path)),
         "pdf" => read_pdf(path).0,
         "notebook" => crate::notebook::extract_text(path),
+        "canvas" => extract_canvas_text(&read_string(path)),
         "docx" => zip_xml_text(path, is_docx_text_part),
         "pptx" => zip_xml_text(path, is_pptx_text_part),
         "office" => {
@@ -386,6 +387,32 @@ pub fn extract_text(path: &Path) -> String {
         _ => String::new(),
     };
     truncate(text)
+}
+
+/// Extract searchable text from a `.canvas` JSON document (text and sticky note items).
+pub fn extract_canvas_text(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return String::new();
+    };
+    let Some(items) = val.get("items").and_then(|v| v.as_array()) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for item in items {
+        let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(ty, "text" | "sticky") {
+            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed);
+                }
+            }
+        }
+    }
+    collapse_ws(&parts.join(" "))
 }
 
 fn truncate(mut s: String) -> String {
@@ -484,11 +511,10 @@ fn collapse_ws(s: &str) -> String {
 
 /// Text and page count of a PDF.
 fn read_pdf(path: &Path) -> (String, Option<i64>) {
-    if larger_than(path, MAX_PDF_BYTES) {
-        return (String::new(), None);
-    }
-    let pdf = pdftext::read(path);
-    (collapse_ws(&pdf.pages.join("\n")), pdf.page_count)
+    // Scans are often large: what was recognized in them counts all the same.
+    let pdf = if larger_than(path, MAX_PDF_BYTES) { Default::default() } else { pdftext::read(path) };
+    let pages = crate::ocr::with_recognized(path, pdf.pages);
+    (collapse_ws(&pages.join("\n")), pdf.page_count)
 }
 
 /// Concatenate the text of XML parts inside an Office (zip) document.
@@ -579,7 +605,7 @@ pub fn readable_text(path: &Path) -> String {
         "pptx" => is_pptx_text_part,
         "odt" | "odp" => |n| n == "content.xml",
         "pdf" if !larger_than(path, MAX_PDF_BYTES) => {
-            let pages = pdftext::read(path).pages;
+            let pages = crate::ocr::with_recognized(path, pdftext::read(path).pages);
             let mut out = String::new();
             for (i, page) in pages.iter().enumerate().filter(|(_, p)| !p.trim().is_empty()) {
                 out.push_str(&format!("--- page {} ---\n", i + 1));
@@ -1530,6 +1556,33 @@ pub fn resolve_all_links(conn: &mut rusqlite::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_indexes_text_and_sticky_notes() {
+        let json = r##"{
+            "version": 1,
+            "background": "grid",
+            "items": [
+                { "id": "1", "type": "rect", "x": 0, "y": 0, "w": 100, "h": 50, "color": "#111", "fill": "transparent", "strokeWidth": 2 },
+                { "id": "2", "type": "sticky", "x": 10, "y": 20, "w": 160, "h": 120, "color": "#111", "fill": "#fef08a", "strokeWidth": 1, "text": "Sprint\nretrospective ideas" },
+                { "id": "3", "type": "text", "x": 200, "y": 40, "w": 120, "h": 30, "color": "#111", "fill": "transparent", "strokeWidth": 1, "text": "Architecture Diagram" },
+                { "id": "4", "type": "stroke", "x": 0, "y": 0, "w": 10, "h": 10, "color": "#111", "fill": "transparent", "strokeWidth": 2, "points": [[0,0],[10,10]], "text": "ignored on stroke" },
+                { "id": "5", "type": "text", "x": 0, "y": 0, "w": 10, "h": 10, "text": "   " }
+            ]
+        }"##;
+        assert_eq!(extract_canvas_text(json), "Sprint retrospective ideas Architecture Diagram");
+        assert_eq!(extract_canvas_text(""), "");
+        assert_eq!(extract_canvas_text("   \n "), "");
+        assert_eq!(extract_canvas_text("{invalid json"), "");
+        assert_eq!(extract_canvas_text(r#"{"version":1}"#), "");
+
+        let root = std::env::temp_dir().join(format!("nd-idx-canvas-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("plan.canvas");
+        fs::write(&file, json).unwrap();
+        assert_eq!(extract_text(&file), "Sprint retrospective ideas Architecture Diagram");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn block_ids_and_bookmark_tags_are_not_searched() {

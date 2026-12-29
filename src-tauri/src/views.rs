@@ -7,13 +7,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use notedeck_types::{FolderViewResult, FolderViewRow};
+use notedeck_types::{FolderViewResult, FolderViewRow, RelationLink, RelationNote};
 use rusqlite::{params, Connection};
 
 use crate::db;
 use crate::fsutil;
 use crate::indexer;
 use crate::library;
+use crate::links;
 use crate::meta_sync;
 use crate::state::safe_join;
 
@@ -298,6 +299,44 @@ pub fn query_folder_view(
         all_tags: all_tags_set.into_iter().collect(),
         all_exts: all_exts_set.into_iter().collect(),
     })
+}
+
+// ---------------------------------------------------------------- Relations
+
+/// The most links resolved in one call.
+const MAX_RELATIONS: usize = 50_000;
+
+/// The files that `[[links]]` in properties point to, with their properties, in the order
+/// asked. `None` for a link that leads nowhere.
+pub fn resolve_relations(conn: &Connection, asked: &[RelationLink]) -> Result<Vec<Option<RelationNote>>, String> {
+    if asked.len() > MAX_RELATIONS {
+        return Err("Too many links in this folder to follow".into());
+    }
+    let pairs: Vec<(&str, &str)> = asked.iter().map(|l| (l.from.as_str(), l.target.as_str())).collect();
+    // A file linked from many rows is read once.
+    let mut notes: HashMap<String, RelationNote> = HashMap::new();
+    links::resolve_links(conn, &pairs)
+        .into_iter()
+        .map(|found| {
+            let Some(found) = found else { return Ok(None) };
+            if let Some(note) = notes.get(&found.path) {
+                return Ok(Some(note.clone()));
+            }
+            let mut note = RelationNote { path: found.path.clone(), ..Default::default() };
+            for p in db::get_note_props(conn, &found.path).map_err(|e| e.to_string())? {
+                note.prop_types.insert(p.key.clone(), p.value_type);
+                note.props.insert(p.key, p.value);
+            }
+            note.title = note
+                .props
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case("title") && !v.trim().is_empty())
+                .map(|(_, v)| v.trim().to_string())
+                .unwrap_or_else(|| stem_of(&found.path).to_string());
+            notes.insert(found.path, note.clone());
+            Ok(Some(note))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- Property updates
@@ -638,6 +677,31 @@ mod tests {
             let page = edit_markdown_frontmatter(&other, "editor", "page");
             assert_eq!(page, ["---", "editor: page", "---", "x"].join(eol));
         }
+    }
+
+    #[test]
+    fn relations_resolve_across_folders_with_their_props() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        for p in ["tasks/a.md", "projects/Apollo.md", "projects/paper.pdf", "tasks/Apollo.md"] {
+            db::upsert_file(&conn, p, 1, 1, p, "").unwrap();
+        }
+        db::upsert_note_prop(&conn, "projects/Apollo.md", "budget", "40", "number").unwrap();
+        db::upsert_note_prop(&conn, "projects/Apollo.md", "title", "Apollo 11", "string").unwrap();
+        let link = |target: &str| RelationLink { from: "tasks/a.md".into(), target: target.into() };
+        let out = resolve_relations(&conn, &[link("projects/Apollo|the moon"), link("nothing"), link("paper.pdf"), link("Apollo"), link("projects/Apollo#Top")]).unwrap();
+        assert_eq!(out.len(), 5);
+        let apollo = out[0].as_ref().unwrap();
+        assert_eq!((apollo.path.as_str(), apollo.title.as_str()), ("projects/Apollo.md", "Apollo 11"));
+        assert_eq!(apollo.props.get("budget").map(String::as_str), Some("40"));
+        assert_eq!(apollo.prop_types.get("budget").map(String::as_str), Some("number"));
+        assert!(out[1].is_none());
+        assert_eq!(out[2].as_ref().unwrap().title, "paper");
+        // The one beside the linking note wins, as for links in text.
+        assert_eq!(out[3].as_ref().unwrap().path, "tasks/Apollo.md");
+        assert_eq!(out[4], out[0]);
+        assert!(resolve_relations(&conn, &[]).unwrap().is_empty());
+        assert!(resolve_relations(&conn, &vec![link("a"); MAX_RELATIONS + 1]).is_err());
     }
 
     #[test]

@@ -72,6 +72,15 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"
+# The text recognition Windows brings along, for scanned PDFs. The version tauri already uses.
+windows = { version = "0.61", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
 
 [dev-dependencies]
 jupyter-zmq-client = { version = "3", features = ["test-kernel"] }

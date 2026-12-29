@@ -205,7 +205,7 @@ Wait for the NoteDeck window to open, then add or select your test library folde
 ## 4. Folder-as-a-Database Views (Phase 4)
 
 ### What it does
-- Any folder can be viewed in 3 ways: **Files | Table | Gallery**.
+- Any folder can be viewed in 7 ways: **Files | Table | Gallery | Board | List | Timeline | Chart**.
 - **Table:** Shows every file in the folder (Markdown, PDF, LaTeX, Excel, Word, PowerPoint, HTML) with sortable columns and inline editing for tags and properties (like `status`, `priority`, `due`).
 - **Gallery:** Displays visual cards with file type badge, tags, properties, and quick file details (page count for PDFs, sheet names for spreadsheets, slide count for presentations).
 - For **Markdown notes**, editing a property updates the note's top YAML block cleanly without touching the note body.

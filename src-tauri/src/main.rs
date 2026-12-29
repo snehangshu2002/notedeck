@@ -1,10 +1,14 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
+mod applock;
+mod audio;
 mod blocks;
 mod bookmark;
 mod capture;
 mod clipboard;
+mod clipper;
 mod bulk;
 mod commands;
 mod comments;
@@ -16,6 +20,7 @@ mod drafts;
 mod desktop;
 mod embeds;
 mod finder;
+mod flashcards;
 mod export;
 mod fsutil;
 mod images;
@@ -35,6 +40,7 @@ mod mem;
 mod meta_sync;
 mod nbrun;
 mod notebook;
+mod ocr;
 mod office_write;
 mod open;
 mod pdfpages;
@@ -110,6 +116,8 @@ fn main() {
         })
         .setup(move |app| {
             let st = state::AppState::load(app.handle())?;
+            app.manage(applock::AppLockState::load(st.data_dir()));
+            app.manage(ai::init(st.data_dir()));
             let roots = st.roots();
             st.history.prune_in_background(db::now(), st.history_limits(), None);
             app.manage(st);
@@ -133,6 +141,7 @@ fn main() {
             google::commands::start(app.handle().clone());
             reminders::start(app.handle().clone());
             updates::start(app.handle());
+            clipper::start(app.handle());
             // Watching starts now; the full indexes wait until the window shows its content.
             indexer::hold_until_ui_is_up();
             for root in roots {
@@ -270,6 +279,9 @@ fn main() {
         bulk::bulk_undo_label,
         bulk::bulk_undo,
         commands::locate_match,
+        ocr::ocr_status,
+        ocr::ocr_page,
+        ocr::ocr_finish,
         commands::get_meta,
         commands::get_file_note,
         commands::save_file_note,
@@ -279,11 +291,13 @@ fn main() {
         commands::overview,
         commands::files_with_tag,
         commands::list_link_targets,
+        commands::page_icons,
         commands::get_backlinks,
         commands::resolve_link,
         commands::get_graph_data,
         commands::query_folder_view,
         commands::update_note_property,
+        commands::resolve_relations,
         commands::resolve_embed,
         commands::list_pdf_annotations,
         commands::add_pdf_annotation,
@@ -379,7 +393,27 @@ fn main() {
         mcp::set_mcp,
         mcp::activity::mcp_activity,
         mcp::activity::mcp_activity_clear,
+        clipper::clipper_status,
+        clipper::clipper_set,
+        clipper::clipper_new_code,
         commands::reindex,
+        commands::flashcards_list,
+        commands::flashcards_review,
+        commands::flashcards_reset,
+        commands::save_audio_recording,
+        commands::applock_status,
+        commands::applock_set_passcode,
+        commands::applock_unlock,
+        commands::applock_lock,
+        commands::applock_disable,
+        commands::applock_set_timeout,
+        ai::ai_ask,
+        ai::ai_cancel,
+        ai::ai_status,
+        ai::ai_save_settings,
+        ai::ai_set_key,
+        ai::ai_remove_key,
+        ai::ai_acknowledge,
         commands::ui_ready,
         sheets::sheet_closed,
         #[cfg(debug_assertions)]
@@ -441,7 +475,10 @@ fn soften_realtime_limit() {
 /// web, back/forward snapshots) only cost memory.
 #[cfg(target_os = "linux")]
 fn tune_webkit(webview: &webkit2gtk::WebView) {
-    use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebViewExt};
+    use gtk::glib::prelude::Cast;
+    use webkit2gtk::{
+        CacheModel, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
+    };
     soften_realtime_limit();
     if let Some(context) = webview.context() {
         context.set_cache_model(CacheModel::DocumentViewer);
@@ -450,7 +487,18 @@ fn tune_webkit(webview: &webkit2gtk::WebView) {
     // and the setter now only prints a warning.
     if let Some(settings) = WebViewExt::settings(webview) {
         settings.set_enable_page_cache(false);
+        // Voice recordings: off unless asked for in WebKitGTK.
+        settings.set_enable_media_stream(true);
     }
+    // The microphone only. WebKit refuses whatever is not answered here, the camera too, and
+    // frames of notes may not ask at all (they have no `allow`).
+    webview.connect_permission_request(|_, request| match request.downcast_ref::<UserMediaPermissionRequest>() {
+        Some(media) if media.is_for_audio_device() && !media.is_for_video_device() => {
+            request.allow();
+            true
+        }
+        _ => false,
+    });
     pinch::install(webview);
 }
 

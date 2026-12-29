@@ -128,6 +128,7 @@ pub fn kind_icon(kind: &str, open: bool) -> String {
         "docx" | "office" => "doc",
         "sheet" => "sheet",
         "notebook" => "notebook",
+        "canvas" => "palette",
         "pptx" => "slides",
         "image" => "image",
         "text" => "text",
@@ -189,6 +190,33 @@ pub fn shown_path(path: &str) -> String {
 
 pub fn base_name(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
+}
+
+/// Split a file name into `(stem, ext_with_dot)` when it ends with `.md` or `.markdown`
+/// (case-insensitive) and has a non-empty stem (so a file literally named `.md` keeps its name).
+pub fn split_md_ext(name: &str) -> Option<(&str, &str)> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+        Some((stem, &name[stem.len()..]))
+    } else {
+        None
+    }
+}
+
+/// Strip a trailing `.md` or `.markdown` extension (case-insensitive) from a file name or
+/// path's leaf segment for display ONLY. Keeps all other extensions (`.pdf`, `.tex`, `.xlsx`,
+/// `.ipynb`, `.html`, `.txt`, …), bare `.md`/`.markdown` names, and parent folders intact.
+pub fn display_name(name_or_path: &str) -> &str {
+    let leaf = base_name(name_or_path);
+    split_md_ext(leaf).map_or(leaf, |(stem, _)| stem)
+}
+
+/// Like `display_name`, but never strips `.md`/`.markdown` from folder names.
+pub fn entry_display_name(name_or_path: &str, is_dir: bool) -> &str {
+    if is_dir { base_name(name_or_path) } else { display_name(name_or_path) }
 }
 
 pub fn parent_path(p: &str) -> &str {
@@ -325,6 +353,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "docx" => "Word",
         "sheet" => "Spreadsheet",
         "notebook" => "Notebook",
+        "canvas" => "Canvas",
         "pptx" => "PowerPoint",
         "office" => "Document",
         "image" => "Image",
@@ -463,6 +492,7 @@ fn icon_name_for_kind(kind: &str, open: bool) -> &'static str {
         "docx" | "office" => "doc",
         "sheet" => "sheet",
         "notebook" => "notebook",
+        "canvas" => "palette",
         "pptx" => "slides",
         "image" => "image",
         "text" => "text",
@@ -556,4 +586,48 @@ pub fn scroll_nearest(el: &web_sys::Element) {
     o.set_block(web_sys::ScrollLogicalPosition::Nearest);
     o.set_inline(web_sys::ScrollLogicalPosition::Nearest);
     el.scroll_into_view_with_scroll_into_view_options(&o);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display_name, entry_display_name, split_md_ext};
+
+    #[test]
+    fn display_name_strips_only_trailing_md_or_markdown() {
+        assert_eq!(display_name("note.md"), "note");
+        assert_eq!(display_name("note.MD"), "note");
+        assert_eq!(display_name("note.Md"), "note");
+        assert_eq!(display_name("note.markdown"), "note");
+        assert_eq!(display_name("note.MARKDOWN"), "note");
+        assert_eq!(display_name("folder/sub/note.md"), "note");
+        assert_eq!(display_name("docs.md/note.md"), "note");
+        assert_eq!(display_name("docs.md/readme.txt"), "readme.txt");
+        assert_eq!(display_name("docs.md/sub"), "sub");
+        assert_eq!(display_name("v1.2.md"), "v1.2");
+        assert_eq!(display_name("notes.txt.md"), "notes.txt");
+        assert_eq!(display_name("notes.md.txt"), "notes.md.txt");
+        assert_eq!(display_name(".md"), ".md");
+        assert_eq!(display_name(".markdown"), ".markdown");
+        assert_eq!(display_name("folder/.md"), ".md");
+        assert_eq!(display_name(""), "");
+        for other in ["paper.pdf", "main.tex", "sheet.xlsx", "nb.ipynb", "page.html", "plain.txt", "Makefile"] {
+            assert_eq!(display_name(other), other);
+        }
+    }
+
+    #[test]
+    fn entry_display_name_preserves_folder_names() {
+        assert_eq!(entry_display_name("docs.md", true), "docs.md");
+        assert_eq!(entry_display_name("a/docs.md", true), "docs.md");
+        assert_eq!(entry_display_name("docs.md", false), "docs");
+        assert_eq!(entry_display_name("a/docs.markdown", false), "docs");
+    }
+
+    #[test]
+    fn split_md_ext_preserves_original_casing() {
+        assert_eq!(split_md_ext("Notes.MD"), Some(("Notes", ".MD")));
+        assert_eq!(split_md_ext("Notes.Markdown"), Some(("Notes", ".Markdown")));
+        assert_eq!(split_md_ext(".md"), None);
+        assert_eq!(split_md_ext("paper.pdf"), None);
+    }
 }

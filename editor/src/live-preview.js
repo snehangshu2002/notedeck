@@ -27,6 +27,13 @@ import { ButtonWidget, buttonAt } from './buttons.js';
 import { BookmarkWidget, bookmarkAt } from './bookmarks.js';
 import { appOf } from './app.js';
 import { analyze } from './inline.js';
+import {
+  codeBlockPrefsField,
+  getBlockPref,
+  isWidgetFenceLang,
+  setCodeBlockPrefEffect,
+} from './code-blocks.js';
+import { createCodeToolbarExtension } from './code-toolbar.js';
 
 export const setLivePreviewModeEffect = StateEffect.define();
 
@@ -1260,6 +1267,9 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
   let fenceChar = '';
   let fenceLen = 0;
   let fenceHidden = false;
+  let fencePref = { wrap: false, lineNumbers: false };
+  let fenceIsWidget = false;
+  let fenceBodyLine = 0;
 
   let lineNo = 1;
 
@@ -1442,28 +1452,38 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
         inFence = true;
         fenceChar = marker[0];
         fenceLen = marker.length;
+        const langToken = (fenceMatch[2] || '').trim().split(/[\s{]/)[0];
+        fenceIsWidget = isWidgetFenceLang(langToken);
+        fencePref = fenceIsWidget ? { wrap: true, lineNumbers: false } : getBlockPref(state, line.from);
+        fenceBodyLine = 0;
         codeBlockLines.add(lineNo);
-        decos.push(Decoration.line({ class: 'nd-codeblock-line nd-block-first' }).range(line.from));
-        // Away from the block, the fences give way to the name of the language.
+        // Away from the block, the fences give way to a quiet header row for the floating pill.
         let endNo = lineNo + 1;
         const close = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
         while (endNo <= doc.lines && !close.test(doc.line(endNo).text)) endNo++;
         fenceHidden = endNo <= doc.lines && !selectionTouches(state, line.from, doc.line(endNo).to);
+        const openCls = `nd-codeblock-line nd-block-first${fencePref.wrap ? ' nd-code-wrap' : ' nd-code-nowrap'}${fenceHidden ? ' nd-fence-head-hidden' : ''}${!fenceIsWidget ? ' nd-code-has-tb' : ''}`;
+        decos.push(Decoration.line({ class: openCls }).range(line.from));
         if (fenceHidden) {
-          const lang = (fenceMatch[2] || '').trim().split(/[\s{]/)[0];
+          const widget = fenceIsWidget
+            ? new TextWidget('nd-code-lang', langToken)
+            : new TextWidget('nd-code-head-spacer', '');
           decos.push(
-            Decoration.replace({ widget: new TextWidget('nd-code-lang', lang) }).range(line.from, line.to)
+            Decoration.replace({ widget }).range(line.from, line.to)
           );
         }
         lineNo++;
         continue;
       } else if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(text)) {
         codeBlockLines.add(lineNo);
-        decos.push(Decoration.line({ class: `nd-codeblock-line nd-block-last${fenceHidden ? ' nd-fence-hidden' : ''}` }).range(line.from));
+        const closeCls = `nd-codeblock-line nd-block-last${fencePref.wrap ? ' nd-code-wrap' : ' nd-code-nowrap'}${fenceHidden ? ' nd-fence-hidden' : ''}`;
+        decos.push(Decoration.line({ class: closeCls }).range(line.from));
         if (fenceHidden) decos.push(Decoration.replace({}).range(line.from, line.to));
         inFence = false;
         fenceChar = '';
         fenceLen = 0;
+        fenceIsWidget = false;
+        fenceBodyLine = 0;
         lineNo++;
         continue;
       }
@@ -1471,7 +1491,13 @@ function buildLiveDecorations(state, getHtmlLiveCallbacks) {
 
     if (inFence) {
       codeBlockLines.add(lineNo);
-      decos.push(Decoration.line({ class: 'nd-codeblock-line' }).range(line.from));
+      fenceBodyLine++;
+      const showLn = fencePref.lineNumbers && !fenceIsWidget;
+      const bodyCls = `nd-codeblock-line${fencePref.wrap ? ' nd-code-wrap' : ' nd-code-nowrap'}${showLn ? ' nd-code-ln' : ''}`;
+      const spec = showLn
+        ? { class: bodyCls, attributes: { 'data-ln': String(fenceBodyLine) } }
+        : { class: bodyCls };
+      decos.push(Decoration.line(spec).range(line.from));
       lineNo++;
       continue;
     }
@@ -2064,7 +2090,9 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
       const enabled = tr.state.field(modeField);
       if (!enabled) return off;
       const modeChanged = tr.effects.some((e) => e.is(setLivePreviewModeEffect) || e.is(setBlockSelection)
-        || e.is(setToggle) || e.is(showSource) || e.is(setTab) || e.is(setPaneFocus))
+        || e.is(setToggle) || e.is(showSource) || e.is(setTab) || e.is(setPaneFocus)
+        || e.is(setCodeBlockPrefEffect))
+        || tr.state.field(codeBlockPrefsField, false) !== tr.startState.field(codeBlockPrefsField, false)
         || tr.startState.facet(pageModeFacet) !== tr.state.facet(pageModeFacet)
         || tr.startState.readOnly !== tr.state.readOnly
         // Panes are editors with a theme of their own.
@@ -2082,7 +2110,7 @@ export function createLivePreviewExtension(initialEnabled = true, getHtmlLiveCal
     ],
   });
 
-  return [modeField, decoField];
+  return [modeField, codeBlockPrefsField, decoField, createCodeToolbarExtension((s) => s.field(modeField))];
 }
 
 // ---------------------------------------------------------------------------

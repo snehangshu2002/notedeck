@@ -100,6 +100,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("open-tasks", MORE, "Open tasks", Free, &[]),
     cmd("open-calendar", MORE, "Open calendar", Free, &[]),
     cmd("open-graph", MORE, "Open link graph", Free, &[]),
+    cmd("ai-assistant", MORE, "AI assistant", Free, &[]),
     cmd("source-control", MORE, "Open source control (Git)", Free, &[]),
     cmd("toggle-theme", MORE, "Switch between light and dark theme", Free, &[]),
     cmd("toggle-paper-dim", MORE, "Dim document pages in the dark theme", Free, &[]),

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "NoteDeck Web Clipper",
+  "version": "0.1.0",
+  "description": "Save the page you are reading to NoteDeck as a Markdown note.",
+  "icons": { "128": "icon.png" },
+  "action": { "default_title": "Clip to NoteDeck", "default_popup": "popup.html", "default_icon": "icon.png" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "browser_specific_settings": { "gecko": { "id": "web-clipper@notedeck.app", "strict_min_version": "121.0" } }
+}

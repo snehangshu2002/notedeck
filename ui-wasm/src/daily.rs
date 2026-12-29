@@ -49,7 +49,7 @@ pub fn editor_mounted(root: u32, path: Rc<dyn Fn() -> String>, disk: Rc<Disk>, e
 }
 
 /// The editor of the file being shown, if it can be written in.
-fn active_editor(store: Store) -> Option<(EditorHandle, String)> {
+pub(crate) fn active_editor(store: Store) -> Option<(EditorHandle, String)> {
     ACTIVE.with(|a| {
         let a = a.borrow();
         let a = a.as_ref()?;

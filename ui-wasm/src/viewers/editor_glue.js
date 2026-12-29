@@ -59,6 +59,7 @@ export class EditorCore {
       throw new Error("NoteDeckEditor bundle is not loaded");
     }
     this.container = container;
+    this.container.__ndPickCoverImage = typeof opts?.onPickCoverImage === "function" ? opts.onPickCoverImage : null;
     this.handle = window.NoteDeckEditor.create(container, opts || {});
   }
 
@@ -243,5 +244,8 @@ export class EditorCore {
   destroy() {
     this.handle?.destroy();
     this.handle = null;
+    if (this.container) {
+      this.container.__ndPickCoverImage = null;
+    }
   }
 }

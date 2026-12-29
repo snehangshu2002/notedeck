@@ -21,7 +21,8 @@ use notedeck_types::{
     NbKernelChoice, NbKernelStartResult, Node, NotebookFile, Overview, PdfAnnotation, PdfLoc, PptxPreview, RenameResult,
     Rendered, ResolvedLink, Root, SearchResult, SheetCell, SheetEdit, SourceLoc, TabRef, TextFile, WordStats,
 };
-use crate::{convert, db, docx, embeds, finder, fsutil, history, indexer, keep, kernel, latex, links, mdlinks, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, query, sheets, synctex, texroot, theme, views, watcher};
+use crate::applock::{self, AppLockState, AppLockStatus};
+use crate::{audio, convert, db, docx, embeds, finder, flashcards, fsutil, history, indexer, keep, kernel, latex, links, mdlinks, markdown, mem, meta_sync, notebook, pptx, protocol, pyenv, query, sheets, synctex, texroot, theme, views, watcher};
 
 type R<T> = Result<T, String>;
 
@@ -1338,6 +1339,9 @@ pub(crate) fn leaving_library(state: &AppState, dest: u32, src: &Path) -> Option
 
 /// Attach it to the file's new place, then drop it from the old library.
 pub(crate) fn enter_library(state: &AppState, data: Option<Leaving>, dest: u32, new_rel: &str) -> R<()> {
+    if let Some(from) = &data {
+        crate::ocr::carry(state, from.root, dest, new_rel);
+    }
     let Some(from) = data.filter(|d| !d.items.is_empty()) else { return Ok(()) };
     let settings = |id: u32| -> R<_> { Ok((state.db(id)?, state.meta_root(id)?, state.adjacent_for(id))) };
     // One database at a time: two moves in opposite directions must not wait for each other.
@@ -2422,6 +2426,19 @@ pub async fn list_link_targets(app: AppHandle, root: u32, query: String) -> R<Ve
 }
 
 #[tauri::command]
+pub async fn page_icons(
+    app: AppHandle,
+    root: u32,
+) -> R<std::collections::HashMap<String, String>> {
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        db::page_icons(&conn).map_err(e)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_backlinks(app: AppHandle, root: u32, path: String) -> R<Vec<Backlink>> {
     blocking(move || {
         let state = app.state::<AppState>();
@@ -2482,6 +2499,21 @@ pub async fn query_folder_view(
             sort_by.as_deref(),
             sort_dir.as_deref(),
         )
+    })
+    .await
+}
+
+/// The files that `[[links]]` in properties lead to, for the table's relations and rollups.
+#[tauri::command]
+pub async fn resolve_relations(
+    app: AppHandle,
+    root: u32,
+    links: Vec<notedeck_types::RelationLink>,
+) -> R<Vec<Option<notedeck_types::RelationNote>>> {
+    blocking(move || {
+        let db = app.state::<AppState>().db(root)?;
+        let conn = lock(&db);
+        views::resolve_relations(&conn, &links)
     })
     .await
 }
@@ -2984,6 +3016,86 @@ pub fn reindex(app: AppHandle, state: State<AppState>, root: u32) -> R<()> {
         let _ = app.emit("index-done", root);
     });
     Ok(())
+}
+
+// ------------------------------------------------------------------ flashcards
+
+#[tauri::command]
+pub async fn flashcards_list(app: AppHandle, root: u32) -> R<flashcards::FlashcardsSnapshot> {
+    blocking(move || flashcards::list_cards(&app.state::<AppState>(), root)).await
+}
+
+#[tauri::command]
+pub async fn flashcards_review(app: AppHandle, root: u32, card_id: String, rating: u8) -> R<flashcards::FlashcardState> {
+    blocking(move || flashcards::review_card(&app.state::<AppState>(), root, card_id, rating)).await
+}
+
+#[tauri::command]
+pub async fn flashcards_reset(app: AppHandle, root: u32, deck: Option<String>) -> R<u32> {
+    blocking(move || flashcards::reset_deck(&app.state::<AppState>(), root, deck)).await
+}
+
+// ------------------------------------------------------------------ audio recorder
+
+#[tauri::command]
+pub async fn save_audio_recording(
+    app: AppHandle,
+    root: u32,
+    note_path: String,
+    ext: String,
+    data_base64: String,
+) -> R<audio::SavedAudio> {
+    blocking(move || audio::save_recording_base64(&app.state::<AppState>(), root, &note_path, &ext, &data_base64)).await
+}
+
+// ------------------------------------------------------------------ app lock
+
+#[tauri::command]
+pub fn applock_status(lock_state: State<'_, AppLockState>) -> AppLockStatus {
+    applock::status(&lock_state)
+}
+
+#[tauri::command]
+pub async fn applock_set_passcode(
+    lock_state: State<'_, AppLockState>,
+    current: Option<String>,
+    new_code: String,
+    auto_lock_minutes: Option<u32>,
+) -> R<AppLockStatus> {
+    let st = lock_state.inner().clone();
+    blocking(move || applock::set_passcode(&st, current, new_code, auto_lock_minutes)).await
+}
+
+#[tauri::command]
+pub async fn applock_unlock(
+    lock_state: State<'_, AppLockState>,
+    code: String,
+) -> R<AppLockStatus> {
+    let st = lock_state.inner().clone();
+    blocking(move || applock::unlock(&st, code)).await
+}
+
+#[tauri::command]
+pub fn applock_lock(lock_state: State<'_, AppLockState>) -> AppLockStatus {
+    applock::lock(&lock_state)
+}
+
+#[tauri::command]
+pub async fn applock_disable(
+    lock_state: State<'_, AppLockState>,
+    current: String,
+) -> R<AppLockStatus> {
+    let st = lock_state.inner().clone();
+    blocking(move || applock::disable(&st, current)).await
+}
+
+#[tauri::command]
+pub async fn applock_set_timeout(
+    lock_state: State<'_, AppLockState>,
+    minutes: u32,
+) -> R<AppLockStatus> {
+    let st = lock_state.inner().clone();
+    blocking(move || applock::set_timeout(&st, minutes)).await
 }
 
 #[cfg(test)]

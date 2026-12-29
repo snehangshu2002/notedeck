@@ -11,8 +11,8 @@ use notedeck_types::shortcuts::names;
 use crate::dialogs::{modal, Btn, CtxItem, Field, ModalSpec};
 use crate::state::{key, use_store, Store, Target};
 use crate::util::{
-    attr, base_name, closest, context_menu, icon_view, kind_icon_view, query, request_frame, scroll_nearest, spawn, timeout,
-    toast, toast_err,
+    attr, closest, context_menu, display_name, entry_display_name, icon_view, kind_icon_view, query, request_frame, scroll_nearest,
+    spawn, timeout, toast, toast_err,
 };
 use leptos::leptos_dom::helpers::window_event_listener;
 
@@ -127,7 +127,7 @@ async fn move_to_folder(store: Store, t: Target) {
             (i.to_string(), if d.is_empty() { lib } else { format!("{lib} / {d}") })
         })
         .collect();
-    let mut spec = ModalSpec::new(&format!("Move \u{201c}{}\u{201d}", base_name(&t.path)));
+    let mut spec = ModalSpec::new(&format!("Move \u{201c}{}\u{201d}", entry_display_name(&t.path, t.is_dir)));
     spec.fields = vec![Field::select("dest", "To folder", "0", options)];
     spec.buttons = vec![Btn::cancel(), Btn::primary("Move", "move")];
     let Some(r) = modal(spec).await else { return };
@@ -149,7 +149,7 @@ fn tab_hints(tabs: &[(String, String)]) -> Vec<Option<String>> {
             let twins: Vec<&(String, String)> = tabs
                 .iter()
                 .enumerate()
-                .filter(|(j, (_, p))| *j != i && !p.is_empty() && base_name(p) == base_name(path))
+                .filter(|(j, (_, p))| *j != i && !p.is_empty() && display_name(p) == display_name(path))
                 .map(|(_, t)| t)
                 .collect();
             if twins.is_empty() || path.is_empty() {
@@ -308,7 +308,11 @@ fn reopen_item(store: Store) -> CtxItem {
 }
 
 fn tab_label(store: Store, t: &Target) -> String {
-    if t.path.is_empty() { store.root_name(t.root) } else { base_name(&t.path).to_string() }
+    if t.path.is_empty() {
+        store.root_name(t.root)
+    } else {
+        entry_display_name(&t.path, t.is_dir).to_string()
+    }
 }
 
 /// All tabs in a menu, for when they do not fit.
@@ -564,13 +568,19 @@ pub fn TabBar() -> impl IntoView {
                             store.config.track();
                             tab_label(store, &t2)
                         };
+                        let icon_path = t.path.clone();
+                        let is_dir = t.is_dir;
+                        let page_icon = Memo::new(move |_| (!is_dir).then(|| store.page_icon(root, &icon_path)).flatten());
                         view! {
                             <div class="tab" class:active=is_active class:dirty=is_dirty class:preview=preview class:gone=gone
                                 class:dragging=move || dragged.with(|d| *d == k3)
                                 role="tab" aria-selected=move || is_active.get().to_string()
                                 tabindex=move || if is_active.get() { "0" } else { "-1" }
                                 data-key=k.clone() title=title>
-                                {move || kind_icon_view(kind.get(), || false)}
+                                {move || match page_icon.get() {
+                                    Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+                                    None => kind_icon_view(kind.get(), || false).into_any(),
+                                }}
                                 <span class="tab-title">{label}</span>
                                 {move || hint().map(|h| view! { <span class="tab-hint">{h}</span> })}
                                 <span class="tab-end">

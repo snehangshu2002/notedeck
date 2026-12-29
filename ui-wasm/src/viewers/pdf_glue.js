@@ -91,6 +91,36 @@ const NO_CALLBACKS = { onDoc() {}, onPage() {}, onScale() {}, onFind() {} };
 // FindState.PENDING in pdf.js
 const FIND_PENDING = 3;
 
+/** Page pictures for text recognition: about 200 dpi, with limits that every engine takes. */
+const OCR_DPI = 200;
+const OCR_MAX_SIDE = 2500;
+const OCR_MAX_PIXELS = 8_000_000;
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
+
+/** Recognized words (boxes in fractions of the page) as pdf.js text content. */
+function ocrContent(page, lines) {
+  const vp = page.getViewport({ scale: 1 });
+  const items = [];
+  const item = (str, left, right, top, h, hasEOL) => {
+    const [x, y] = vp.convertToPdfPoint(left, top + h * 0.8);
+    const [x2, y2] = vp.convertToPdfPoint(right, top + h * 0.8);
+    const a = Math.atan2(y2 - y, x2 - x); // a page may be turned
+    const c = Math.cos(a) * h, s = Math.sin(a) * h;
+    items.push({ str, dir: "ltr", width: Math.hypot(x2 - x, y2 - y), height: h, transform: [c, s, -s, c, x, y], fontName: "ocr", hasEOL });
+  };
+  for (const words of lines) {
+    const top = Math.min(...words.map((w) => w.y)) * vp.height;
+    const h = Math.max(...words.map((w) => w.y + w.h)) * vp.height - top;
+    words.forEach((w, i) => {
+      const right = (w.x + w.w) * vp.width;
+      const next = words[i + 1];
+      item(w.t, w.x * vp.width, right, top, h, !next);
+      if (next && !(CJK.test(w.t.at(-1)) && CJK.test(next.t[0]))) item(" ", right, Math.max(right, next.x * vp.width), top, h, false);
+    });
+  }
+  return { items, styles: { ocr: { fontFamily: "sans-serif", ascent: 0.8, descent: -0.2, vertical: false } }, lang: null };
+}
+
 /**
  * One viewer inside `area` (a position:relative element). `cb` holds Rust callbacks:
  *   onDoc(numPages), onPage(n), onScale(presetValue, scale), onFind(current, total)
@@ -279,8 +309,83 @@ export class PdfCore {
     const base = assetBase();
     b.task = lib.getDocument({ ...source, cMapUrl: base + "cmaps/", cMapPacked: true, standardFontDataUrl: base + "standard_fonts/", isEvalSupported: false });
     b.doc = await b.task.promise;
+    this.addOcr(b);
     b.pdfViewer.setDocument(b.doc);
     b.linkService.setDocument(b.doc, null);
+  }
+
+  /** Let recognized words stand in for the text of scanned pages: pdf.js then selects and finds them. */
+  addOcr(b) {
+    b.ocr = new Map(); // page number -> lines of words
+    const get = b.doc.getPage.bind(b.doc);
+    const patched = new WeakSet();
+    b.doc.getPage = (n) => get(n).then((page) => {
+      if (!patched.has(page)) {
+        patched.add(page);
+        const own = page.streamTextContent.bind(page);
+        // `getTextContent` reads through this too.
+        page.streamTextContent = (params) => {
+          const lines = b.ocr.get(page.pageNumber);
+          if (!lines) return own(params);
+          return new ReadableStream({ start(c) { c.enqueue(ocrContent(page, lines)); c.close(); } });
+        };
+      }
+      return page;
+    });
+  }
+
+  /** Recognized pages (`{page, lines}`) of the open document. */
+  ocrSet(pages) {
+    const b = this.cur;
+    if (!b) return;
+    let redraw = false;
+    for (const { page, lines } of pages || []) {
+      if (!lines.length || b.ocr.has(page) || page > b.doc.numPages) continue;
+      b.ocr.set(page, lines);
+      b.ocrStale = true;
+      const view = b.pdfViewer.getPageView(page - 1);
+      if (view && view.renderingState !== 0) {
+        view.reset();
+        redraw = true;
+      }
+    }
+    if (redraw) {
+      b.pdfViewer.update();
+      this.paintHighlights();
+    }
+  }
+
+  /** Whether page `n` has text, its own or recognized. */
+  async ocrHasText(n) {
+    const b = this.cur;
+    if (!b) throw new Error("The PDF is closed");
+    const page = await b.doc.getPage(n);
+    if (b.ocr.has(n)) return true;
+    const content = await page.getTextContent();
+    return content.items.some((i) => /[\p{L}\p{N}]/u.test(i.str || ""));
+  }
+
+  /** Page `n` as the bytes of a PNG. */
+  async ocrRender(n) {
+    const b = this.cur;
+    if (!b) throw new Error("The PDF is closed");
+    const page = await b.doc.getPage(n);
+    const size = page.getViewport({ scale: 1 });
+    const scale = Math.min(OCR_DPI / 72, OCR_MAX_SIDE / Math.max(size.width, size.height), Math.sqrt(OCR_MAX_PIXELS / (size.width * size.height)));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    try {
+      // "print" doesn't wait for animation frames, which stop while the window is hidden.
+      await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport, intent: "print" }).promise;
+      const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+      if (!blob) throw new Error("The page could not be drawn");
+      return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      canvas.width = canvas.height = 0;
+      page.cleanup();
+    }
   }
 
   disposeBundle(b) {
@@ -428,6 +533,13 @@ export class PdfCore {
     const b = this.cur;
     const q = String(query || "");
     if (!b) return Promise.resolve([0, 0]);
+    if (b.ocrStale) {
+      // The find controller keeps the text it has read: start it over with the recognized pages.
+      b.ocrStale = false;
+      b.findController.setDocument(null);
+      b.findController.setDocument(b.doc);
+      again = false;
+    }
     const base = { source: null, caseSensitive: false, entireWord: false, findPrevious: false, matchDiacritics: false };
     if (!q) {
       this.cb.onFind(0, 0);

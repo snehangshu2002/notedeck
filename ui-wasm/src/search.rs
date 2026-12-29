@@ -12,7 +12,7 @@ use notedeck_types::shortcuts::names;
 use crate::state::{use_store, SearchRow, Store};
 use notedeck_types::{MatchLocation, Node, SavedSearch, SearchResult};
 use crate::tauri::invoke;
-use crate::util::{by_id, icon_view, kind_icon_static, parent_path, query, sleep, spawn, timeout, toast, toast_err};
+use crate::util::{by_id, entry_display_name, icon_view, kind_icon_static, parent_path, query, sleep, spawn, timeout, toast, toast_err};
 
 /// Filter buttons: label, the words they add to the query, and what they do.
 const SEARCH_CHIPS: &[(&str, &str, &str)] = &[
@@ -62,6 +62,7 @@ const COMMANDS: &[CmdDef] = &[
     CmdDef { id: "print", label: "Print the open file", icon: "file" },
     CmdDef { id: "toggle-sidebar", label: "Show or hide the sidebar", icon: "panelLeft" },
     CmdDef { id: "source-control", label: "Open source control", icon: "gitBranch" },
+    CmdDef { id: "ai-assistant", label: "AI assistant", icon: "sparkle" },
     CmdDef { id: "open-graph", label: "Open link graph", icon: "link" },
     CmdDef { id: "open-tasks", label: "Open tasks", icon: "check" },
     CmdDef { id: "open-calendar", label: "Open calendar", icon: "calendar" },
@@ -208,6 +209,7 @@ pub(crate) fn run_command(store: Store, id: &str) {
             let on = store.toggle_paper_dim();
             toast(if on { "Document pages are dimmed in the dark theme" } else { "Document pages keep their own colours" }, "info");
         }
+        "ai-assistant" => crate::ai_panel::open(store),
         "open-graph" => spawn(async move { store.open_graph().await }),
         "open-tasks" => spawn(async move { store.open_tasks().await }),
         "open-calendar" => spawn(async move { store.open_calendar().await }),
@@ -702,13 +704,19 @@ pub fn SearchOverlay() -> impl IntoView {
             let recent = r.source == "recent";
             let when = recent.then(|| r.snippet.clone()).flatten().map(|s| view! { <span class="sr-when">{s}</span> });
             let snip = r.snippet.clone().filter(|s| !recent && !s.is_empty()).map(|s| view! { <div class="sr-snip" inner_html=s></div> });
+            let label = entry_display_name(&r.name, r.is_dir).to_string();
+            let (icon_root, icon_path, icon_kind, icon_is_dir) = (r.root, r.path.clone(), r.kind.clone(), r.is_dir);
+            let sr_icon = move || match (!icon_is_dir).then(|| store.page_icon(icon_root, &icon_path)).flatten() {
+                Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+                None => kind_icon_static(&icon_kind).into_any(),
+            };
             out.push(
                 view! {
                     <div class="sr" role="option" id=format!("sr-{i}") aria-selected=move || (store.search_sel.get() == i).to_string()
                         title=r.path.clone() class:sel=move || store.search_sel.get() == i data-i=i>
-                        {kind_icon_static(&r.kind)}
+                        {sr_icon}
                         <div class="sr-body">
-                            <div class="sr-name"><span>{r.name.clone()}</span>{jump_pill}<span class="sr-path">{path}</span>{when}</div>
+                            <div class="sr-name"><span>{label}</span>{jump_pill}<span class="sr-path">{path}</span>{when}</div>
                             {snip}
                         </div>
                     </div>

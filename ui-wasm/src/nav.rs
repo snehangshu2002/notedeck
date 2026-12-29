@@ -12,7 +12,7 @@ use crate::dialogs::{modal, Btn, ModalSpec};
 use crate::state::{key, Current, Hist, MainView, Store, Target};
 use crate::tauri::{invoke, invoke_unit, NoArgs};
 use crate::util::{
-    base_name, esc, fmt_size, kind_label, spawn, storage_get, storage_set, time_hm, timeout, toast, toast_err,
+    entry_display_name, esc, fmt_size, kind_label, spawn, storage_get, storage_set, time_hm, timeout, toast, toast_err,
 };
 use crate::viewers::EDITABLE;
 
@@ -436,7 +436,7 @@ impl Store {
                     if !ours && !live {
                         self.rerender_view(); // changed outside the app
                         if editing {
-                            toast(format!("\u{201c}{}\u{201d} changed on disk and was reloaded", base_name(&cur.path)), "info");
+                            toast(format!("\u{201c}{}\u{201d} changed on disk and was reloaded", entry_display_name(&cur.path, cur.is_dir)), "info");
                         }
                     }
                 }
@@ -874,7 +874,7 @@ impl Store {
             }
         }
         let name = self.current.with_untracked(|c| match c {
-            Some(Current::Entry { path, .. }) => base_name(path).to_string(),
+            Some(Current::Entry { path, is_dir, .. }) => entry_display_name(path, *is_dir).to_string(),
             _ => String::new(),
         });
         let mut spec = ModalSpec::new("Unsaved changes");
@@ -1050,7 +1050,7 @@ impl Store {
     pub fn update_title(self) {
         let d = self.dirty.get_untracked();
         let name = self.current.with_untracked(|c| match c {
-            Some(Current::Entry { path, .. }) if !path.is_empty() => format!("{} \u{2014} ", base_name(path)),
+            Some(Current::Entry { path, is_dir, .. }) if !path.is_empty() => format!("{} \u{2014} ", entry_display_name(path, *is_dir)),
             _ => String::new(),
         });
         crate::util::document().set_title(&format!("{}{}NoteDeck", if d { "\u{25cf} " } else { "" }, name));
@@ -1192,7 +1192,7 @@ impl Store {
     /// Say that an entry is gone. Its tab stays until the user closes it.
     pub fn show_missing(self, t: Target, moved: Option<String>) {
         self.destroy_view();
-        let name = base_name(&t.path).to_string();
+        let name = entry_display_name(&t.path, t.is_dir).to_string();
         self.current.set(None);
         self.set_dirty(false);
         self.missing.set(Some((t, moved)));

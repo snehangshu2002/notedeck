@@ -52,17 +52,7 @@ import { setDiagnostics as cmSetDiagnostics } from '@codemirror/lint';
 import { tags as t } from '@lezer/highlight';
 
 import { stex } from '@codemirror/legacy-modes/mode/stex';
-import { javascript } from '@codemirror/legacy-modes/mode/javascript';
-import { python } from '@codemirror/legacy-modes/mode/python';
-import { rust } from '@codemirror/legacy-modes/mode/rust';
-import { c, cpp, java } from '@codemirror/legacy-modes/mode/clike';
-import { go } from '@codemirror/legacy-modes/mode/go';
-import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { yaml } from '@codemirror/legacy-modes/mode/yaml';
-import { toml } from '@codemirror/legacy-modes/mode/toml';
-import { sql } from '@codemirror/legacy-modes/mode/sql';
-import { css } from '@codemirror/legacy-modes/mode/css';
-import { xml } from '@codemirror/legacy-modes/mode/xml';
+import { resolveCodeLanguage } from './code-langs.js';
 
 import {
   createLivePreviewExtension,
@@ -107,39 +97,41 @@ const externalChangeAnnotation = Annotation.define();
 const setRevealLineEffect = StateEffect.define();
 
 const darkHighlight = HighlightStyle.define([
-  { tag: t.heading, fontWeight: '700', color: '#e6edf7' },
-  { tag: [t.keyword, t.controlKeyword, t.modifier], color: '#c792ea' },
-  { tag: [t.name, t.deleted, t.character, t.macroName], color: '#ffcb6b' },
-  { tag: [t.function(t.variableName), t.labelName], color: '#82aaff' },
-  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: '#f78c6c' },
-  { tag: [t.definition(t.name), t.separator], color: '#e6e8ef' },
-  { tag: [t.typeName, t.className, t.number, t.changed, t.annotation, t.namespace], color: '#f78c6c' },
-  { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp], color: '#89ddff' },
-  { tag: [t.meta, t.comment], color: '#7f8c9f', fontStyle: 'italic' },
-  { tag: [t.string, t.inserted], color: '#c3e88d' },
-  { tag: t.link, color: '#5b9cf6', textDecoration: 'underline' },
+  { tag: t.heading, fontWeight: '700', color: '#edf2f7' },
+  { tag: [t.keyword, t.controlKeyword, t.modifier, t.definitionKeyword, t.moduleKeyword], color: '#b794f6' },
+  { tag: [t.name, t.deleted, t.character, t.macroName, t.tagName], color: '#f28b82' },
+  { tag: [t.function(t.variableName), t.labelName], color: '#79b8ff' },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name), t.bool, t.atom], color: '#ff9e68' },
+  { tag: [t.definition(t.name), t.separator, t.propertyName, t.variableName], color: '#e4e7ee' },
+  { tag: [t.typeName, t.className, t.changed, t.annotation, t.namespace], color: '#f6c177' },
+  { tag: t.number, color: '#ff9e68' },
+  { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.attributeName], color: '#7dd3e8' },
+  { tag: [t.meta, t.comment, t.docComment], color: '#858e9e', fontStyle: 'italic' },
+  { tag: [t.string, t.inserted, t.special(t.string)], color: '#7ee29a' },
+  { tag: t.link, color: '#6cb6ff', textDecoration: 'underline' },
   { tag: t.strong, fontWeight: '700' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strikethrough, textDecoration: 'line-through' },
-  { tag: t.invalid, color: '#ff5370' },
+  { tag: t.invalid, color: '#ff6b6b' },
 ]);
 
 const lightHighlight = HighlightStyle.define([
   { tag: t.heading, fontWeight: '700', color: '#111827' },
-  { tag: [t.keyword, t.controlKeyword, t.modifier], color: '#7c3aed' },
-  { tag: [t.name, t.deleted, t.character, t.macroName], color: '#b45309' },
-  { tag: [t.function(t.variableName), t.labelName], color: '#2563eb' },
-  { tag: [t.color, t.constant(t.name), t.standard(t.name)], color: '#c2410c' },
-  { tag: [t.definition(t.name), t.separator], color: '#1e232c' },
-  { tag: [t.typeName, t.className, t.number, t.changed, t.annotation, t.namespace], color: '#c2410c' },
-  { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp], color: '#0369a1' },
-  { tag: [t.meta, t.comment], color: '#6b7280', fontStyle: 'italic' },
-  { tag: [t.string, t.inserted], color: '#15803d' },
+  { tag: [t.keyword, t.controlKeyword, t.modifier, t.definitionKeyword, t.moduleKeyword], color: '#7c3aed' },
+  { tag: [t.name, t.deleted, t.character, t.macroName, t.tagName], color: '#cf222e' },
+  { tag: [t.function(t.variableName), t.labelName], color: '#1d4ed8' },
+  { tag: [t.color, t.constant(t.name), t.standard(t.name), t.bool, t.atom], color: '#c2410c' },
+  { tag: [t.definition(t.name), t.separator, t.propertyName, t.variableName], color: '#24292f' },
+  { tag: [t.typeName, t.className, t.changed, t.annotation, t.namespace], color: '#b45309' },
+  { tag: t.number, color: '#c2410c' },
+  { tag: [t.operator, t.operatorKeyword, t.url, t.escape, t.regexp, t.attributeName], color: '#0e7490' },
+  { tag: [t.meta, t.comment, t.docComment], color: '#6e7781', fontStyle: 'italic' },
+  { tag: [t.string, t.inserted, t.special(t.string)], color: '#0f7b45' },
   { tag: t.link, color: '#2563eb', textDecoration: 'underline' },
   { tag: t.strong, fontWeight: '700' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strikethrough, textDecoration: 'line-through' },
-  { tag: t.invalid, color: '#dc2626' },
+  { tag: t.invalid, color: '#cf222e' },
 ]);
 
 const revealLineField = StateField.define({
@@ -162,7 +154,7 @@ const revealLineField = StateField.define({
 
 function resolveLanguageExtension(mode, lang) {
   if (mode === 'live' || mode === 'raw') {
-    return markdown({ extensions: [GFM] });
+    return markdown({ extensions: [GFM], codeLanguages: resolveCodeLanguage });
   }
   if (mode === 'latex') {
     return StreamLanguage.define(stex);
@@ -173,66 +165,13 @@ function resolveLanguageExtension(mode, lang) {
     .toLowerCase()
     .replace(/^.*\./, '');
 
-  switch (key) {
-    case 'tex':
-    case 'latex':
-    case 'sty':
-    case 'cls':
-    case 'bib':
-      return StreamLanguage.define(stex);
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-    case 'jsx':
-    case 'ts':
-    case 'tsx':
-    case 'json':
-    case 'jsonc':
-      return StreamLanguage.define(javascript);
-    case 'py':
-    case 'python':
-      return StreamLanguage.define(python);
-    case 'rs':
-    case 'rust':
-      return StreamLanguage.define(rust);
-    case 'c':
-    case 'h':
-      return StreamLanguage.define(c);
-    case 'cpp':
-    case 'cc':
-    case 'cxx':
-    case 'hpp':
-      return StreamLanguage.define(cpp);
-    case 'java':
-      return StreamLanguage.define(java);
-    case 'go':
-      return StreamLanguage.define(go);
-    case 'sh':
-    case 'bash':
-    case 'zsh':
-    case 'shell':
-      return StreamLanguage.define(shell);
-    case 'yml':
-    case 'yaml':
-      return StreamLanguage.define(yaml);
-    case 'toml':
-      return StreamLanguage.define(toml);
-    case 'sql':
-      return StreamLanguage.define(sql);
-    case 'css':
-    case 'scss':
-      return StreamLanguage.define(css);
-    case 'html':
-    case 'htm':
-    case 'xml':
-    case 'svg':
-      return StreamLanguage.define(xml);
-    case 'md':
-    case 'markdown':
-      return markdown({ extensions: [GFM] });
-    default:
-      return [];
+  if (key === 'md' || key === 'markdown') {
+    return markdown({ extensions: [GFM], codeLanguages: resolveCodeLanguage });
   }
+  if (key === 'tex' || key === 'latex' || key === 'sty' || key === 'cls' || key === 'bib') {
+    return StreamLanguage.define(stex);
+  }
+  return resolveCodeLanguage(key) || [];
 }
 
 function computeStats(state) {
@@ -407,7 +346,7 @@ export function create(container, options = {}) {
     closeBrackets(),
     EditorView.lineWrapping,
     buildThemeExtension(currentTheme),
-    markdown({ extensions: [GFM] }),
+    markdown({ extensions: [GFM], codeLanguages: resolveCodeLanguage }),
     autocompletion({ override: menuSources, activateOnTyping: true, closeOnBlur: true, ...pageCompletionConfig }),
     blockSelectExtension,
     blockGutterExtension,

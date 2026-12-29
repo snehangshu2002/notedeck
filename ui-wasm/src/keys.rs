@@ -167,7 +167,7 @@ fn dispatch(store: Store, p: &Press, typing: bool, phase: impl Fn(When) -> bool)
 
 /// A key press the page in a preview frame passed on (`frame-keys.js`).
 pub fn from_frame(store: Store, get: impl Fn(&str) -> JsValue) {
-    if modal_open() || store.shortcuts_open.get_untracked() {
+    if crate::applock::is_locked() || modal_open() || store.shortcuts_open.get_untracked() {
         return;
     }
     let flag = |k: &str| get(k).as_bool().unwrap_or(false);
@@ -183,6 +183,9 @@ pub fn from_frame(store: Store, get: impl Fn(&str) -> JsValue) {
 pub fn install(store: Store) {
     // First chance: shortcuts that must also work where the editor has its own use for the key.
     let first = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        if crate::applock::is_locked() {
+            return;
+        }
         // While a new key is recorded, nothing else gets to see the press.
         if store.recording.get_untracked().is_some() {
             crate::shortcuts_page::record_key(store, &e);
@@ -200,7 +203,14 @@ pub fn install(store: Store) {
             }
             return;
         }
-        if !modal_open() && !store.bulk_open.get_untracked() && dispatch(store, &Press::of(&e), false, |w| w == When::First) {
+        let p = Press::of(&e);
+        if p.ctrl && p.alt && !p.shift && p.key == "l" && !modal_open() {
+            e.prevent_default();
+            e.stop_propagation();
+            crate::applock::lock_now();
+            return;
+        }
+        if !modal_open() && !store.bulk_open.get_untracked() && dispatch(store, &p, false, |w| w == When::First) {
             e.prevent_default();
             e.stop_propagation();
         }
@@ -343,6 +353,9 @@ fn guard_close(store: Store) {
 }
 
 fn on_key(store: Store, e: web_sys::KeyboardEvent) {
+    if crate::applock::is_locked() {
+        return;
+    }
     if modal_open() {
         if e.key() == "Escape" {
             e.prevent_default();

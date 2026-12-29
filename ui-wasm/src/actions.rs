@@ -11,7 +11,7 @@ use crate::dialogs::{confirm_box, modal, modal_try, prompt_try, toast_action, Bt
 use crate::files::{dots, ONLY_THIS_FILE};
 use crate::state::{key, Current, Hist, MainView, Store, Target};
 use crate::tauri::{invoke, invoke_unit};
-use crate::util::{base_name, parent_path, shown_path, spawn, storage_get, storage_set, toast, toast_err};
+use crate::util::{base_name, display_name, entry_display_name, parent_path, shown_path, split_md_ext, spawn, storage_get, storage_set, toast, toast_err};
 use crate::viewers::EDITABLE;
 
 /// Endings of files a LaTeX run leaves next to the `.tex` file it compiled.
@@ -98,7 +98,7 @@ impl Shown<'_> {
 
 /// `base`, or `base 2`, `base 3` … if one of `taken` (lower-cased names, without extension)
 /// is already called that.
-fn free_name(base: &str, taken: &[String]) -> String {
+pub fn free_name(base: &str, taken: &[String]) -> String {
     let free = |n: &str| !taken.contains(&n.to_lowercase());
     if free(base) {
         return base.to_string();
@@ -468,7 +468,7 @@ impl Store {
     // ============================================================== create / import
 
     /// Lower-cased names (without extension) in folder `dir`.
-    fn names_in(self, root: u32, dir: &str) -> Vec<String> {
+    pub fn names_in(self, root: u32, dir: &str) -> Vec<String> {
         self.with_children(root, dir, |c| {
             c.unwrap_or_default()
                 .iter()
@@ -561,7 +561,7 @@ impl Store {
                 self.load_tree(root).await;
                 if let Some(p) = added.first() {
                     self.scroll_tree_to(root, p);
-                    toast(format!("Created \u{201c}{}\u{201d}", base_name(p)), "info");
+                    toast(format!("Created \u{201c}{}\u{201d}", display_name(p)), "info");
                 }
             }
             Err(e) => toast_err(e),
@@ -704,8 +704,13 @@ impl Store {
             return;
         }
         let is_dir = self.node_info(root, path).is_some_and(|n| n.is_dir);
-        let mut field = Field::text("v", "Name", base_name(path));
-        if !is_dir {
+        let old_name = base_name(path).to_string();
+        let is_md = !is_dir && split_md_ext(&old_name).is_some();
+        let prefill = if is_md { display_name(&old_name) } else { &old_name };
+        let mut field = Field::text("v", "Name", prefill);
+        // For Markdown files the extension is already stripped from the prefilled stem, so let
+        // the dialog select the whole stem (even if it contains dots like `v1.2 notes`).
+        if !is_dir && !is_md {
             field = field.file_name();
         }
         let old_kind = match self.current.get_untracked() {
@@ -717,13 +722,12 @@ impl Store {
             return;
         }
         let from = path.to_string();
-        let old_name = base_name(path).to_string();
         let title = if is_dir { "Rename folder" } else { "Rename file" };
         let res = prompt_try(title, field, "Rename", move |name| {
             let from = from.clone();
             let old_name = old_name.clone();
             async move {
-                if name.is_empty() {
+                if name.is_empty() || (is_md && name.trim_end_matches(['.', ' ']).is_empty()) {
                     return Err("Enter a name".into());
                 }
                 if !self.hold_note().await {
@@ -1016,7 +1020,7 @@ impl Store {
         let ssh = self.config.with_untracked(|c| c.roots.iter().any(|r| r.id == root && r.is_ssh()));
         let msg = format!(
             "\u{201c}{}\u{201d}{} will be moved to {}. You can restore it from there, and its tags, companion notes and highlights come back with it.",
-            base_name(path),
+            entry_display_name(path, is_dir),
             if is_dir { " and everything inside it" } else { "" },
             if ssh { "the folder .notedeck/trash on the server" } else { "the system trash" }
         );
@@ -1051,7 +1055,7 @@ impl Store {
                 None => self.open_entry(root, parent_path(path), None).await,
             }
         }
-        toast(format!("\u{201c}{}\u{201d} moved to the trash", base_name(path)), "info");
+        toast(format!("\u{201c}{}\u{201d} moved to the trash", entry_display_name(path, is_dir)), "info");
     }
 }
 

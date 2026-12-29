@@ -6,6 +6,369 @@ use crate::daily::front_matter;
 pub const PROPERTY: &str = "editor";
 pub const VALUE: &str = "page";
 
+/// Page header front-matter properties.
+pub const ICON_PROPERTY: &str = "icon";
+pub const COVER_PROPERTY: &str = "cover";
+pub const COVER_POS_PROPERTY: &str = "cover_pos";
+
+/// Per-page Notion-style settings front-matter properties.
+pub const FONT_PROPERTY: &str = "font";
+pub const SMALL_TEXT_PROPERTY: &str = "small_text";
+pub const FULL_WIDTH_PROPERTY: &str = "full_width";
+pub const LOCKED_PROPERTY: &str = "locked";
+
+/// Default vertical crop position (percentage from top) for cover images.
+pub const DEFAULT_COVER_POS: u8 = 50;
+
+/// Built-in cover presets shared 1:1 with `editor/src/page-header.js`.
+pub const COVER_PRESETS: [(&str, &str); 12] = [
+    ("gradient:ocean", "linear-gradient(135deg, #0ea5e9 0%, #2563eb 50%, #1e3a8a 100%)"),
+    ("gradient:sunset", "linear-gradient(135deg, #f97316 0%, #ec4899 55%, #7e22ce 100%)"),
+    ("gradient:aurora", "linear-gradient(135deg, #10b981 0%, #06b6d4 50%, #6366f1 100%)"),
+    ("gradient:forest", "linear-gradient(135deg, #064e3b 0%, #047857 55%, #34d399 100%)"),
+    ("gradient:rose", "linear-gradient(135deg, #fda4af 0%, #fb7185 50%, #be123c 100%)"),
+    ("gradient:slate", "linear-gradient(135deg, #475569 0%, #334155 55%, #0f172a 100%)"),
+    ("color:sand", "#e8dcc8"),
+    ("color:sky", "#bae6fd"),
+    ("color:lavender", "#ddd6fe"),
+    ("color:sage", "#bbf7d0"),
+    ("color:charcoal", "#334155"),
+    ("color:terracotta", "#c26a4a"),
+];
+
+/// Allowed image file extensions for relative library cover paths.
+pub const COVER_IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp"];
+
+/// Maximum Unicode scalar values accepted for a page `icon`.
+const MAX_ICON_CHARS: usize = 32;
+
+/// A validated page cover: either a built-in preset or a safe relative library image path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cover {
+    Preset { id: &'static str, css: &'static str },
+    Image(String),
+}
+
+/// Validated page header metadata read from YAML front matter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageHeader {
+    pub icon: Option<String>,
+    pub cover: Option<Cover>,
+    pub cover_pos: u8,
+}
+
+impl Default for PageHeader {
+    fn default() -> Self {
+        Self { icon: None, cover: None, cover_pos: DEFAULT_COVER_POS }
+    }
+}
+
+impl PageHeader {
+    pub fn is_empty(&self) -> bool {
+        self.icon.is_none() && self.cover.is_none()
+    }
+}
+
+/// Typography style for a page (`sans` default, `serif`, or `mono`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageFont {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl PageFont {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sans => "sans",
+            Self::Serif => "serif",
+            Self::Mono => "mono",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "serif" => Self::Serif,
+            "mono" => Self::Mono,
+            _ => Self::Sans,
+        }
+    }
+}
+
+/// Validated per-page display and lock settings read from YAML front matter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PageSettings {
+    pub font: PageFont,
+    pub small_text: bool,
+    pub full_width: bool,
+    pub locked: bool,
+}
+
+impl PageSettings {
+    pub fn is_default(self) -> bool {
+        self.font == PageFont::Sans && !self.small_text && !self.full_width && !self.locked
+    }
+
+    /// CSS classes reflecting these settings (`nd-font-serif`, `nd-font-mono`,
+    /// `nd-small-text`, `nd-full-width`, `nd-locked`).
+    pub fn css_classes(self) -> Vec<&'static str> {
+        let mut classes = Vec::new();
+        match self.font {
+            PageFont::Sans => {}
+            PageFont::Serif => classes.push("nd-font-serif"),
+            PageFont::Mono => classes.push("nd-font-mono"),
+        }
+        if self.small_text {
+            classes.push("nd-small-text");
+        }
+        if self.full_width {
+            classes.push("nd-full-width");
+        }
+        if self.locked {
+            classes.push("nd-locked");
+        }
+        classes
+    }
+}
+
+/// Whether `key` is one of the page-header front-matter properties hidden from property tables.
+pub fn is_header_property(key: &str) -> bool {
+    matches!(key.trim(), ICON_PROPERTY | COVER_PROPERTY | COVER_POS_PROPERTY)
+}
+
+/// Whether `key` is one of the per-page settings front-matter properties hidden from property tables.
+pub fn is_settings_property(key: &str) -> bool {
+    matches!(key.trim(), FONT_PROPERTY | SMALL_TEXT_PROPERTY | FULL_WIDTH_PROPERTY | LOCKED_PROPERTY)
+}
+
+fn parse_yaml_bool(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("true")
+}
+
+/// Extract and validate `font`, `small_text`, `full_width`, and `locked` from a note's YAML front matter.
+pub fn parse_settings(text: &str) -> PageSettings {
+    let mut settings = PageSettings::default();
+    let Some(found) = front_matter(text) else { return settings };
+    for line in text[found.open..found.close].lines() {
+        let line = line.trim_end_matches('\r');
+        // Top-level keys only (no leading indentation).
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once(':') else { continue };
+        let key = key.trim();
+        let val = unquote_yaml_scalar(rest);
+        match key {
+            FONT_PROPERTY => settings.font = PageFont::parse(&val),
+            SMALL_TEXT_PROPERTY => settings.small_text = parse_yaml_bool(&val),
+            FULL_WIDTH_PROPERTY => settings.full_width = parse_yaml_bool(&val),
+            LOCKED_PROPERTY => settings.locked = parse_yaml_bool(&val),
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// Look up the CSS `background` value of a built-in cover preset ID.
+pub fn cover_preset_css(id: &str) -> Option<&'static str> {
+    COVER_PRESETS.iter().find_map(|(k, v)| (*k == id).then_some(*v))
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strictly check a single path segment (including percent-encoded forms).
+fn is_safe_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return false;
+    }
+    let bytes = seg.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let (Some(hi), Some(lo)) = (bytes.get(i + 1).copied().and_then(hex_val), bytes.get(i + 2).copied().and_then(hex_val)) else {
+                return false;
+            };
+            let val = (hi << 4) | lo;
+            if val == 0 || matches!(val, b'/' | b'\\' | b':' | b'?' | b'#' | b'"' | b'<' | b'>' | b'|' | b'*') {
+                return false;
+            }
+            decoded.push(val);
+            i += 3;
+        } else {
+            let b = bytes[i];
+            if b == 0 || matches!(b, b'\\' | b':' | b'?' | b'#' | b'"' | b'<' | b'>' | b'|' | b'*') {
+                return false;
+            }
+            decoded.push(b);
+            i += 1;
+        }
+    }
+    let Ok(s) = std::str::from_utf8(&decoded) else { return false };
+    if s.is_empty() || s == "." || s == ".." {
+        return false;
+    }
+    if s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '?' | '#' | '"' | '<' | '>' | '|' | '*')) {
+        return false;
+    }
+    true
+}
+
+/// Whether `raw` is a safe relative library image path for a page cover.
+/// Blocks absolute paths, backslashes, `..` traversal (including percent-encoded `%2e%2e`, `%2f`, `%5c`),
+/// URL schemes (`http:`, `https:`, `javascript:`, `data:`, `file:`, `notefile:`, etc.),
+/// query/fragment markers, control chars, and non-image extensions.
+/// Spaces encoded as `%20` (as returned by `mdlinks::encode_path`) are allowed.
+pub fn is_safe_cover_path(raw: &str) -> bool {
+    if raw.is_empty() || raw.trim() != raw {
+        return false;
+    }
+    if raw.starts_with('/') || raw.ends_with('/') {
+        return false;
+    }
+    if raw.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '?' | '#' | '"' | '<' | '>' | '|' | '*')) {
+        return false;
+    }
+    let mut last = "";
+    for seg in raw.split('/') {
+        if !is_safe_segment(seg) {
+            return false;
+        }
+        last = seg;
+    }
+    let Some((stem, ext)) = last.rsplit_once('.') else { return false };
+    if stem.is_empty() {
+        return false;
+    }
+    let lower = ext.to_ascii_lowercase();
+    COVER_IMAGE_EXTENSIONS.contains(&lower.as_str())
+}
+
+/// Validate a raw `cover` front-matter value into either a built-in preset or safe relative image path.
+pub fn validate_cover(raw: &str) -> Option<Cover> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some((id, css)) = COVER_PRESETS.iter().copied().find(|(id, _)| *id == raw) {
+        return Some(Cover::Preset { id, css });
+    }
+    if is_safe_cover_path(raw) {
+        return Some(Cover::Image(raw.to_string()));
+    }
+    None
+}
+
+/// Sanitize a raw `icon` front-matter value (non-empty single line, no control chars, bounded length).
+pub fn sanitize_icon(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if trimmed.chars().count() > MAX_ICON_CHARS {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parse `cover_pos` into a clamped integer percentage `0..=100` (default `50`).
+pub fn parse_cover_pos(raw: &str) -> u8 {
+    let trimmed = raw.trim();
+    match trimmed.parse::<f64>() {
+        Ok(v) if v.is_finite() => v.round().clamp(0.0, 100.0) as u8,
+        _ => DEFAULT_COVER_POS,
+    }
+}
+
+/// Unquote a single-line YAML scalar (handling double quotes with `\"`/`\\`, single quotes with `''`,
+/// and inline ` # comment` after quoted or unquoted values).
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let s = raw.trim();
+    if let Some(after_open) = s.strip_prefix('"') {
+        let mut out = String::with_capacity(after_open.len());
+        let mut chars = after_open.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else if c == '"' {
+                let tail = chars.as_str().trim_start();
+                if tail.is_empty() || tail.starts_with('#') {
+                    return out;
+                }
+                // Trailing non-comment text: keep the literal characters so malformed scalars stay intact.
+                out.push('"');
+                out.push_str(chars.as_str());
+                return s.to_string();
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if let Some(after_open) = s.strip_prefix('\'') {
+        let mut out = String::with_capacity(after_open.len());
+        let mut chars = after_open.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    let rest: String = chars.collect();
+                    let tail = rest.trim_start();
+                    if tail.is_empty() || tail.starts_with('#') {
+                        return out;
+                    }
+                    return s.to_string();
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    s.split(" #").next().unwrap_or(s).trim().to_string()
+}
+
+/// Extract and validate `icon`, `cover`, and `cover_pos` from a note's YAML front matter.
+pub fn parse_header(text: &str) -> PageHeader {
+    let mut header = PageHeader::default();
+    let Some(found) = front_matter(text) else { return header };
+    for line in text[found.open..found.close].lines() {
+        let line = line.trim_end_matches('\r');
+        // Top-level keys only (no leading indentation).
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once(':') else { continue };
+        let key = key.trim();
+        match key {
+            ICON_PROPERTY => header.icon = sanitize_icon(&unquote_yaml_scalar(rest)),
+            COVER_PROPERTY => header.cover = validate_cover(&unquote_yaml_scalar(rest)),
+            COVER_POS_PROPERTY => header.cover_pos = parse_cover_pos(&unquote_yaml_scalar(rest)),
+            _ => {}
+        }
+    }
+    header
+}
+
 pub fn is_page(text: &str) -> bool {
     let Some(found) = front_matter(text) else { return false };
     text[found.open..found.close].lines().any(|line| {
@@ -605,5 +968,172 @@ mod sync_id_tests {
         // The search text keeps the sync's id, which the sync looks for.
         assert_eq!(strip_block_ids("- [ ] a ^k3f9a2 ^gt-ab12cd\n"), "- [ ] a ^gt-ab12cd\n");
         assert_eq!(strip_own_ids("- [ ] a ^k3f9a2 ^gt-ab12cd\n"), "- [ ] a\n");
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn cover_presets_match_known_ids() {
+        assert_eq!(COVER_PRESETS.len(), 12);
+        for (id, css) in COVER_PRESETS {
+            assert_eq!(cover_preset_css(id), Some(css));
+            assert_eq!(validate_cover(id), Some(Cover::Preset { id, css }));
+        }
+        assert_eq!(validate_cover("gradient:unknown"), None);
+        assert_eq!(validate_cover("color:neon"), None);
+    }
+
+    #[test]
+    fn cover_image_paths_are_strictly_validated() {
+        for good in [
+            "cover.png",
+            "assets/banner.jpg",
+            "sub/dir/my%20shot%20(2).webp",
+            "img/hero.JPEG",
+            "pics/a.gif",
+            "pics/a.svg",
+            "pics/a.avif",
+            "pics/a.bmp",
+            "v1.2/pic.name.png",
+        ] {
+            assert!(is_safe_cover_path(good), "should accept {good:?}");
+            assert_eq!(validate_cover(good), Some(Cover::Image(good.to_string())));
+        }
+        for bad in [
+            "",
+            "   ",
+            " cover.png",
+            "cover.png ",
+            "/abs/cover.png",
+            "//host/cover.png",
+            "\\win\\cover.png",
+            "assets\\cover.png",
+            "../cover.png",
+            "assets/../cover.png",
+            "assets/..",
+            "./cover.png",
+            "assets/./cover.png",
+            "assets//cover.png",
+            "assets/cover.png/",
+            "%2e%2e/cover.png",
+            "assets/%2E%2E/cover.png",
+            "assets%2fcover.png",
+            "assets%2Fcover.png",
+            "assets%5ccover.png",
+            "assets/a%00.png",
+            "assets/bad%zz.png",
+            "http://example.com/a.png",
+            "https://example.com/a.png",
+            "javascript:alert(1)//.png",
+            "data:image/png;base64,aaa.png",
+            "file:///etc/passwd.png",
+            "notefile://localhost/1/a.png",
+            "C:/cover.png",
+            "cover.png?x=1",
+            "cover.png#frag",
+            "cover.png\n",
+            "cover.png\x07",
+            "cover.html",
+            "cover.exe",
+            "cover.txt",
+            "cover",
+            ".png",
+        ] {
+            assert!(!is_safe_cover_path(bad), "should reject {bad:?}");
+            assert_eq!(validate_cover(bad), None, "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_header_reads_valid_values_and_clamps_cover_pos() {
+        let md = "---\neditor: page\nicon: \"\u{1f680}\"\ncover: gradient:ocean\ncover_pos: 140\n---\n# Title\n";
+        assert!(is_page(md));
+        let h = parse_header(md);
+        assert_eq!(h.icon.as_deref(), Some("\u{1f680}"));
+        assert_eq!(h.cover, Some(Cover::Preset { id: "gradient:ocean", css: COVER_PRESETS[0].1 }));
+        assert_eq!(h.cover_pos, 100);
+
+        let md_img = "\u{feff}---\r\neditor: page\r\nicon: '\u{1f4dd}'\r\ncover: assets/my%20cover.png # hero\r\ncover_pos: -12\r\n...\r\n# Hi\r\n";
+        assert!(is_page(md_img));
+        let h = parse_header(md_img);
+        assert_eq!(h.icon.as_deref(), Some("\u{1f4dd}"));
+        assert_eq!(h.cover, Some(Cover::Image("assets/my%20cover.png".to_string())));
+        assert_eq!(h.cover_pos, 0);
+
+        let md_bad = "---\neditor: page\nicon: \"bad\\nctrl\"\ncover: https://evil.test/x.png\ncover_pos: nope\n---\n# Hi\n";
+        let h = parse_header(md_bad);
+        assert_eq!(h.icon, None);
+        assert_eq!(h.cover, None);
+        assert_eq!(h.cover_pos, DEFAULT_COVER_POS);
+
+        assert!(parse_header("# No front matter\n").is_empty());
+        assert!(is_header_property("icon") && is_header_property("cover") && is_header_property("cover_pos"));
+        assert!(!is_header_property("editor") && !is_header_property("tags"));
+    }
+
+    #[test]
+    fn parse_header_ignores_indented_keys() {
+        let md = "---\nmeta:\n  icon: \u{1f525}\n  cover: gradient:ocean\n  cover_pos: 10\n---\n";
+        assert_eq!(parse_header(md), PageHeader::default());
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn parse_settings_defaults_when_missing_or_invalid() {
+        assert_eq!(parse_settings("# Plain note\n"), PageSettings::default());
+        assert!(parse_settings("# Plain note\n").is_default());
+        assert!(parse_settings("# Plain note\n").css_classes().is_empty());
+
+        let md = "---\neditor: page\nfont: comic-sans\nsmall_text: maybe\nfull_width: 1\nlocked: no\n---\n";
+        let s = parse_settings(md);
+        assert_eq!(s, PageSettings::default());
+        assert!(s.is_default());
+        assert!(s.css_classes().is_empty());
+    }
+
+    #[test]
+    fn parse_settings_reads_valid_values_and_builds_classes() {
+        let md = "---\neditor: page\nfont: serif\nsmall_text: true\nfull_width: true\nlocked: true\n---\n# Title\n";
+        let s = parse_settings(md);
+        assert_eq!(s.font, PageFont::Serif);
+        assert!(s.small_text);
+        assert!(s.full_width);
+        assert!(s.locked);
+        assert!(!s.is_default());
+        assert_eq!(s.css_classes(), vec!["nd-font-serif", "nd-small-text", "nd-full-width", "nd-locked"]);
+
+        let md_mono = "\u{feff}---\r\neditor: page\r\nfont: \"MONO\" # type\r\nsmall_text: 'true'\r\nfull_width: false\r\nlocked: TRUE\r\n...\r\n# Hi\r\n";
+        let s_mono = parse_settings(md_mono);
+        assert_eq!(s_mono.font, PageFont::Mono);
+        assert_eq!(s_mono.font.as_str(), "mono");
+        assert!(s_mono.small_text);
+        assert!(!s_mono.full_width);
+        assert!(s_mono.locked);
+        assert_eq!(s_mono.css_classes(), vec!["nd-font-mono", "nd-small-text", "nd-locked"]);
+
+        let md_sans = "---\neditor: page\nfont: sans\n---\n";
+        assert_eq!(parse_settings(md_sans).font, PageFont::Sans);
+        assert_eq!(parse_settings(md_sans).font.as_str(), "sans");
+        assert!(parse_settings(md_sans).css_classes().is_empty());
+    }
+
+    #[test]
+    fn parse_settings_ignores_indented_keys_and_identifies_property_names() {
+        let md = "---\nmeta:\n  font: mono\n  small_text: true\n  full_width: true\n  locked: true\n---\n";
+        assert_eq!(parse_settings(md), PageSettings::default());
+
+        for k in ["font", "small_text", "full_width", "locked", " locked "] {
+            assert!(is_settings_property(k), "{k}");
+        }
+        for k in ["editor", "icon", "cover", "cover_pos", "tags"] {
+            assert!(!is_settings_property(k), "{k}");
+        }
     }
 }

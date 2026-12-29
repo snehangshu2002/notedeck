@@ -315,6 +315,10 @@ pub fn note_template(kind: &str, title: &str) -> (&'static str, String) {
         // A Markdown note that opens as a page, with an empty title to type into.
         "page" => ("md", "---\neditor: page\n---\n\n# \n\n".to_string()),
         "txt" => ("txt", String::new()),
+        "canvas" => (
+            "canvas",
+            "{\n  \"version\": 1,\n  \"background\": \"dots\",\n  \"items\": []\n}\n".to_string(),
+        ),
         "ipynb" => (
             "ipynb",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -521,6 +525,19 @@ mod tests {
     fn ipynb_files_have_notebook_kind() {
         assert_eq!(kind_of(Path::new("x.ipynb")), "notebook");
         assert_eq!(kind_of(Path::new("dir/Demo.IPYNB")), "notebook");
+    }
+
+    #[test]
+    fn canvas_files_have_canvas_kind_and_template() {
+        assert_eq!(kind_of(Path::new("board.canvas")), "canvas");
+        assert_eq!(kind_of(Path::new("dir/Ideas.CANVAS")), "canvas");
+        assert!(is_editable(Path::new("board.canvas")));
+        let (ext, body) = note_template("canvas", "Ideas");
+        assert_eq!(ext, "canvas");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["background"], "dots");
+        assert_eq!(v["items"].as_array().map(|a| a.len()), Some(0));
     }
 
     #[test]

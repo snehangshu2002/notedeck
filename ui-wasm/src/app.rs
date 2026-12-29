@@ -31,7 +31,9 @@ pub fn App() -> impl IntoView {
     crate::clipboard::install(store);
     crate::viewstate::install(store);
     crate::comments::install(store);
+    crate::ai_panel::install(store);
     crate::updates::install(store);
+    crate::applock::install();
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
     // Bulk changes and task edits leave a file with unsaved text in any window alone.
@@ -42,6 +44,13 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| body_class("sidebar-collapsed", store.sidebar_collapsed.get()));
     Effect::new(move |_| body_class("zen", store.zen.get()));
     Effect::new(move |_| body_class("editing", store.edit.get()));
+    Effect::new(move |_| {
+        let _rev = store.index_rev.get();
+        let roots: Vec<u32> = store.config.with(|c| c.roots.iter().map(|r| r.id).collect());
+        for root in roots {
+            spawn(crate::state::refresh_page_icons(store, root));
+        }
+    });
     spawn_local(store.init());
 
     let words = move || {
@@ -69,10 +78,12 @@ pub fn App() -> impl IntoView {
                 </main>
                 <NotesDrawer/>
                 <crate::comments::CommentsPanel/>
+                <crate::ai_panel::AiPanel/>
             </div>
             <footer id="statusbar">
                 <span class="status-left"><StatusPath/></span>
                 <span class="status-right">
+                    <QuickTools/>
                     // For most open files this text is in the row above the document.
                     <span class="status-text" title=move || store.status.get()
                         hidden=move || matches!(store.main.get(), MainView::File(_)) && !compact.get()>{move || store.status.get()}</span>
@@ -89,7 +100,71 @@ pub fn App() -> impl IntoView {
             {move || store.overview.with(|o| o.tags.clone()).into_iter().map(|(t, _)| view! { <option value=t></option> }).collect_view()}
         </datalist>
         <crate::updates::NewsPanel/>
+        <crate::flashcards::FlashcardsModal/>
+        <crate::audio_recorder::AudioRecorderModal/>
         <Overlays/>
+        <crate::applock::AppLockOverlay/>
+    }
+}
+
+/// Create a blank `.canvas` whiteboard in the current folder and open it.
+fn new_canvas_here(store: Store) {
+    match store.drop_target() {
+        Some((root, parent)) => spawn(async move {
+            store.need_tree(root).await;
+            let name = crate::actions::free_name("Untitled", &store.names_in(root, &parent));
+            let args = serde_json::json!({"root": root, "parent": parent, "name": name, "kind": "canvas"});
+            match crate::tauri::invoke::<_, String>("create_note", &args).await {
+                Ok(path) => {
+                    store.load_tree(root).await;
+                    store.reveal_in_tree(root, &path);
+                    store.pin_tab(root, &path);
+                    store.open_entry(root, &path, Some(true)).await;
+                }
+                Err(e) => crate::util::toast_err(e),
+            }
+        }),
+        None => spawn(async move { store.need_folder().await }),
+    }
+}
+
+/// Compact quick triggers in the status bar for new features.
+#[component]
+fn QuickTools() -> impl IntoView {
+    let store = use_store();
+    let lock_enabled = move || crate::applock::status_signal().with(|s| s.enabled);
+    view! {
+        <span class="status-tools">
+            <button type="button" class="status-tool" title="New whiteboard canvas"
+                on:click=move |_| new_canvas_here(store)>
+                {crate::util::icon_view("palette", "")}
+                <span>"Canvas"</span>
+            </button>
+            <button type="button" class="status-tool" title="Review due flashcards"
+                on:click=move |_| crate::flashcards::open_flashcards()>
+                {crate::util::icon_view("book", "")}
+                <span>"Cards"</span>
+            </button>
+            <button type="button" class="status-tool" title="Record audio note"
+                on:click=move |_| crate::audio_recorder::open_audio_recorder()>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" x2="12" y1="19" y2="22"/>
+                </svg>
+                <span>"Record"</span>
+            </button>
+            {move || lock_enabled().then(|| view! {
+                <button type="button" class="status-tool" title=format!("Lock NoteDeck ({})", crate::keys::shown("Ctrl+Alt+L"))
+                    on:click=move |_| crate::applock::lock_now()>
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                    </svg>
+                    <span>"Lock"</span>
+                </button>
+            })}
+        </span>
     }
 }
 

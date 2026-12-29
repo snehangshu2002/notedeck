@@ -2,6 +2,27 @@
 
 What changed in each version of NoteDeck, newest first.
 
+## Unreleased
+
+### Folders
+
+- **Board, List, Timeline and Chart** views beside Files, Table and Gallery. Dragging a card on the board changes the note's property.
+- **Tables:** formulas, totals under each column, relations (`[[links]]` in a property open the note) and rollups of the linked notes.
+
+### Pages and files
+
+- **Font, small text, full width and lock** for each page, and page icons in the sidebar, tabs and search.
+- **Canvas:** a whiteboard file (`.canvas`) with drawing, shapes, text and sticky notes.
+- **Flashcards** from `Question :: Answer` lines, with spaced repetition. Your notes are not changed.
+- **Voice recordings** saved beside the note.
+- **Scanned PDFs:** *Recognize text* makes them searchable and selectable, offline.
+
+### Optional, and off until you switch them on
+
+- **AI assistant:** summarize, rework selected text and ask about your notes, with your own Anthropic key or a local server.
+- **Web clipper:** a browser extension that saves pages as Markdown notes.
+- **App lock:** a PIN or password for the NoteDeck window. It does not encrypt the files on disk.
+
 ## 0.5.0 (2026-12-29)
 
 ### The short version

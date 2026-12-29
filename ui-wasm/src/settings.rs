@@ -18,14 +18,14 @@ type Section = (&'static str, &'static str, &'static str);
 
 /// The list on the left, in groups: (id, name, icon).
 const SECTIONS: &[(&str, &[Section])] = &[
-    ("General", &[("appearance", "Appearance", "palette"), ("editor", "Editor", "edit"), ("shortcuts", "Keyboard shortcuts", "keyboard")]),
+    ("General", &[("appearance", "Appearance", "palette"), ("editor", "Editor", "edit"), ("shortcuts", "Keyboard shortcuts", "keyboard"), ("security", "Security", "sliders")]),
     ("Notes and files", &[
         ("libraries", "Folders", "library"),
         ("daily", "Daily notes", "calendar"),
         ("latex", "LaTeX", "tex"),
         ("history", "History", "history"),
     ]),
-    ("Connections", &[("google", "Google", "sync"), ("ai", "AI access", "plug")]),
+    ("Connections", &[("google", "Google", "sync"), ("ai", "AI access", "plug"), ("assistant", "AI assistant", "sparkle"), ("clipper", "Web clipper", "download")]),
     ("NoteDeck", &[("updates", "Updates", "download"), ("help", "Help", "book")]),
 ];
 /// (icon, name, hint, page of the website or full address)
@@ -238,12 +238,15 @@ fn Panel(section: RwSignal<Option<&'static str>>) -> impl IntoView {
                         {move || match section.get() {
                             Some("editor") => view! { <EditorPage/> }.into_any(),
                             Some("shortcuts") => view! { <crate::shortcuts_page::ShortcutsPage/> }.into_any(),
+                            Some("security") => view! { <crate::applock::AppLockSettings/> }.into_any(),
                             Some("latex") => view! { <LatexPage engines=engines/> }.into_any(),
                             Some("daily") => view! { <crate::daily::DailyPage/> }.into_any(),
                             Some("libraries") => view! { <LibrariesPage/> }.into_any(),
                             Some("history") => view! { <HistoryPage/> }.into_any(),
                             Some("google") => view! { <crate::google::GooglePage/> }.into_any(),
                             Some("ai") => view! { <crate::ai_access::AiPage/> }.into_any(),
+                            Some("assistant") => view! { <crate::ai_panel::AiSettingsPage/> }.into_any(),
+                            Some("clipper") => view! { <crate::clipper_settings::ClipperPage/> }.into_any(),
                             Some("updates") => view! { <crate::updates::UpdatesPage/> }.into_any(),
                             Some("help") => view! { <HelpPage/> }.into_any(),
                             _ => view! { <AppearancePage/> }.into_any(),

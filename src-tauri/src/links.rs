@@ -189,6 +189,21 @@ pub fn get_backlinks(
 /// Split `raw_target` (supporting optional `#fragment` and stripping any `|alias`)
 /// and resolve it to a canonical library-relative path using the same rules as indexing.
 pub fn resolve_link(conn: &Connection, from_path: &str, raw_target: &str) -> Option<ResolvedLink> {
+    resolve_links(conn, &[(from_path, raw_target)]).pop().flatten()
+}
+
+/// `resolve_link` for many links, reading the list of files once.
+pub fn resolve_links(conn: &Connection, links: &[(&str, &str)]) -> Vec<Option<ResolvedLink>> {
+    let mut maps = None;
+    links
+        .iter()
+        .map(|(from, target)| resolve_with(conn, &mut maps, from, target))
+        .collect()
+}
+
+type PathMaps = (HashMap<String, String>, HashMap<String, Vec<String>>, HashMap<String, Vec<String>>);
+
+fn resolve_with(conn: &Connection, maps: &mut Option<PathMaps>, from_path: &str, raw_target: &str) -> Option<ResolvedLink> {
     let before_alias = raw_target.split('|').next().unwrap_or("").trim();
     let (target, fragment) = match before_alias.split_once('#') {
         Some((t, f)) => {
@@ -206,9 +221,11 @@ pub fn resolve_link(conn: &Connection, from_path: &str, raw_target: &str) -> Opt
             fragment,
         });
     }
-    let paths = db::all_indexed_paths(conn).ok()?;
-    let (exact_lower, by_name, by_stem) = build_path_maps(&paths);
-    let resolved = indexer::resolve_link_target(from_path, target, "wikilink", &exact_lower, &by_name, &by_stem)?;
+    if maps.is_none() {
+        *maps = Some(build_path_maps(&db::all_indexed_paths(conn).ok()?));
+    }
+    let (exact_lower, by_name, by_stem) = maps.as_ref()?;
+    let resolved = indexer::resolve_link_target(from_path, target, "wikilink", exact_lower, by_name, by_stem)?;
     Some(ResolvedLink {
         path: resolved,
         fragment,

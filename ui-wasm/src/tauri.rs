@@ -182,6 +182,17 @@ pub async fn update_note_property(root: u32, path: &str, key: &str, value: &str)
 }
 
 #[derive(Serialize)]
+struct RelationArgs<'a> {
+    root: u32,
+    links: &'a [notedeck_types::RelationLink],
+}
+
+/// The files that `[[links]]` in properties lead to, in the order asked.
+pub async fn resolve_relations(root: u32, links: &[notedeck_types::RelationLink]) -> Result<Vec<Option<notedeck_types::RelationNote>>, String> {
+    invoke("resolve_relations", &RelationArgs { root, links }).await
+}
+
+#[derive(Serialize)]
 struct SetTagsArgs<'a> {
     root: u32,
     path: &'a str,

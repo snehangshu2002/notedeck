@@ -16,7 +16,7 @@ use crate::state::{key, use_store, Current, SortCol, Store};
 use notedeck_types::Entry;
 use crate::tauri::invoke;
 use crate::util::{
-    closest, fmt_size, icon_view, js_call, js_obj, kind_icon_static, kind_label, natural_cmp, parent_path, query, spawn,
+    closest, entry_display_name, fmt_size, icon_view, js_call, js_obj, kind_icon_static, kind_label, natural_cmp, parent_path, query, spawn,
     storage_get, storage_set,
 };
 use wasm_bindgen::{JsCast, JsValue};
@@ -239,9 +239,15 @@ pub fn FileList(
             .map(|n| {
                 let size = if n.is_dir { count_label(n.items) } else { fmt_size(n.size) };
                 let sub = n.show_path.then(|| store.place_name(n.root, parent_path(&n.path)));
+                let label = entry_display_name(&n.name, n.is_dir).to_string();
+                let (icon_root, icon_path, icon_kind, icon_is_dir) = (n.root, n.path.clone(), n.kind.clone(), n.is_dir);
+                let row_icon = move || match (!icon_is_dir).then(|| store.page_icon(icon_root, &icon_path)).flatten() {
+                    Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+                    None => kind_icon_static(&icon_kind).into_any(),
+                };
                 view! {
                     <div class="fl-row" tabindex="0" role="button" title=n.name.clone() data-root=n.root data-path=n.path.clone() data-dir=if n.is_dir { "1" } else { "0" } data-kind=n.kind.clone()>
-                        <span class="fl-name">{kind_icon_static(&n.kind)}<span>{n.name.clone()}</span>{sub.map(|s| view! { <small>{s}</small> })}</span>
+                        <span class="fl-name">{row_icon}<span>{label}</span>{sub.map(|s| view! { <small>{s}</small> })}</span>
                         <span class="muted fl-type">{kind_label(&n.kind)}</span>
                         <span class="muted fl-size">{size}</span>
                         <span class="muted fl-date" title=fmt_full(n.modified)>{fmt_when(n.modified)}</span>
@@ -444,14 +450,20 @@ fn home_row(store: Store, e: Entry) -> impl IntoView {
     let place = store.place_name(e.root, parent_path(&e.path));
     let when = home_time(e.opened);
     let title = format!("{} / {}", store.root_name(e.root), e.path);
+    let label = entry_display_name(&e.name, e.kind == "folder").to_string();
     let (root, path) = (e.root, e.path.clone());
+    let (icon_path, icon_kind, icon_is_dir) = (e.path.clone(), e.kind.clone(), e.kind == "folder");
+    let row_icon = move || match (!icon_is_dir).then(|| store.page_icon(root, &icon_path)).flatten() {
+        Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+        None => kind_icon_static(&icon_kind).into_any(),
+    };
     view! {
         <button class="home-row" title=title data-root=e.root data-path=e.path.clone() on:click=move |_| {
             let p = path.clone();
             spawn(async move { store.open_entry(root, &p, None).await });
         }>
-            {kind_icon_static(&e.kind)}
-            <span class="home-name">{e.name.clone()}</span>
+            {row_icon}
+            <span class="home-name">{label}</span>
             <span class="home-place">{place}</span>
             <span class="home-when">{when}</span>
         </button>
@@ -528,7 +540,7 @@ pub fn Missing() -> impl IntoView {
     let store = use_store();
     move || {
         let Some((t, moved)) = store.missing.get() else { return ().into_any() };
-        let name = crate::util::base_name(&t.path).to_string();
+        let name = crate::util::entry_display_name(&t.path, t.is_dir).to_string();
         let gone = untrack(|| store.is_gone(t.root, &t.path));
         let (title, text) = if gone {
             (format!("\u{201c}{name}\u{201d} was moved or deleted"), "It is no longer in the folder. If it comes back, it opens here again.".to_string())

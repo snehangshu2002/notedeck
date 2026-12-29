@@ -20,7 +20,7 @@ use crate::state::{key, Current, MainView, Store, Target};
 use crate::image_drop;
 use crate::tauri::listen_here;
 use crate::util::{
-    add_listener, attr, base_name, body_class, closest, document, icon_view, kind_icon, kind_icon_view,
+    add_listener, attr, base_name, body_class, closest, document, entry_display_name, icon_view, kind_icon, kind_icon_view,
     icon, parent_path, by_id, query, scroll_nearest, shown_path, set_root_var, spawn, storage_get, storage_set, timeout, toast, toast_err,
 };
 use crate::actions::Shown;
@@ -223,7 +223,7 @@ fn rail_list(store: Store, ev: &web_sys::MouseEvent, list: RailList) {
             .take(MOST)
             .map(|e| {
                 let (root, path) = (e.root, e.path.clone());
-                CtxItem::new(&e.name, icon, move || {
+                CtxItem::new(entry_display_name(&e.name, e.kind == "folder"), icon, move || {
                     let path = path.clone();
                     store.reveal_in_tree(root, &path);
                     spawn(async move { store.open_entry(root, &path, None).await });
@@ -503,8 +503,12 @@ fn Overview() -> impl IntoView {
 
     // Two files of the same name (main.tex …) are told apart by their folder.
     let rows = move |list: Vec<Entry>, icon: &'static str| {
-        let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
-        list.into_iter().map(|e| { let same = names.iter().filter(|n| **n == e.name).count() > 1; item(store, e, same, icon) }).collect_view()
+        let names: Vec<String> = list.iter().map(|e| entry_display_name(&e.name, e.kind == "folder").to_string()).collect();
+        list.into_iter().map(|e| {
+            let label = entry_display_name(&e.name, e.kind == "folder");
+            let same = names.iter().filter(|n| n.as_str() == label).count() > 1;
+            item(store, e, same, icon)
+        }).collect_view()
     };
     let click = move |ev: web_sys::MouseEvent| {
         let e: web_sys::Event = ev.into();
@@ -577,15 +581,21 @@ fn SideFoot() -> impl IntoView {
 
 fn item(store: Store, e: Entry, show_folder: bool, icon: &'static str) -> impl IntoView {
     let title = format!("{} / {}", store.root_name(e.root), e.path);
+    let label = entry_display_name(&e.name, e.kind == "folder").to_string();
     let folder = show_folder.then(|| match parent_path(&e.path) {
         "" => store.root_name(e.root),
         d => base_name(d).to_string(),
     });
     let k = key(e.root, &e.path);
+    let (icon_root, icon_path, is_dir) = (e.root, e.path.clone(), e.kind == "folder");
+    let row_icon = Memo::new(move |_| (!is_dir).then(|| store.page_icon(icon_root, &icon_path)).flatten());
     view! {
-        <li><div class="row flat" data-root=e.root data-path=e.path.clone() data-dir=if e.kind == "folder" { "1" } else { "0" } data-kind=e.kind.clone() title=title
+        <li><div class="row flat" data-root=e.root data-path=e.path.clone() data-dir=if is_dir { "1" } else { "0" } data-kind=e.kind.clone() title=title
             class:current=move || store.current.with(|c| c.as_ref().and_then(Current::key).as_deref() == Some(k.as_str()))>
-            {icon_view(icon, &format!("side-{icon}"))}<span class="label">{e.name.clone()}{folder.map(|f| view! { " "<small>{f}</small> })}</span>
+            {move || match row_icon.get() {
+                Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+                None => icon_view(icon, &format!("side-{icon}")).into_any(),
+            }}<span class="label">{label}{folder.map(|f| view! { " "<small>{f}</small> })}</span>
         </div></li>
     }
 }
@@ -675,13 +685,19 @@ fn TreeRow(root: u32, row: RowData, depth: u32, words: Memo<Vec<String>>) -> Any
     let folder = path.clone();
     // Read before `kind` and `name` are given away.
     let (data_kind, title) = (kind.clone(), name.clone());
+    let label = entry_display_name(&name, is_dir).to_string();
+    let icon_path = path.clone();
+    let page_icon = (!is_dir).then(|| Memo::new(move |_| store.page_icon(root, &icon_path)));
     view! {
         <li style=format!("--depth:{depth}")>
             <div class="row" class:active=active class=("kb-focus", kb)
                 data-root=root data-path=path data-dir=if is_dir { "1" } else { "0" } data-kind=data_kind
                 title=title>
-                {kind_icon_view(kind, move || is_open.get())}
-                <span class="label">{name}</span>
+                {move || match page_icon.and_then(|m| m.get()) {
+                    Some(emoji) => view! { <span class="nd-page-icon-sm" aria-hidden="true">{emoji}</span> }.into_any(),
+                    None => kind_icon_view(kind.clone(), move || is_open.get()).into_any(),
+                }}
+                <span class="label">{label}</span>
                 {is_dir.then(|| view! { <span class="twisty" class:open=move || is_open.get()>{icon_view("chevron", "")}</span> })}
             </div>
             // Only an open folder has its rows made.
@@ -960,7 +976,7 @@ pub fn drag_pointerdown(store: Store, ev: web_sys::PointerEvent) {
                 g.set_class_name("drag-ghost");
                 g.set_inner_html(&kind_icon(&src_m.kind, false));
                 if let Ok(span) = document().create_element("span") {
-                    span.set_text_content(Some(base_name(&src_m.path)));
+                    span.set_text_content(Some(entry_display_name(&src_m.path, src_m.is_dir)));
                     let _ = g.append_child(&span);
                 }
                 if let Some(b) = document().body() {
