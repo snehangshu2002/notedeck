@@ -614,7 +614,8 @@ const dedent = (text, width) => text.slice(Math.min(width, indentOf(text)));
 function contentOf(state, block) {
   const lines = [];
   for (let n = block.first; n <= block.last; n++) lines.push(state.doc.line(n).text);
-  lines.splice(0, lines.length, ...withoutIds(lines, (id) => id === idOf(state, block)));
+  const ids = idsOf(state, block)?.ids ?? [];
+  lines.splice(0, lines.length, ...withoutIds(lines, (id) => ids.includes(id)));
   const head = lines[0];
   let nested = [];
   let body = lines;
@@ -684,15 +685,18 @@ function written(body, kind) {
 }
 
 /** The id of a block: on its own line under it, else at the end of its own text. */
-export function idOf(state, block) {
+export const idOf = (state, block) => idsOf(state, block)?.id ?? null;
+
+/** `splitId` of the line that names the block, or null. */
+export function idsOf(state, block) {
   const { doc } = state;
-  if (block.mark) return splitId(doc.line(block.mark).text).id;
+  if (block.mark) return splitId(doc.line(block.mark).text);
   let at = block.type === 'heading' ? block.first : block.last;
   if (block.type === 'item') {
     at = block.first;
     while (at < block.last && (blockOfLine(state, at + 1)?.depth ?? 0) <= block.depth && doc.line(at + 1).text.trim()) at++;
   }
-  return isVerbatim(state, at) ? null : splitId(doc.line(at).text)?.id ?? null;
+  return isVerbatim(state, at) ? null : splitId(doc.line(at).text);
 }
 
 /** The new lines of one block, its id in the form of the new kind. */
@@ -708,7 +712,7 @@ function turned(state, block, kind) {
     if (gap > 0) at = gap - 1;
   }
   while (at > 0 && !out[at].trim()) at--;
-  out[at] = `${out[at].replace(/[ \t]+$/, '')} ^${id}`;
+  out[at] = `${out[at].replace(/[ \t]+$/, '')} ${idsOf(state, block).whole}`;
   return out;
 }
 

@@ -634,7 +634,7 @@ pub async fn history_keep_disk(state: State<'_, AppState>, root: u32, path: Stri
 }
 
 /// The path is one of the library's (or would be, for a file that is gone).
-fn check_rel(state: &AppState, root: u32, path: &str) -> R<()> {
+pub(crate) fn check_rel(state: &AppState, root: u32, path: &str) -> R<()> {
     if state.is_remote(root) {
         crate::remote::rel_parts(path)?;
     } else {
@@ -2116,7 +2116,51 @@ pub(crate) fn search_targets(state: &AppState, wanted: impl Fn(u32) -> bool) -> 
 pub async fn search(state: State<'_, AppState>, query: String, match_case: Option<bool>, whole_word: Option<bool>) -> R<Vec<SearchResult>> {
     let targets = search_targets(&state, |_| true);
     let opts = finder::Options { match_case: match_case.unwrap_or(false), whole_word: whole_word.unwrap_or(false) };
-    blocking(move || search_sync(targets, &query, opts, &|_, _| true)).await
+    blocking(move || {
+        let comments = comment_hits(&targets, &query, opts);
+        let mut out = search_sync(targets, &query, opts, &|_, _| true)?;
+        // Before the row that says how much was cut off.
+        let end = out.iter().position(|r| r.source == "more").unwrap_or(out.len());
+        out.splice(end..end, comments);
+        Ok(out)
+    })
+    .await
+}
+
+/// Comments that hold the words searched for. Only the app's own search asks: AI clients use
+/// `search_sync`, which never reads them.
+fn comment_hits(targets: &[SearchTarget], query: &str, opts: finder::Options) -> Vec<SearchResult> {
+    let parsed = query::parse(query);
+    let Some(words) = parsed.plain_words().map(|w| w.iter().map(|w| w.to_string()).collect::<Vec<_>>()) else {
+        return Vec::new();
+    };
+    let fits = |text: &str, word: &str| {
+        if opts.match_case || opts.whole_word {
+            opts.holds(text, &query::Term { text: word.to_string(), phrase: false })
+        } else {
+            text.to_lowercase().contains(&word.to_lowercase())
+        }
+    };
+    let mut out = Vec::new();
+    for (root, _, db) in targets {
+        let Some(db) = db else { continue };
+        for (path, snippet) in crate::comments::search(&lock(db), &words, &fits, 20usize.saturating_sub(out.len())).unwrap_or_default() {
+            out.push(SearchResult {
+                root: *root,
+                name: db::file_name_of(&path).to_string(),
+                kind: library::kind_of(Path::new(&path)).to_string(),
+                path,
+                is_dir: false,
+                snippet: Some(snippet),
+                source: "note".to_string(),
+                match_kind: "comment".to_string(),
+                page: None,
+                sheet: None,
+                line: None,
+            });
+        }
+    }
+    out
 }
 
 /// `visible` (library, path): files that must not be told of are left out before anything is counted.

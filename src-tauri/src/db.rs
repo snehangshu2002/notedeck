@@ -97,6 +97,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY(path, mtime, size));",
     )?;
     crate::tasks::init_schema(conn)?;
+    crate::comments::init_schema(conn)?;
     // Migrate pre-Phase-1 `tags` table that lacked the `source` column.
     let has_source: bool = {
         let mut stmt = conn.prepare("PRAGMA table_info(tags)")?;
@@ -239,7 +240,7 @@ pub fn indexed_stamps(conn: &Connection, path: &str) -> rusqlite::Result<Vec<(St
 /// Remove everything the user attached to a file. Only for data that was stored elsewhere first (see `keep`).
 pub fn remove_meta(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     let (prefix_len, prefix) = child_prefix(path);
-    for table in ["tags", "favorites", "recent", "file_notes", "notes_fts", "pdf_annotations", "note_props"] {
+    for table in ["tags", "favorites", "recent", "file_notes", "notes_fts", "pdf_annotations", "note_props", "note_comments"] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE path = ?1 OR substr(path, 1, ?2) = ?3"),
             params![path, prefix_len, prefix],
@@ -285,6 +286,7 @@ pub fn rename_path(conn: &mut Connection, old: &str, new: &str) -> rusqlite::Res
             "note_props",
             "pdf_annotations",
             "file_meta",
+            "note_comments",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE path = ?1 OR substr(path, 1, ?2) = ?3"),
@@ -309,7 +311,13 @@ pub fn rename_path(conn: &mut Connection, old: &str, new: &str) -> rusqlite::Res
         params![new, new_name],
     )?;
 
-    for table in ["favorites", "recent", "file_notes", "pdf_annotations", "file_meta"] {
+    // The time says which of two names is the newer one when computers compare comments.
+    tx.execute(
+        "UPDATE note_comments SET moved = max(?3, moved + 1) WHERE path = ?1 OR substr(path, 1, ?2) = ?4",
+        params![old, old_len, crate::comments::now_ms(), old_prefix],
+    )?;
+
+    for table in ["favorites", "recent", "file_notes", "pdf_annotations", "file_meta", "note_comments"] {
         tx.execute(
             &format!("UPDATE {table} SET path = ?2 WHERE path = ?1"),
             params![old, new],
@@ -1182,6 +1190,7 @@ pub fn is_meta_empty(conn: &Connection) -> bool {
         && count("SELECT count(*) FROM favorites") == 0
         && count("SELECT count(*) FROM file_notes") == 0
         && count("SELECT count(*) FROM pdf_annotations") == 0
+        && count("SELECT count(*) FROM note_comments") == 0
 }
 
 pub fn restore_manual_tags(

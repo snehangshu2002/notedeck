@@ -2351,3 +2351,25 @@ fn a_line_looked_for_while_a_library_is_missing_is_said() {
     assert_eq!(kinds(&rig), [QuestionKind::Gone]);
     assert_eq!(error_of(&rig), "");
 }
+
+#[test]
+fn a_linked_task_given_its_own_block_id_stays_linked() {
+    let (rig, id, block) = sent("- [ ] t");
+    // "Copy link to block" puts the block's own id before the sync's.
+    rig.write("a/n.md", &note(&format!("- [ ] t ^k3f9a2 ^{block}")));
+    rig.sync().unwrap();
+    assert_eq!(rig.links().len(), 1);
+    assert_eq!(rig.links()[0].block, block);
+    rig.change(&id, json!({ "title": "renamed in Google" }));
+    rig.sync().unwrap();
+    assert_eq!(rig.read("a/n.md"), note(&format!("- [ ] renamed in Google ^k3f9a2 ^{block}")));
+    // Found again after a move into another note.
+    rig.write("a/m.md", &format!("- [ ] renamed in Google ^k3f9a2 ^{block}\n"));
+    rig.write("a/n.md", "# Home\n\n- [ ] other\n");
+    rig.sync().unwrap();
+    assert_eq!(rig.links()[0].path, "m.md");
+    let task = rig.task("a/m.md", 0);
+    rig.run(|r| r.unlink(&task)).unwrap();
+    assert_eq!(rig.read("a/m.md"), "- [ ] renamed in Google ^k3f9a2\n");
+    assert!(rig.links().is_empty());
+}

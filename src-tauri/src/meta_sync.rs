@@ -38,6 +38,9 @@ pub struct MetaPropValue {
 /// Top-level fields are declared in alphabetical order so pretty JSON is fully sorted.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MetaJson {
+    /// Comments on notes and the marks of deleted ones (`comments`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<crate::comments::Row>,
     #[serde(default)]
     pub favorites: BTreeMap<String, i64>,
     #[serde(default)]
@@ -49,6 +52,9 @@ pub struct MetaJson {
     pub trashed: Vec<crate::keep::Trashed>,
     #[serde(default = "default_version")]
     pub version: u32,
+    /// What a newer NoteDeck wrote and this one does not know: kept when the file is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_version() -> u32 {
@@ -58,6 +64,8 @@ fn default_version() -> u32 {
 impl Default for MetaJson {
     fn default() -> Self {
         Self {
+            comments: Vec::new(),
+            extra: BTreeMap::new(),
             favorites: BTreeMap::new(),
             properties: BTreeMap::new(),
             tags: BTreeMap::new(),
@@ -68,7 +76,7 @@ impl Default for MetaJson {
 }
 
 /// Validate a library-relative path string (no `..`, no leading/trailing slashes, no root prefix).
-fn validate_rel(rel: &str) -> Result<String, String> {
+pub(crate) fn validate_rel(rel: &str) -> Result<String, String> {
     let trimmed = rel.trim_matches('/');
     if trimmed.is_empty() {
         return Err("Empty path".into());
@@ -134,6 +142,10 @@ pub fn is_adjacent_sidecar(path: &Path) -> bool {
 
 /// Rebuild and write `<root>/.notedeck/meta.json` from the current DB state.
 pub fn sync_meta_json(root: &Path, conn: &Connection) -> Result<(), String> {
+    // Comments another computer wrote into the file are not to be written over.
+    crate::comments::absorb(root, conn)?;
+    let target = safe_join(root, &format!("{META_DIR}/{META_JSON_NAME}"))?;
+    let extra = fs::read(&target).ok().and_then(|b| serde_json::from_slice::<MetaJson>(&b).ok()).map(|m| m.extra).unwrap_or_default();
     let tags = db::all_manual_tags(conn).map_err(|e| e.to_string())?;
     let favorites = db::all_favorites(conn).map_err(|e| e.to_string())?;
     let raw_props = db::all_non_md_props(conn).map_err(|e| e.to_string())?;
@@ -157,6 +169,8 @@ pub fn sync_meta_json(root: &Path, conn: &Connection) -> Result<(), String> {
         .collect();
 
     let payload = MetaJson {
+        comments: crate::comments::all(conn)?,
+        extra,
         favorites,
         properties,
         tags,
@@ -164,8 +178,8 @@ pub fn sync_meta_json(root: &Path, conn: &Connection) -> Result<(), String> {
         version: default_version(),
     };
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    let target = safe_join(root, &format!("{META_DIR}/{META_JSON_NAME}"))?;
-    atomic_write(&target, json.as_bytes())
+    atomic_write(&target, json.as_bytes())?;
+    crate::comments::seen(conn, json.as_bytes())
 }
 
 // ---------------------------------------------------------------- .notes.md sidecars
@@ -482,6 +496,9 @@ pub fn restore_from_sidecars(
                     restored += meta.favorites.len();
                 }
                 crate::keep::add_trashed(conn, &meta.trashed)?;
+                crate::comments::absorb_rows(conn, &meta.comments)?;
+                crate::comments::seen(conn, text.as_bytes())?;
+                restored += meta.comments.len();
                 for (path, props) in meta.properties {
                     let prop_rows: Vec<PropRow> = props
                         .into_iter()

@@ -90,6 +90,11 @@ export class EditorCore {
     this.handle?.focus();
   }
 
+  comments(what, arg) {
+    const known = ["setComments", "activateComment", "revealComment", "comment", "draftAnchor", "endDraft", "commentMoves"];
+    return (known.includes(what) && this.handle?.[what]?.(arg)) || null;
+  }
+
   revealLine(line) {
     this.placing = null; // being sent to a line wins over a restore that is still going on
     this.handle?.revealLine(line);

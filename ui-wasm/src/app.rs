@@ -30,6 +30,7 @@ pub fn App() -> impl IntoView {
     crate::keys::install(store);
     crate::clipboard::install(store);
     crate::viewstate::install(store);
+    crate::comments::install(store);
     crate::updates::install(store);
 
     Effect::new(move |_| body_class("dirty", store.dirty.get()));
@@ -67,6 +68,7 @@ pub fn App() -> impl IntoView {
                     </div>
                 </main>
                 <NotesDrawer/>
+                <crate::comments::CommentsPanel/>
             </div>
             <footer id="statusbar">
                 <span class="status-left"><StatusPath/></span>

@@ -535,6 +535,9 @@ the note at that block; the menu also says how many copies a block has.
 - A block that contains a copy of itself is cut off there, and copies more than four deep are not
   followed.
 - Block ids are hidden in a page and in the reading view. Duplicating a block gives the copy no id.
+- A task that is linked to Google ends in `^gt-…`. Copying a link to it gives the block its own id in
+  front of that one, so unlinking the task later does not break the link.
+- Links and pictures in a copy lead where they lead in the original note.
 - In an SSH folder, copies are read again when the note is opened again.
 
 **Buttons** (`/button`) hold some Markdown, for example a new to-do. A click puts it below the button,
@@ -550,6 +553,28 @@ internet address and the address you asked for, with no cookies and nothing abou
 It is never visited when you paste or open a note, and no pictures are loaded. Addresses on your own
 computer or network are not visited, and a system proxy is not used; when the page can't be read, the
 card shows the address.
+
+**Comments** are remarks about a note that stay out of it: the file never changes because of one.
+
+- Select some words and press **Comment** in the toolbar over them, or `Ctrl+Shift+M`. Without a
+  selection, `Ctrl+Shift+M` (or **Comment** in a block's **⋮⋮** menu) comments on the whole block.
+  **Comment on this page** is in the comments panel.
+- Commented words are underlined, a commented block has a mark at its right. A click opens the thread.
+- The **comments button** beside **Info** shows the number of open comments and opens the panel: threads
+  in the order of the text, **Reply**, **Edit**, **Delete**, **Resolve**, and a list of the resolved
+  ones. It takes the place of the companion note while it is open. `Ctrl+Enter` sends what you type.
+- A comment finds its words again after the text around them changed, also outside NoteDeck. When the
+  words are gone, the comment is kept under **Text removed** with what it was about.
+- Comments are stored with the folder's data (`.notedeck`, like tags), so they are in a shared or
+  synced folder too, and follow the note when you rename or move it in NoteDeck. There are no names:
+  NoteDeck has no accounts. A copy of a note starts without comments.
+- They are not in exports or on paper, and AI clients connected to NoteDeck cannot read them. Search
+  finds their words.
+- Other Markdown notes show comments too, in the reading view and in Live and Source mode, and
+  `Ctrl+Shift+M` adds one there.
+- When two computers changed the same comment, the newer change wins, part by part (text, resolved,
+  place). A deleted comment stays deleted. A version of NoteDeck without comments leaves them out of
+  `meta.json` when it writes it; computers that have them put them back the next time they write.
 
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
 normal note** switches it back. Only the line in the front matter changes. This is not offered for a file

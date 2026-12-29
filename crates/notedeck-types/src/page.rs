@@ -264,9 +264,30 @@ pub fn is_block_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// A line that ends with ` ^id`: the text before it and the id. A line that is only `^id` gives
-/// an empty text.
+/// Whether `id` is one the Google tasks sync makes (`gt-` and six letters and digits).
+pub fn is_sync_id(id: &str) -> bool {
+    id.strip_prefix("gt-").is_some_and(|r| r.len() == 6 && r.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
+/// The block ids at the end of a line: the text before them, the block's id, and the id of the
+/// Google sync when it follows one of the block's own (`text ^k3f9a2 ^gt-ab12cd`).
+pub fn split_block_ids(line: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (before, last) = split_last_id(line)?;
+    if is_sync_id(last) {
+        if let Some((text, own)) = split_last_id(before).filter(|(_, own)| !is_sync_id(own)) {
+            return Some((text, own, Some(last)));
+        }
+    }
+    Some((before, last, None))
+}
+
+/// A line that ends with ` ^id`: the text before the ids and the block's id (its own where a
+/// sync id follows it). A line that is only `^id` gives an empty text.
 pub fn split_block_id(line: &str) -> Option<(&str, &str)> {
+    split_block_ids(line).map(|(text, id, _)| (text, id))
+}
+
+fn split_last_id(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_end();
     let at = line.rfind('^')?;
     let (before, id) = (&line[..at], &line[at + 1..]);
@@ -335,8 +356,17 @@ fn strip_ids(text: &str, links: bool) -> std::borrow::Cow<'_, str> {
             continue;
         }
         let line = if links { strip_link_ids(line) } else { line.to_string() };
-        let kept = split_block_id(&line).filter(|(_, id)| !(links && id.starts_with("gt-")));
-        out.push_str(kept.map_or(line.as_str(), |(text, _)| text));
+        match split_block_ids(&line) {
+            // The sync looks for its id in the index.
+            Some((text, _, Some(sync))) if links => {
+                out.push_str(text);
+                out.push_str(" ^");
+                out.push_str(sync);
+            }
+            Some((_, id, None)) if links && id.starts_with("gt-") => out.push_str(&line),
+            Some((text, ..)) => out.push_str(text),
+            None => out.push_str(&line),
+        }
         out.push_str(ending);
     }
     out.into()
@@ -556,5 +586,24 @@ mod tests {
         assert_eq!(names, ["Notes", "A & B", "Trip.plan"]);
         let html = fill_breadcrumb(&format!("<p>x</p>\n{BREADCRUMB}\n"), &names);
         assert!(html.contains("<span>A &amp; B</span>"), "{html}");
+    }
+}
+
+#[cfg(test)]
+mod sync_id_tests {
+    use super::*;
+
+    #[test]
+    fn a_sync_id_may_follow_the_blocks_own() {
+        assert_eq!(split_block_ids("- [ ] a ^k3f9a2 ^gt-ab12cd"), Some(("- [ ] a", "k3f9a2", Some("gt-ab12cd"))));
+        assert_eq!(split_block_id("- [ ] a ^k3f9a2 ^gt-ab12cd"), Some(("- [ ] a", "k3f9a2")));
+        assert_eq!(split_block_id("- [ ] a ^gt-ab12cd"), Some(("- [ ] a", "gt-ab12cd")));
+        // Only the sync's own shape pairs, and only behind a block's own id.
+        assert_eq!(split_block_id("x ^a ^gt-1"), Some(("x ^a", "gt-1")));
+        assert_eq!(split_block_id("x ^a ^b"), Some(("x ^a", "b")));
+        assert_eq!(split_block_id("x ^gt-aaaaaa ^gt-bbbbbb"), Some(("x ^gt-aaaaaa", "gt-bbbbbb")));
+        // The search text keeps the sync's id, which the sync looks for.
+        assert_eq!(strip_block_ids("- [ ] a ^k3f9a2 ^gt-ab12cd\n"), "- [ ] a ^gt-ab12cd\n");
+        assert_eq!(strip_own_ids("- [ ] a ^k3f9a2 ^gt-ab12cd\n"), "- [ ] a\n");
     }
 }

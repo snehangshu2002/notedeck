@@ -14,6 +14,7 @@ import { cellFacet } from './table-view.js';
 import { stored, store } from './pickers.js';
 import { appOf } from './app.js';
 import { linkAt, makeBookmark } from './bookmarks.js';
+import { commentField, requestComment } from './comments.js';
 
 const run = (command) => (view) => {
   const spec = command(view.state);
@@ -128,7 +129,8 @@ const BUTTONS = [
 
 /** The page's buttons for the selection toolbar (`createSelectionBubbleExtension`). */
 export const pageToolbar = {
-  build(view, dom) {
+  // `note`: the note's editor, when `view` is that of a column, tab or table cell.
+  build(view, dom, note = view) {
     let open = null;
     const close = () => {
       open?.panel.remove();
@@ -166,6 +168,11 @@ export const pageToolbar = {
       makeBookmark(view, link.from, link.to, link.url, link.label);
     });
     bookmark.hidden = true;
+    const comment = button(dom, 'nd-bubble-btn nd-bubble-comment', 'Comment', 'Comment (Ctrl+Shift+M)', () => {
+      close();
+      requestComment(note);
+    });
+    comment.hidden = !note.state.field(commentField, false);
     return {
       close,
       refresh() {

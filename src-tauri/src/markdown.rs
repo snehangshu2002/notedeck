@@ -913,6 +913,10 @@ fn hide_sync_id<'a>(paragraph: &'a AstNode<'a>) {
         return;
     }
     let mut keep = line[..at].trim_end().len();
+    // The block's own id, stored before it, is not shown either.
+    if let Some((text, _)) = page::split_block_id(&line[..keep]).filter(|(_, own)| !page::is_sync_id(own)) {
+        keep = text.len();
+    }
     for node in tail {
         if let NodeValue::Text(t) = &mut node.data.borrow_mut().value {
             let mut end = keep.min(t.len());
@@ -1223,6 +1227,11 @@ a.nd-bookmark-card:hover { background: var(--code); }
 .nd-synced-body > :last-child { margin-bottom: .2em; }
 .nd-synced-bar { position: absolute; top: -.8em; right: .5em; font-size: .78em; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 0 .5em; opacity: 0; }
 .nd-synced:hover .nd-synced-bar, .nd-synced:focus-within .nd-synced-bar { opacity: 1; }
+.nd-comment { background: rgba(230, 160, 20, .14); border-bottom: 2px solid rgba(214, 140, 0, .75); cursor: pointer; }
+.nd-comment.is-active { background: rgba(230, 160, 20, .36); border-bottom-color: rgb(214, 140, 0); }
+.nd-comment-block { box-shadow: 3px 0 0 rgba(214, 140, 0, .6); cursor: pointer; }
+.nd-comment-block.is-active { box-shadow: 3px 0 0 rgb(214, 140, 0); background: rgba(230, 160, 20, .12); }
+@media print { .nd-comment, .nd-comment-block, .nd-comment-block.is-active { background: none; border: 0; box-shadow: none; } }
 @media print {
   .nd-button-block, .nd-synced-bar { display: none; }
   .nd-synced:hover { border-color: transparent; }
@@ -1537,6 +1546,14 @@ mod tests {
         let html = highlight_code("notes.txt", "<script>alert(1)</script>\n", "light");
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn a_blocks_own_id_before_the_sync_id_is_hidden_too() {
+        for note in ["- [ ] pay rent ^k3f9a2 ^gt-ab12cd", "- [ ] pay rent ^k3f9a2 ^gt-ab12cd\n  more", "pay rent ^k3f9a2 ^gt-ab12cd"] {
+            let html = render(note);
+            assert!(html.contains("pay rent") && !html.contains("k3f9a2"), "{note}: {html}");
+        }
     }
 
     #[test]

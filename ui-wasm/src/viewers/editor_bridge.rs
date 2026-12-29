@@ -38,6 +38,8 @@ extern "C" {
     fn set_theme(this: &EditorCore, theme: &str);
     #[wasm_bindgen(method)]
     fn focus(this: &EditorCore);
+    #[wasm_bindgen(method)]
+    fn comments(this: &EditorCore, what: &str, arg: &JsValue) -> JsValue;
     #[wasm_bindgen(method, js_name = replayKeys)]
     fn replay_keys(this: &EditorCore, keys: &js_sys::Array);
 
@@ -116,6 +118,11 @@ pub struct EditorCallbacks {
     pub on_paste_image: Option<Rc<dyn Fn(String, js_sys::Uint8Array) -> LocalFuture<String>>>,
     /// Page mode: the cursor or the focus left the title, which reads like this.
     pub on_title_leave: Option<Rc<dyn Fn(String)>>,
+    /// Markdown notes: a comment is being written for this anchor, a marked place was clicked,
+    /// and where the comments are. With the first one set the editor shows comments.
+    pub on_comment: Option<Rc<dyn Fn(serde_json::Value)>>,
+    pub on_open_comment: Option<Rc<dyn Fn(String)>>,
+    pub on_comment_places: Option<Rc<dyn Fn(serde_json::Value)>>,
     /// Page mode: the "/" menu asks for a sub-page or a file (name, place to put the link).
     pub on_command: Option<Rc<dyn Fn(String, u32)>>,
     /// Synced blocks and bookmarks ask the app: what, and its arguments as JSON.
@@ -329,6 +336,18 @@ impl EditorHandle {
             keep.push(Box::new(cb));
         }
 
+        for (name, f) in [("onComment", cbs.on_comment), ("onCommentPlaces", cbs.on_comment_places)] {
+            let Some(f) = f else { continue };
+            let cb = Closure::<dyn FnMut(JsValue)>::new(move |v: JsValue| f(serde_wasm_bindgen::from_value(v).unwrap_or_default()));
+            set(name, cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+        if let Some(f) = cbs.on_open_comment {
+            let cb = Closure::<dyn FnMut(String)>::new(move |id: String| f(id));
+            set("onOpenComment", cb.as_ref().clone());
+            keep.push(Box::new(cb));
+        }
+
         if let Some(f) = cbs.on_title_leave {
             let cb = Closure::<dyn FnMut(String)>::new(move |title: String| f(title));
             set("onTitleLeave", cb.as_ref().clone());
@@ -384,6 +403,14 @@ impl EditorHandle {
         if let Some(c) = self.0.core.borrow().as_ref() {
             c.focus();
         }
+    }
+
+    /// One of the editor's comment functions (`editor/src/comments.js`).
+    pub fn comments(&self, what: &str, arg: &serde_json::Value) -> serde_json::Value {
+        let core = self.0.core.borrow();
+        let Some(core) = core.as_ref() else { return serde_json::Value::Null };
+        let arg = arg.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).unwrap_or(JsValue::NULL);
+        serde_wasm_bindgen::from_value(core.comments(what, &arg)).unwrap_or_default()
     }
 
     /// Keys typed before the editor was there (see `typeahead`).

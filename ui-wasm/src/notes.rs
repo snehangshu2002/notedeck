@@ -26,6 +26,10 @@ impl Store {
 
     pub fn toggle_notes(self, force: Option<bool>) {
         let on = force.unwrap_or(!self.notes_open.get_untracked());
+        if on {
+            // One panel on the right at a time.
+            self.comments.open.set(false);
+        }
         self.notes_open.set(on);
         storage_set("notesOpen", if on { "1" } else { "0" });
         if on {
@@ -470,7 +474,7 @@ pub fn NotesDrawer() -> impl IntoView {
         handles.borrow_mut().push(up);
     };
     view! {
-        <div id="notes-resizer" hidden=move || !store.notes_visible() on:pointerdown=pointerdown></div>
+        <div id="notes-resizer" hidden=move || !store.notes_visible() && !store.comments_visible() on:pointerdown=pointerdown></div>
         <aside id="notes-drawer" hidden=move || !store.notes_visible()>
             <div class="notes-head">
                 <div class="notes-title">

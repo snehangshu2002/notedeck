@@ -30,6 +30,7 @@ import { idOf } from './block-commands.js';
 import { copyBlockLink } from './synced.js';
 import { editButton } from './buttons.js';
 import { lineLink, makeBookmark } from './bookmarks.js';
+import { commentBlock, commentField } from './comments.js';
 
 /**
  * Where blocks can be dragged out of their editor (columns and tabs): `{note(), drop(note,
@@ -282,6 +283,13 @@ function cardEntries(view, menu, item, close, head) {
     entry('Turn into bookmark', false, (n) => {
       const link = lineLink(view.state, n);
       if (link) makeBookmark(view, link.from, link.to, link.url, link.label);
+    });
+  }
+  if (main.state.field(commentField, false)) {
+    entry('Comment', false, (n) => {
+      // A column or tab counts its own lines.
+      const start = main === view ? null : view.ndSlot?.from;
+      commentBlock(main, start === null || start === undefined ? n : main.state.doc.lineAt(start).number + n - 1);
     });
   }
   if (!app.note) return;

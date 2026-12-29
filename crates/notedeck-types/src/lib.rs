@@ -7,6 +7,7 @@
 //! carry `#[serde(default)]` so a field the backend adds later cannot break old UI builds.
 
 pub mod calendar;
+pub mod comments;
 pub mod daily;
 pub mod google;
 pub mod page;

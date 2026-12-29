@@ -84,6 +84,10 @@ import { paneEditors, paneExtension, paneLineAt, paneLineTop, paneStats, paneTar
 import { paneAt } from './containers.js';
 import { fragmentFacet } from './fragment.js';
 import { appFacet } from './app.js';
+import {
+  activateComment, commentBlock, commentMoves, commentPage, commentsCell, commentsExtension, commentsPane,
+  commentField, draftAnchor, endDraft, requestComment, rereadText, revealComment, setComments,
+} from './comments.js';
 import { refreshSynced } from './synced.js';
 import { blockOfLine } from './blocks.js';
 import { offerBookmark, pendingBookmarks, webAddress } from './bookmarks.js';
@@ -286,6 +290,9 @@ export function create(container, options = {}) {
     onCommand: options.onCommand || null,
     // One way to ask the app for what blocks need: `(what, args)`, answered by a promise.
     onApp: options.onApp || null,
+    onComment: options.onComment || null,
+    onOpenComment: options.onOpenComment || null,
+    onCommentPlaces: options.onCommentPlaces || null,
   };
   // Where the note is in its folder, for links to its blocks.
   let notePath = options.note || '';
@@ -330,6 +337,13 @@ export function create(container, options = {}) {
   const historyCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
   const pageCompartment = new Compartment();
+  const commentCompartment = new Compartment();
+  // Comments are for Markdown notes, when the app keeps them.
+  const buildCommentExtension = () => (isMarkdown() && callbacks.onComment ? commentsExtension({
+    onComment: (anchor) => callbacks.onComment(anchor),
+    onOpen: (id) => callbacks.onOpenComment?.(id),
+    onPlaces: (places) => callbacks.onCommentPlaces?.(places),
+  }) : []);
 
   function buildPageExtension() {
     if (!pageActive()) return [];
@@ -379,7 +393,8 @@ export function create(container, options = {}) {
     baseUrl: () => baseUrl,
     openLink: callbacks.onOpenLink,
     sources: [wikilinkSource, createMentionSource(pageContext), emojiSource],
-    extensions: (main) => [pageFormatKeymap, createSelectionBubbleExtension(() => currentMode, pageToolbar, main)],
+    extensions: (main) => [pageFormatKeymap, commentsCell(main),
+      createSelectionBubbleExtension(() => currentMode, pageToolbar, main)],
   });
 
   /** What the editor of a column or tab is made of: the page's editor, without title and front
@@ -402,6 +417,7 @@ export function create(container, options = {}) {
     pageTableExtension,
     tableContext.of(cellContext),
     createSelectionBubbleExtension(() => currentMode, pageToolbar, main),
+    commentsPane(main),
     pageExtension(),
     createLivePreviewExtension(true, previewContext),
     createWikilinkClickExtension(() => callbacks.onOpenLink, () => currentMode),
@@ -702,6 +718,8 @@ export function create(container, options = {}) {
       themeCompartment.of(buildThemeExtension(currentTheme)),
       langCompartment.of(resolveLanguageExtension(currentMode, currentLang)),
       autocompleteCompartment.of(buildAutocompleteExtension(currentMode)),
+      // Before the page's extension, whose toolbar asks whether there are comments.
+      commentCompartment.of(buildCommentExtension()),
       // After the completion keys, which take Enter and the arrows while the menu is open.
       pageCompartment.of([]),
       createLivePreviewExtension(currentMode === 'live', previewContext),
@@ -810,9 +828,21 @@ export function create(container, options = {}) {
         selection: preserveCursor
           ? EditorSelection.single(clampedAnchor, clampedHead)
           : EditorSelection.single(0),
+        effects: rereadText.of(null),
         annotations: externalChangeAnnotation.of(true),
       });
     },
+
+    /** The comments of the note, and what is done with them (`comments.js`). */
+    setComments: (list) => setComments(view, list),
+    activateComment: (id) => activateComment(view, id),
+    revealComment: (id) => revealComment(view, id),
+    comment: () => requestComment(view),
+    commentPage: () => commentPage(view),
+    commentBlock: (line) => commentBlock(view, line),
+    draftAnchor: () => draftAnchor(view),
+    endDraft: () => endDraft(view),
+    commentMoves: () => commentMoves(view),
 
     setMode(mode) {
       if (!mode || mode === currentMode) return;
@@ -825,7 +855,9 @@ export function create(container, options = {}) {
           : currentMode === 'latex' || currentMode === 'code';
       currentLineNumbers = defaultLines;
 
+      const commented = Boolean(view.state.field(commentField, false));
       applyPage([
+        ...(commented === isMarkdown() && callbacks.onComment ? [] : [commentCompartment.reconfigure(buildCommentExtension())]),
         langCompartment.reconfigure(resolveLanguageExtension(currentMode, currentLang)),
         gutterCompartment.reconfigure(buildGutterExtension(currentLineNumbers)),
         autocompleteCompartment.reconfigure(buildAutocompleteExtension(currentMode)),

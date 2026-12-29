@@ -498,3 +498,21 @@ fn a_line_with_only_an_id_has_no_text() {
     assert_eq!(text_of(&one("- [ ] ^not this ^x")), "^not this");
     assert_eq!(edited("- [ ] ^gt-ab12cd", TaskChange::Checked(true)).unwrap(), "- [x] ^gt-ab12cd");
 }
+
+#[test]
+fn a_blocks_own_id_may_stand_before_the_sync_id() {
+    let line = "- [ ] pay rent 📅 2026-01-02 ^k3f9a2 ^gt-ab12cd";
+    let task = one(line);
+    assert_eq!((task.text.as_str(), block_of(&task.raw)), ("pay rent", Some("gt-ab12cd")));
+    assert_eq!(edited(line, title("new")).unwrap(), "- [ ] new 📅 2026-01-02 ^k3f9a2 ^gt-ab12cd");
+    assert_eq!(edited(line, TaskChange::Checked(true)).unwrap(), "- [x] pay rent 📅 2026-01-02 ^k3f9a2 ^gt-ab12cd");
+    assert_eq!(edited("- [ ] a ^k3f9a2 ^gt-ab12cd", TaskChange::Due(Some("2026-02-01".into()))).unwrap(), "- [ ] a 📅 2026-02-01 ^k3f9a2 ^gt-ab12cd");
+    // Unlinking takes the sync's id only; the block keeps its own.
+    assert_eq!(edited(line, TaskChange::Unlink("gt-ab12cd".into())).unwrap(), "- [ ] pay rent 📅 2026-01-02 ^k3f9a2");
+    assert_eq!(edited(line, TaskChange::Relink("gt-ab12cd".into(), "gt-zz99zz".into())).unwrap(), "- [ ] pay rent 📅 2026-01-02 ^k3f9a2 ^gt-zz99zz");
+    assert!(edited(line, TaskChange::Unlink("k3f9a2".into())).is_err());
+    assert!(edited(line, TaskChange::Link("gt-zz99zz".into())).is_err(), "a line that has ids takes no other");
+    assert_eq!(text_of(&one("- [ ] ^k3f9a2 ^gt-ab12cd")), "");
+    // An old line with one id means what it did.
+    assert_eq!(block_of("- [ ] a ^gt-ab12cd"), Some("gt-ab12cd"));
+}

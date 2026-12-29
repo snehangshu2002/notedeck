@@ -159,7 +159,9 @@ impl Note<'_> {
     }
 
     fn find(&self, id: &str) -> Option<usize> {
-        (0..self.lines.len()).filter(|&n| self.id_on(n).is_some_and(|(_, i)| i == id)).find_map(|n| self.named_by(n))
+        // Either of the two ids of a linked task: links made to the sync's id keep working.
+        let named = |n: usize| !self.code[n] && page::split_block_ids(self.lines[n]).is_some_and(|(_, own, sync)| own == id || sync == Some(id));
+        (0..self.lines.len()).filter(|&n| named(n)).find_map(|n| self.named_by(n))
     }
 
     /// The Markdown of a block, without ids and without the indentation of a nested item.
@@ -183,7 +185,8 @@ pub fn list(text: &str) -> Vec<BlockItem> {
     let note = read(text);
     let mut ids = std::collections::HashMap::new();
     for n in 0..note.lines.len() {
-        if let (Some((_, id)), Some(i)) = (note.id_on(n), note.named_by(n)) {
+        // A sync id alone is not the block's: unlinking the task takes it away.
+        if let (Some((_, id)), Some(i)) = (note.id_on(n).filter(|(_, id)| !page::is_sync_id(id)), note.named_by(n)) {
             ids.entry(i).or_insert_with(|| id.to_string());
         }
     }
@@ -255,7 +258,11 @@ pub fn give_id(text: &str, line: u32) -> Option<(Option<String>, String)> {
             let n = if underline { b.text_end - 1 } else { b.text_end };
             let kept = lines[n].trim_end().len();
             lines[n].truncate(kept);
-            lines[n].push_str(&format!(" ^{id}"));
+            // Before the id of the Google sync, which has to stay at the end.
+            match page::split_block_ids(&lines[n]).filter(|(_, sync, _)| page::is_sync_id(sync)) {
+                Some((text, sync, _)) => lines[n] = format!("{text} ^{id} ^{sync}"),
+                None => lines[n].push_str(&format!(" ^{id}")),
+            }
         }
         _ => {
             let mut added = vec![String::new(), format!("^{id}")];
@@ -284,6 +291,19 @@ impl Folder {
 }
 
 impl Sources for Folder {
+    fn link(&self, from: &str, name: &str) -> Option<String> {
+        if let Loc::One(..) = &self.loc {
+            return self.resolve(from, name).ok();
+        }
+        let found = links::resolve_link(&self.db.lock().unwrap_or_else(|e| e.into_inner()), from, name).map(|r| r.path);
+        found.or_else(|| {
+            let dir = from.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+            [format!("{dir}{name}"), name.to_string(), format!("{dir}{name}.md"), format!("{name}.md")]
+                .into_iter()
+                .find(|p| Path::new(p).extension().is_some() && matches!(self.loc.read_opt(p), Ok(Some(_))))
+        })
+    }
+
     fn resolve(&self, from: &str, name: &str) -> Result<String, String> {
         let shown = if name.is_empty() { from } else { name };
         let not_there = || format!("There is no note \u{201c}{shown}\u{201d} in this folder. A synced block can only copy from notes of this folder.");
@@ -393,6 +413,10 @@ pub trait Sources {
     /// The path of the file `name` means in the note `from`; an empty name is `from` itself.
     fn resolve(&self, from: &str, name: &str) -> Result<String, String>;
     fn read(&self, path: &str) -> Result<String, String>;
+    /// The file a link of the note `from` leads to, whatever its kind.
+    fn link(&self, from: &str, name: &str) -> Option<String> {
+        self.resolve(from, name).ok()
+    }
 }
 
 /// Draws the copies of the note `viewing`.
@@ -447,7 +471,8 @@ impl<'a> Copies<'a> {
         }
         self.drawn += 1;
         self.open.push(key);
-        let drawn = (self.draw)(&markdown);
+        // Before the copies inside it are drawn, which see to their own.
+        let drawn = self.relocate_links(&(self.draw)(&markdown), &path);
         let html = self.fill(&drawn, &path);
         self.open.pop();
         SyncedBlock { path, line, html, markdown, error: None }
@@ -484,11 +509,64 @@ impl<'a> Copies<'a> {
             } else if let Some(picture) = self.picture(from, &target) {
                 out.push_str(&picture);
             } else {
-                out.push_str(anchor);
+                out.push_str(&self.relocate(from, anchor, "data-embed", &target));
             }
         }
         out.push_str(rest);
         out
+    }
+
+    /// The `[[links]]` of a copied block, made to lead from the viewing note to where they led
+    /// in the note `from` they were written in.
+    fn relocate_links(&self, html: &str, from: &str) -> String {
+        const MARK: &str = "data-wikilink=\"";
+        let mut out = String::with_capacity(html.len());
+        let mut rest = html;
+        while let Some(at) = rest.find(MARK).map(|i| i + MARK.len()) {
+            let Some(end) = rest[at..].find('"').map(|e| at + e) else { break };
+            let value = &rest[at..end];
+            out.push_str(&rest[..at]);
+            match self.moved_target(from, &unescape(value)) {
+                Some(target) => out.push_str(&attribute(&target)),
+                None => out.push_str(value),
+            }
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn relocate(&self, from: &str, anchor: &str, name: &str, target: &str) -> String {
+        match self.moved_target(from, target).filter(|_| !self.open.is_empty()) {
+            Some(moved) => anchor.replacen(&format!("{name}=\"{}\"", attribute(target)), &format!("{name}=\"{}\"", attribute(&moved)), 1),
+            None => anchor.to_string(),
+        }
+    }
+
+    /// What the link `target` of the note `from` has to say in the viewing note; None: as it is.
+    fn moved_target(&self, from: &str, target: &str) -> Option<String> {
+        let dir = |p: &str| p.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        let (name, heading) = target.split_at(target.find('#').unwrap_or(target.len()));
+        let name = name.trim();
+        if dir(from) == dir(self.viewing) && !name.is_empty() {
+            return None;
+        }
+        let path = match name {
+            "" if from == self.viewing => return None,
+            "" => from.to_string(),
+            _ => match self.sources.link(from, name) {
+                Some(path) => {
+                    if self.sources.link(self.viewing, name).as_deref() == Some(path.as_str()) {
+                        return None;
+                    }
+                    path
+                }
+                // No such note yet: it is made in the folder of the note that says so.
+                None if !dir(from).is_empty() && !name.contains('/') => return Some(format!("{}/{name}{heading}", dir(from))),
+                None => return None,
+            },
+        };
+        Some(format!("{}{heading}", mdlinks::relative(&dir(self.viewing), &path)))
     }
 
     /// Inside a copy, `![[picture.png]]` is the picture.
@@ -506,6 +584,10 @@ impl<'a> Copies<'a> {
         let alt = name.rsplit('/').next().unwrap_or(name).replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
         Some(format!("<img src=\"{src}\" alt=\"{alt}\">"))
     }
+}
+
+fn attribute(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 fn unescape(s: &str) -> String {
@@ -568,6 +650,58 @@ mod tests {
         fn read(&self, path: &str) -> Result<String, String> {
             self.0.iter().find(|f| f.0 == path).map(|f| f.1.to_string()).ok_or_else(|| "gone".into())
         }
+    }
+
+    /// Names are looked for beside the note that says them, then from the top.
+    struct Folders(Files);
+    impl Sources for Folders {
+        fn resolve(&self, from: &str, name: &str) -> Result<String, String> {
+            if name.is_empty() {
+                return Ok(from.into());
+            }
+            let dir = from.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+            [format!("{dir}{name}"), format!("{dir}{name}.md"), name.to_string(), format!("{name}.md")]
+                .into_iter()
+                .find(|p| (self.0).0.iter().any(|f| f.0 == p))
+                .ok_or_else(|| "not there".into())
+        }
+        fn read(&self, path: &str) -> Result<String, String> {
+            self.0.read(path)
+        }
+    }
+
+    #[test]
+    fn links_in_a_copy_lead_where_they_led_in_its_note() {
+        let files = Folders(Files(vec![
+            ("a/b/src.md", "See [[near]], [[near#Part|here]], [[new one]], [[#Head]] and ![[near]] ^x\n\n![[deeper/d#^y]] ^z\n"),
+            ("a/b/near.md", ""),
+            ("a/b/deeper/d.md", "[[leaf]] ^y\n"),
+            ("a/b/deeper/leaf.md", ""),
+        ]));
+        let mut copies = Copies::new(&files, "a/view.md", markdown::render_copy);
+        let html = copies.block("a/view.md", "a/b/src", "x").html;
+        for expect in ["data-wikilink=\"b/near.md\"", "data-wikilink=\"b/near.md#Part\"", "data-wikilink=\"a/b/new one\"", "data-wikilink=\"b/src.md#Head\""] {
+            assert!(html.contains(expect), "{expect}: {html}");
+        }
+        assert!(html.contains("data-embed=\"b/near.md\""), "{html}");
+        // A copy inside the copy sees to its own links, once.
+        let nested = copies.block("a/view.md", "a/b/src", "z").html;
+        assert!(nested.contains("data-wikilink=\"b/deeper/leaf.md\""), "{nested}");
+        // Seen from the note's own folder nothing is rewritten.
+        let same = Copies::new(&files, "a/b/view.md", markdown::render_copy).block("a/b/view.md", "src", "x").html;
+        assert!(same.contains("data-wikilink=\"near\"") && same.contains("data-wikilink=\"new one\""), "{same}");
+    }
+
+    #[test]
+    fn a_task_block_is_found_by_either_of_its_ids() {
+        let text = "- [ ] t ^own ^gt-ab12cd\n- [ ] u ^gt-zz99zz\n";
+        assert_eq!(find(text, "own").unwrap(), (1, "- [ ] t".to_string()));
+        assert_eq!(find(text, "gt-ab12cd").unwrap(), (1, "- [ ] t".to_string()));
+        assert_eq!(find(text, "gt-zz99zz").unwrap().0, 2);
+        assert_eq!(list(text).iter().map(|b| b.id.clone()).collect::<Vec<_>>(), [Some("own".into()), None]);
+        assert_eq!(give_id(text, 1), Some((None, "own".into())));
+        let (next, id) = give_id(text, 2).unwrap();
+        assert_eq!(next.unwrap(), text.replace("^gt-zz99zz", &format!("^{id} ^gt-zz99zz")));
     }
 
     #[test]

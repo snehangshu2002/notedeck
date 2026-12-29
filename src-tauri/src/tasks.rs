@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use notedeck_types::{
+    page,
     add_days, daily::Stamp, day_number, Bucket, CalendarData, Config, DailyNote, Root, Task, TaskChange, TaskFilter, TaskItem,
     TaskList, TaskRef, TASK_LIMIT,
 };
@@ -167,8 +168,20 @@ fn tokens(masked: &str) -> Vec<Token> {
     found
 }
 
-/// Where the trailing block id (` ^abc`) of a line starts, at the space before it.
+/// Where the block ids at the end of a line start, at the space before them: a sync id may
+/// follow the block's own (` ^abc ^gt-ab12cd`).
 fn block_id(line: &str) -> Option<usize> {
+    let last = last_id(line)?;
+    if block_of(line).is_some_and(page::is_sync_id) {
+        if let Some((text, _)) = page::split_block_id(&line[..last]).filter(|(_, own)| !page::is_sync_id(own)) {
+            return Some(text.len());
+        }
+    }
+    Some(last)
+}
+
+/// Where the last block id (` ^abc`) of a line starts.
+fn last_id(line: &str) -> Option<usize> {
     let line = line.trim_end();
     let caret = line.rfind('^')?;
     let id = &line[caret + 1..];
@@ -176,9 +189,9 @@ fn block_id(line: &str) -> Option<usize> {
     ok.then(|| line[..caret].trim_end().len())
 }
 
-/// The trailing block id of a whole line, without its `^`.
+/// The last block id of a whole line, without its `^`: the sync's where two are there.
 pub fn block_of(line: &str) -> Option<&str> {
-    let end = block_id(line)?;
+    let end = last_id(line)?;
     line[end..].trim().strip_prefix('^')
 }
 
@@ -365,7 +378,7 @@ fn change_line(line: &str, change: &TaskChange) -> R<String> {
             out.insert_str(at, &format!(" ^{id}"));
         }
         TaskChange::Relink(old, new) => {
-            let start = block_id(line).filter(|_| block_of(line) == Some(old.as_str())).ok_or("The line does not end in that block ID.")?;
+            let start = last_id(line).filter(|_| block_of(line) == Some(old.as_str())).ok_or("The line does not end in that block ID.")?;
             if new.is_empty() || !new.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
                 return Err("That is not a block ID.".into());
             }
@@ -373,7 +386,7 @@ fn change_line(line: &str, change: &TaskChange) -> R<String> {
             out.replace_range(at..at + old.len(), new);
         }
         TaskChange::Unlink(id) => {
-            let start = block_id(line).filter(|_| block_of(line) == Some(id.as_str())).ok_or("The line does not end in that block ID.")?;
+            let start = last_id(line).filter(|_| block_of(line) == Some(id.as_str())).ok_or("The line does not end in that block ID.")?;
             out.replace_range(start..line.trim_end().len(), "");
         }
     }
@@ -448,7 +461,8 @@ pub fn apply(text: &str, version: &str, wanted: &TaskRef, change: &TaskChange) -
             };
             let id_right = match change {
                 TaskChange::Link(id) => new_id == Some(id.as_str()),
-                TaskChange::Unlink(_) => new_id.is_none(),
+                // The block's own id, stored before the one that goes, stays.
+                TaskChange::Unlink(_) => new_id == last_id(&old.raw).and_then(|at| block_of(&old.raw[..at])),
                 TaskChange::Relink(_, id) => new_id == Some(id.as_str()),
                 _ => new_id == old_id,
             };

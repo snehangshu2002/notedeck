@@ -129,6 +129,7 @@ pub const VIEWER_KEYS: &[(&str, &str, &str)] = &[
     (EDITING, "Ctrl+K", "Markdown: link"),
     (EDITING, "Ctrl+U / Ctrl+Shift+S / Ctrl+Shift+H", "Page: underline, strikethrough, last used colour"),
     (EDITING, "Ctrl+`", "Markdown: code"),
+    (EDITING, "Ctrl+Shift+M", "Markdown: comment on the selection or block"),
     (EDITING, "Ctrl+M", "LaTeX: inline math"),
     (EDITING, "Ctrl+Enter", "Markdown: tick a task. LaTeX: compile. Notebook: run the cell"),
     (EDITING, "Ctrl+J", "LaTeX: show this line in the PDF"),

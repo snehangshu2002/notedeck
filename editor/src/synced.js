@@ -7,7 +7,7 @@ import { isolateHistory } from '@codemirror/commands';
 import { WidgetType } from '@codemirror/view';
 import { blockOfLine, firstBodyLine } from './blocks.js';
 import { blockEdit, dispatchBlock, idOf } from './block-commands.js';
-import { BLOCK_TARGET_RE, newId, splitId } from './blockids.js';
+import { BLOCK_TARGET_RE, isSyncId, newId, splitId } from './blockids.js';
 import { blockInfo, isLocalAddress, pictureInsert, titleLineNumber } from './page-mode.js';
 import { appOf, button, element, notice } from './app.js';
 
@@ -23,7 +23,8 @@ export function blockId(state, n, ids = state.doc) {
   const block = blockOfLine(state, n);
   if (!block || block.title || block.type === 'empty' || block.first < firstBodyLine(state)) return null;
   const has = idOf(state, block);
-  if (has) return { id: has, spec: null };
+  // The id of a linked task's sync goes when the task is unlinked: the block gets its own.
+  if (has && !isSyncId(has)) return { id: has, spec: null };
   if (state.readOnly) return null;
   const { doc } = state;
   const id = newId(ids);
@@ -35,8 +36,11 @@ export function blockId(state, n, ids = state.doc) {
       while (at < block.last && (blockOfLine(state, at + 1)?.depth ?? 0) <= block.depth && doc.line(at + 1).text.trim()) at++;
     }
     const line = doc.line(at);
-    const kept = line.text.replace(/[ \t]+$/, '').length;
-    changes = { from: line.from + kept, to: line.to, insert: ` ^${id}` };
+    const sync = has && splitId(line.text);
+    const kept = (sync ? sync.text : line.text).replace(/[ \t]+$/, '').length;
+    changes = sync
+      ? { from: line.from + kept, to: line.from + kept, insert: ` ^${id}` }
+      : { from: line.from + kept, to: line.to, insert: ` ^${id}` };
   } else {
     const line = doc.line(block.last);
     const next = block.last < doc.lines && doc.line(block.last + 1).text.trim() ? '\n' : '';
@@ -236,7 +240,8 @@ export function ownBlocks(state) {
     const block = blockOfLine(state, n);
     if (!block || block.first !== n || n === title || block.type === 'empty') continue;
     const text = (splitId(state.doc.line(n).text)?.text ?? state.doc.line(n).text).replace(/<[^>]*>/g, '').trim();
-    out.push({ line: n, text: text.slice(0, 90) || block.type, id: idOf(state, block) });
+    const id = idOf(state, block);
+    out.push({ line: n, text: text.slice(0, 90) || block.type, id: isSyncId(id) ? null : id });
   }
   return out;
 }

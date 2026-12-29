@@ -7,6 +7,7 @@ mod capture;
 mod clipboard;
 mod bulk;
 mod commands;
+mod comments;
 mod confine;
 mod convert;
 mod daily;
@@ -232,6 +233,13 @@ fn main() {
         commands::render_docx,
         commands::render_pptx,
         commands::highlight_code,
+        comments::comment_list,
+        comments::comment_add,
+        comments::comment_reply,
+        comments::comment_edit,
+        comments::comment_resolve,
+        comments::comment_delete,
+        comments::comment_anchors,
         commands::sheet_info,
         commands::read_sheet_window,
         commands::search_sheet,

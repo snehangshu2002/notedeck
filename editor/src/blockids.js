@@ -51,10 +51,24 @@ export function isLoneId(doc, n) {
     && (n === 1 || !doc.line(n - 1).text.trim()) && !codeLines(doc).has(n);
 }
 
-/** `^id` at the end of a line: without what was before it. */
+/** An id of the Google tasks sync. It may follow a block's own id: `^k3f9a2 ^gt-ab12cd`. */
+export const isSyncId = (id) => /^gt-[a-z0-9]{6}$/.test(id ?? '');
+
+/**
+ * The ids at the end of a line: `{text, id, ids, whole}`, `text` being what is before them, `id`
+ * the block's (its own where a sync id follows it) and `whole` the ids as written. Or null.
+ */
 export const splitId = (text) => {
   const m = END_RE.exec(text);
-  return m ? { text: text.slice(0, m.index), id: m[2] } : null;
+  if (!m) return null;
+  let before = text.slice(0, m.index);
+  const ids = [m[2]];
+  const own = isSyncId(m[2]) && END_RE.exec(before);
+  if (own && !isSyncId(own[2])) {
+    before = before.slice(0, own.index);
+    ids.unshift(own[2]);
+  }
+  return { text: before, id: ids[0], ids, whole: text.slice(text.indexOf('^', before.length)).trimEnd() };
 };
 
 /**
@@ -70,7 +84,7 @@ export function idAt(doc, n) {
   while (at > 0 && /[ \t]/.test(line.text[at - 1])) at--;
   // An empty item or heading keeps the space after its mark.
   const mark = /^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)]|#{1,6})[ \t]+(?:\[[ xX]\][ \t]+)?)?/.exec(line.text)[0].length;
-  return { from: line.from + Math.max(at, Math.min(mark, found.text.length + 1)), to: line.to, id: found.id };
+  return { from: line.from + Math.max(at, Math.min(mark, found.text.length + 1)), to: line.to, id: found.id, whole: found.whole };
 }
 
 /** Every id the note uses, with the line it is on. */
@@ -81,8 +95,7 @@ export function noteIds(doc) {
   for (const text of doc.iterLines()) {
     n++;
     if (!text.includes('^') || code.has(n)) continue;
-    const m = END_RE.exec(text);
-    if (m) found.set(m[2], n);
+    for (const id of splitId(text)?.ids ?? []) found.set(id, n);
   }
   return found;
 }
@@ -117,13 +130,16 @@ export function withoutIds(lines, drop = () => true) {
       out.push(text);
       continue;
     }
-    const m = END_RE.exec(text);
-    if (!m || !drop(m[2])) {
+    const found = splitId(text);
+    const kept = found?.ids.filter((id) => !drop(id));
+    if (!found || kept.length === found.ids.length) {
       out.push(text);
+    } else if (kept.length) {
+      out.push(`${found.text.replace(/[ \t]+$/, '')} ^${kept.join(' ^')}`);
     } else if (LONE_RE.test(text) && (!out.length || !out[out.length - 1].trim())) {
       out.pop();
     } else {
-      out.push(text.slice(0, m.index).replace(/[ \t]+$/, ''));
+      out.push(found.text.replace(/[ \t]+$/, ''));
     }
   }
   return out;
@@ -155,7 +171,7 @@ export function besideId(state, command) {
   // The id stays behind the text it was behind.
   const line = after.lineAt(set.mapPos(found.from, -1));
   const space = !line.text || /[ \t]$/.test(line.text) ? '' : ' ';
-  const add = bare.update({ changes: set, filter: false }).state.changes({ from: line.to, insert: `${space}^${found.id}` });
+  const add = bare.update({ changes: set, filter: false }).state.changes({ from: line.to, insert: `${space}${found.whole}` });
   const picked = spec.selection && (spec.selection.main ?? spec.selection);
   return {
     ...spec,
@@ -192,7 +208,7 @@ function repairs(tr) {
     const start = tr.changes.mapPos(found.from, 1);
     const end = Math.max(start, tr.changes.mapPos(found.to, -1));
     const left = doc.sliceString(start, end);
-    const whole = `^${found.id}`;
+    const whole = found.whole ?? `^${found.id}`;
     if (gone) {
       if (left && whole.endsWith(left.trim())) changes.push({ from: start, to: end });
       continue;
@@ -252,8 +268,10 @@ function pastedTwice(tr) {
   for (const text of tr.newDoc.iterLines()) {
     n++;
     const end = pos + text.length;
-    const m = !code.has(n) && END_RE.exec(text);
-    if (m && have.has(m[2]) && !inserted.some(([a, b]) => end > a && end <= b)) still.add(m[2]);
+    const found = !code.has(n) && splitId(text);
+    if (found && !inserted.some(([a, b]) => end > a && end <= b)) {
+      for (const id of found.ids) if (have.has(id)) still.add(id);
+    }
     pos = end + 1;
   }
   const changes = [];

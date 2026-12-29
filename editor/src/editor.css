@@ -1194,3 +1194,20 @@
 .nd-editor-host .nd-bubble-bookmark[hidden] { display: none; }
 .nd-editor-host .nd-synced-body .nd-synced { margin: 0; padding: 0; border: 0; }
 .nd-editor-host .nd-block-flash { position: absolute; border-radius: 5px; pointer-events: none; z-index: 3; animation: nd-reveal-flash 1.6s ease-out forwards; }
+
+/* ---------------------------------------------------------------- comments */
+/* An underline with a faint tint: not one of the text or background colours. */
+.nd-comment { background: rgba(230, 160, 20, 0.14); border-bottom: 2px solid rgba(214, 140, 0, 0.75); cursor: pointer; }
+.nd-comment .nd-comment { background: rgba(230, 160, 20, 0.22); }
+.nd-comment.is-active, .nd-comment.is-active .nd-comment { background: rgba(230, 160, 20, 0.36); border-bottom-color: rgb(214, 140, 0); }
+.nd-editor-host .cm-line.nd-comment-block { background-image: linear-gradient(rgba(230, 160, 20, 0.08), rgba(230, 160, 20, 0.08)); }
+.nd-editor-host .cm-line.nd-comment-block.is-active { background-image: linear-gradient(rgba(230, 160, 20, 0.2), rgba(230, 160, 20, 0.2)); }
+.nd-comment-layer { pointer-events: none; contain: layout style; }
+.nd-comment-bar { position: absolute; width: 3px; border-radius: 2px; background: rgba(214, 140, 0, 0.6); }
+.nd-comment-bar.is-active { background: rgb(214, 140, 0); }
+.nd-comment-bar button {
+  position: absolute; top: 0; left: 6px; display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: rgb(196, 128, 0); cursor: pointer; pointer-events: auto;
+}
+.nd-comment-bar button:hover, .nd-comment-bar button:focus-visible { background: rgba(230, 160, 20, 0.22); }

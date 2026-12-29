@@ -305,6 +305,8 @@ fn copy_details(ctx: &Ctx, from: &At, to: &At, copied: &HashSet<PathBuf>) -> R<(
     // Only of what was copied: the rest can be closed.
     let items: Vec<(String, keep::FileData)> = items
         .into_iter()
+        // A copy starts without comments, as one made in the app does.
+        .map(|(path, data)| (path, keep::FileData { comments: Vec::new(), ..data }))
         .filter_map(|(path, data)| {
             let sub = path.strip_prefix(&prefix).map(str::to_string);
             let sub = sub.or_else(|| (path == from.rel).then(String::new))?;

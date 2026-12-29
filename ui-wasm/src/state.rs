@@ -156,6 +156,7 @@ pub struct Store {
 
     // companion notes
     pub notes_open: RwSignal<bool>,
+    pub comments: crate::comments::Comments,
     pub notes_preview: RwSignal<bool>,
     pub notes_target: RwSignal<Option<(u32, String)>>,
     pub notes_body: RwSignal<String>,
@@ -286,6 +287,7 @@ impl Store {
             outline_open: RwSignal::new(false),
             outline_items: RwSignal::new(Vec::new()),
             notes_open: RwSignal::new(ls_flag("notesOpen")),
+            comments: crate::comments::Comments::new(),
             notes_preview: RwSignal::new(false),
             notes_target: RwSignal::new(None),
             notes_body: RwSignal::new(String::new()),

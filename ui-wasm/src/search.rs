@@ -420,6 +420,7 @@ impl Store {
         let to_row = |h: SearchResult| SearchRow {
             section: match (h.match_kind.as_str(), h.source.as_str()) {
                 ("annotation", _) => "PDF highlights",
+                ("comment", _) => "Comments",
                 (_, "name") => "Files and folders",
                 (_, "note") => "Companion notes",
                 _ => "In files",
@@ -516,7 +517,8 @@ impl Store {
         }
         self.reveal_in_tree(r.root, &r.path);
         let mut target_jump = r.page.or(r.line).filter(|&n| n > 0).map(|n| n as u32);
-        let open_notes = r.source == "note" || r.match_kind == "annotation";
+        let open_comments = r.match_kind == "comment";
+        let open_notes = !open_comments && (r.source == "note" || r.match_kind == "annotation");
         spawn(async move {
             // A match inside the file: ask where it is. Lines are only addressable in the
             // editor, so they are looked up before opening. A large PDF takes a while to
@@ -532,6 +534,9 @@ impl Store {
                 }
             }
             self.open_entry(r.root, &r.path, edit).await;
+            if open_comments {
+                self.show_comments(true);
+            }
             if wants_match && pdf {
                 if let Ok(at) = invoke::<_, MatchLocation>("locate_match", &args).await {
                     if !self.is_current(r.root, &r.path) {

@@ -307,7 +307,11 @@ fn strip_sync_id(raw: &mut Inlines) {
         let id = &line[at + 4..];
         let ours = id.len() == 6 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
         if ours && (at == 0 || line[..at].ends_with([' ', '\t'])) {
-            *t = format!("{}{}", line[..at].trim_end(), &t[end..]);
+            let mut kept = line[..at].trim_end();
+            if let Some((text, _)) = notedeck_types::page::split_block_id(kept).filter(|(_, own)| !notedeck_types::page::is_sync_id(own)) {
+                kept = text;
+            }
+            *t = format!("{kept}{}", &t[end..]);
             return;
         }
     }

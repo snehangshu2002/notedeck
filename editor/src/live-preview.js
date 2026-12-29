@@ -2160,7 +2160,7 @@ export function createSelectionBubbleExtension(getMode, custom = null, host = nu
         this.dom.hidden = true;
 
         // `custom`: the buttons of a page, which shows its own in place of these.
-        this.extra = custom?.build(view, this.dom) ?? null;
+        this.extra = custom?.build(view, this.dom, host ?? view) ?? null;
         (custom ? [] : BUBBLE_ACTIONS).forEach((act) => {
           const btn = document.createElement('button');
           btn.type = 'button';

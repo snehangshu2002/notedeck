@@ -451,6 +451,121 @@
     if (links.length) send({ type: "links", list: links });
     if (embeds.length) send({ type: "embeds", list: embeds });
   }
+  // ---- Comments of a Markdown note: the app says which words were commented; they are looked
+  // for in the text that is drawn and wrapped. Nothing is changed for the ones not found (the
+  // editor is what says that a text is gone).
+  var comments = [], activeComment = null;
+  function unmarkComments() {
+    var spans = document.querySelectorAll("span[data-nd-comment]");
+    for (var i = 0; i < spans.length; i++) {
+      var p = spans[i].parentNode;
+      while (spans[i].firstChild) p.insertBefore(spans[i].firstChild, spans[i]);
+      p.removeChild(spans[i]);
+      p.normalize();
+    }
+    var blocks = document.querySelectorAll(".nd-comment-block");
+    for (var b = 0; b < blocks.length; b++) {
+      blocks[b].classList.remove("nd-comment-block", "is-active");
+      blocks[b].removeAttribute("data-nd-comment-block");
+    }
+  }
+  function shownText() {
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    var text = "", at = [], node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement.closest("script, style, .nd-tablist, .nd-synced-bar")) continue;
+      for (var i = 0; i < node.data.length; i++) {
+        var space = /\s/.test(node.data[i]);
+        if (space && (!text || text[text.length - 1] === " ")) continue;
+        text += space ? " " : node.data[i];
+        at.push([node, i]);
+      }
+    }
+    return { text: text, at: at };
+  }
+  // Of the places with the words, the one whose surroundings and place fit best.
+  function findWords(text, a) {
+    var best = -1, bestScore = 0, count = 0;
+    for (var i = text.indexOf(a.quote); i >= 0 && count < 500; i = text.indexOf(a.quote, i + 1), count++) {
+      var b = 0, after = 0, end = i + a.quote.length;
+      while (b < a.before.length && b < i && text[i - 1 - b] === a.before[a.before.length - 1 - b]) b++;
+      while (after < a.after.length && text[end + after] === a.after[after]) after++;
+      var score = b + after - Math.min(1, Math.abs(i - a.pos) / 100000);
+      if (best < 0 || score > bestScore) { best = i; bestScore = score; }
+    }
+    // A short word without anything around it that fits is not taken for the commented one.
+    if (best >= 0 && count > 1 && bestScore < 6 && a.quote.length < 32) return -1;
+    return best;
+  }
+  function markComments() {
+    if (!MD) return;
+    unmarkComments();
+    var places = [];
+    for (var c = 0; c < comments.length; c++) {
+      var item = comments[c], a = item.anchor || {};
+      if (a.kind === "page") { places.push({ id: item.id, pos: 0 }); continue; }
+      if (!a.quote) continue;
+      var shown = shownText();
+      var i = findWords(shown.text, a);
+      if (i < 0) continue;
+      places.push({ id: item.id, pos: i });
+      var active = item.id === activeComment;
+      if (item.resolved && !active) continue;
+      if (a.kind === "block") {
+        // The whole table or quote, not the cell or line its first words are in.
+        var at = shown.at[i][0].parentElement;
+        var el = at.closest("table") || at.closest("blockquote, pre, .nd-callout") || at.closest("li, p, h1, h2, h3, h4, h5, h6, summary")
+          || at.closest("[data-sourcepos]");
+        if (el) {
+          el.classList.add("nd-comment-block");
+          el.classList.toggle("is-active", active);
+          el.setAttribute("data-nd-comment-block", item.id);
+        }
+        continue;
+      }
+      var parts = new Map();
+      shown.at.slice(i, i + a.quote.length).forEach(function(x) {
+        var part = parts.get(x[0]);
+        if (part) part[1] = x[1] + 1;
+        else parts.set(x[0], [x[1], x[1] + 1]);
+      });
+      parts.forEach(function(part, node) {
+        // Only words inside a block, not the line breaks between blocks.
+        if (!node.data.slice(part[0], part[1]).trim()) return;
+        var middle = node.splitText(part[0]);
+        middle.splitText(part[1] - part[0]);
+        var span = document.createElement("span");
+        span.className = "nd-comment" + (active ? " is-active" : "");
+        span.setAttribute("data-nd-comment", item.id);
+        middle.parentNode.replaceChild(span, middle);
+        span.appendChild(middle);
+      });
+    }
+    send({ type: "comment-places", target: JSON.stringify(places) });
+  }
+  function showComment(id, scroll) {
+    activeComment = id;
+    markComments();
+    if (!scroll || !id) return;
+    var els = document.querySelectorAll("[data-nd-comment], [data-nd-comment-block]");
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].getAttribute("data-nd-comment") !== id && els[i].getAttribute("data-nd-comment-block") !== id) continue;
+      for (var d = els[i].closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+      revealTabs(els[i]);
+      setSuppress();
+      els[i].scrollIntoView({ block: "center" });
+      return;
+    }
+  }
+  if (MD) {
+    document.addEventListener("click", function(e) {
+      var t = e.target;
+      if (!t || !t.closest || t.closest("a, button, input, summary") || String(window.getSelection())) return;
+      var hit = t.closest("[data-nd-comment], [data-nd-comment-block]");
+      if (!hit) return;
+      send({ type: "comment-open", target: hit.getAttribute("data-nd-comment") || hit.getAttribute("data-nd-comment-block") });
+    });
+  }
   function fillEmbeds(items) {
     var els = document.querySelectorAll("a[data-embed]");
     for (var i = 0; i < els.length; i++) {
@@ -626,6 +741,7 @@
       document.body.innerHTML = d.html;
       wireTabs();
       wireNote();
+      markComments();
       var restore = function() {
         if (d.scrollRatio != null) {
           setSuppress();
@@ -673,6 +789,11 @@
         b.setAttribute("href", d.href);
         document.head.insertBefore(b, document.head.firstChild);
       }
+    } else if (d.type === "comments") {
+      comments = Array.isArray(d.list) ? d.list : [];
+      markComments();
+    } else if (d.type === "comment-show") {
+      showComment(d.id || null, !!d.scroll);
     } else if (d.type === "links") {
       var as = document.querySelectorAll("a[data-wikilink]");
       for (var li = 0; li < as.length; li++) {

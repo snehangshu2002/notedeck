@@ -11,6 +11,7 @@ use notedeck_types::{page, HeadingItem, ImageImport};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlIFrameElement};
 
+use crate::comments::Surface;
 use super::disk::Disk;
 use super::text::editor_disk_api;
 use super::common::{dir_url, frame, next_token, preview_url, show_load_error};
@@ -59,12 +60,67 @@ fn body_or_empty(text: &str, html: String, key: Option<String>) -> String {
     }
 }
 
+/// Where a viewer says the comments are.
+fn set_places(store: Store, places: serde_json::Value) {
+    #[derive(serde::Deserialize)]
+    struct Place {
+        id: String,
+        pos: i64,
+    }
+    let places: Vec<Place> = serde_json::from_value(places).unwrap_or_default();
+    store.comments.places.set(places.into_iter().map(|p| (p.id, p.pos)).collect());
+}
+
+fn editor_comments(ed: &EditorHandle) -> Surface {
+    let (set, show, anchor, end, selection) = (ed.clone(), ed.clone(), ed.clone(), ed.clone(), ed.clone());
+    let nothing = serde_json::Value::Null;
+    let (n1, n2, n3) = (nothing.clone(), nothing.clone(), nothing);
+    Surface {
+        set: Rc::new(move |list| {
+            set.comments("setComments", &list);
+        }),
+        show: Rc::new(move |id, scroll| {
+            show.comments(if scroll { "revealComment" } else { "activateComment" }, &serde_json::json!(id));
+        }),
+        draft_anchor: Some(Rc::new(move || serde_json::from_value(anchor.comments("draftAnchor", &n1)).ok())),
+        end_draft: Some(Rc::new(move || {
+            end.comments("endDraft", &n2);
+        })),
+        comment_selection: Some(Rc::new(move || {
+            selection.comments("comment", &n3);
+        })),
+    }
+}
+
+/// The rendered note as the comments know it: its frame marks the words.
+fn frame_comments(pf: &Rc<RefCell<Option<HtmlIFrameElement>>>, token: &str) -> Surface {
+    let send = |msg: fn(serde_json::Value) -> serde_json::Value| {
+        let (pf, token) = (pf.clone(), token.to_string());
+        move |value: serde_json::Value| {
+            if let Some(f) = pf.borrow().as_ref() {
+                post(f, &token, msg(value));
+            }
+        }
+    };
+    let set = send(|list| serde_json::json!({"type": "comments", "list": list}));
+    let show = send(|v| serde_json::json!({"type": "comment-show", "id": v[0], "scroll": v[1]}));
+    Surface {
+        set: Rc::new(set),
+        show: Rc::new(move |id, scroll| show(serde_json::json!([id, scroll]))),
+        draft_anchor: None,
+        end_draft: None,
+        comment_selection: None,
+    }
+}
+
 /// Messages both the rendered view and the split preview answer the same way.
 fn note_msg(store: Store, root: u32, path: &str, pf: &Rc<RefCell<Option<HtmlIFrameElement>>>, token: &str, m: FrameMsg) {
     let (path, pf, token) = (path.to_string(), pf.clone(), token.to_string());
     match m.kind.as_str() {
         "open-wiki" | "open-url" => open_link(store, root, path, m.target),
         "edit-original" => open_original(store, root, path, m.target),
+        "comment-open" => store.open_comment(m.target),
+        "comment-places" => set_places(store, serde_json::from_str(&m.target).unwrap_or_default()),
         "diagram" => crate::export::diagram_menu_at(root, &path, pf.borrow().as_ref(), m.svg, m.x, m.y),
         "open-path" => {
             let t = js_sys::decode_uri_component(&m.target).map(String::from).unwrap_or(m.target);
@@ -178,6 +234,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
     let guard: Rc<RefCell<Option<super::text_util::MsgGuard>>> = Rc::new(RefCell::new(None));
     let store = use_store();
     let wide = RwSignal::new(md_wide());
+    let comments: Rc<Cell<u64>> = Rc::default();
     (ctx.keep_view)(Rc::new(|| None)); // `recall_line` below knows the place
 
     // Theme / custom-theme colours: push into the frame whenever they change.
@@ -208,6 +265,7 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
     }
 
     {
+        let comments = comments.clone();
         let (destroyed, pf, path, outline, waiter, guard, token, ctx) = (
             destroyed.clone(),
             pf.clone(),
@@ -259,7 +317,11 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
                 let f = frame(None, Some(&doc));
                 {
                     let (f2, token, ctx2, path2) = (f.clone(), token.clone(), ctx.clone(), path.clone());
+                    let (pf2, destroyed, comments) = (pf.clone(), destroyed.clone(), comments.clone());
                     on_load_once(&f, move || {
+                        if !destroyed.get() {
+                            comments.set(store.comments.set_surface(frame_comments(&pf2, &token)));
+                        }
                         let t = ctx2.theme.get_untracked();
                         let v = ctx2.preview_vars.get_untracked();
                         post(&f2, &token, theme_msg(&t, v));
@@ -364,10 +426,11 @@ pub fn MarkdownView(ctx: ViewerCtx) -> impl IntoView {
 
     {
         let (destroyed, guard, pf) = (destroyed.clone(), guard.clone(), pf.clone());
-        let cleanup = Local::new((destroyed, guard, pf));
+        let cleanup = Local::new((destroyed, guard, pf, comments));
         on_cleanup(move || {
-            let (destroyed, guard, pf) = cleanup.take();
+            let (destroyed, guard, pf, comments) = cleanup.take();
             destroyed.set(true);
+            store.comments.remove_surface(comments.get());
             let g = guard.borrow_mut().take();
             if let Some(g) = g {
                 g.remove();
@@ -467,6 +530,8 @@ struct MdEd {
     live_tokens: RefCell<HashSet<String>>,
     /// Registration for dropped pictures (`image_drop`).
     drop_target: Cell<Option<u64>>,
+    /// This editor as the comments know it.
+    comments: Cell<u64>,
     /// The note is a page (`editor: page`). It opens in Live, and its mode choice is its own.
     page: Cell<bool>,
     store: Store,
@@ -582,6 +647,11 @@ impl MdEd {
         self.disk.write_text(&path, &content).await?;
         *self.original.borrow_mut() = content;
         (self.ctx.on_dirty)(ed.get_value() != *self.original.borrow());
+        // What was typed around comments is known to the file now.
+        if ed.get_value() == *self.original.borrow() {
+            let moves = serde_json::from_value(ed.comments("commentMoves", &serde_json::Value::Null)).unwrap_or_default();
+            crate::comments::save_anchors(self.ctx.root, path, moves);
+        }
         Ok(true)
     }
 
@@ -713,6 +783,7 @@ impl MdEd {
         if let Some(id) = self.drop_target.take() {
             image_drop::unregister(id);
         }
+        self.store.comments.remove_surface(self.comments.get());
         self.preview_debounce.clear();
         if let Some(g) = self.guard.borrow_mut().take() {
             g.remove();
@@ -788,6 +859,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
         live_tokens: RefCell::new(HashSet::new()),
         drop_target: Cell::new(None),
         page: Cell::new(false),
+        comments: Cell::new(0),
         store,
     });
 
@@ -974,6 +1046,13 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                             list_link_targets(root, &query).await.unwrap_or_default()
                         })
                     })),
+                    on_comment: Some(Rc::new(move |anchor: serde_json::Value| {
+                        if let Ok(anchor) = serde_json::from_value(anchor) {
+                            store.draft_comment(anchor);
+                        }
+                    })),
+                    on_open_comment: Some(Rc::new(move |id: String| store.open_comment(id))),
+                    on_comment_places: Some(Rc::new(move |places: serde_json::Value| set_places(store, places))),
                     on_title_leave: {
                         let st = Rc::downgrade(&st);
                         Some(Rc::new(move |title: String| {
@@ -1053,6 +1132,7 @@ pub fn MarkdownEditor(ctx: ViewerCtx) -> impl IntoView {
                     }
                 };
                 *st.editor.borrow_mut() = Some(ed.clone());
+                st.comments.set(store.comments.set_surface(editor_comments(&ed)));
                 // A new page: what was typed while it was being made and loaded.
                 if let Some(keys) = crate::typeahead::take(ctx.root, &st.path.borrow()) {
                     ed.focus();

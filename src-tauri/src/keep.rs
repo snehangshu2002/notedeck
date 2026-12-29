@@ -35,6 +35,9 @@ pub struct FileData {
     pub note: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<PdfAnnotation>,
+    /// Comments on a note, with the marks of deleted ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<crate::comments::Row>,
     /// Properties of non-Markdown files (Markdown keeps them in the file).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, MetaPropValue>,
@@ -60,7 +63,7 @@ pub fn collect(conn: &Connection, path: &str) -> R<Vec<(String, FileData)>> {
         .prepare(
             "SELECT path FROM tags WHERE source = 'manual' UNION SELECT path FROM favorites
              UNION SELECT path FROM file_notes UNION SELECT path FROM pdf_annotations
-             UNION SELECT path FROM note_props",
+             UNION SELECT path FROM note_props UNION SELECT path FROM note_comments",
         )
         .map_err(e)?;
     let paths: Vec<String> = stmt.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
@@ -90,6 +93,7 @@ fn one(conn: &Connection, path: &str) -> R<FileData> {
         favorite,
         note: db::get_file_note(conn, path).map_err(e)?,
         annotations: db::get_pdf_annotations(conn, path).map_err(e)?,
+        comments: crate::comments::of_path(conn, path)?,
         properties,
     })
 }
@@ -116,6 +120,15 @@ pub fn put(conn: &mut Connection, path: &str, data: &FileData) -> R<()> {
         }
         db::upsert_pdf_annotation(conn, &ann).map_err(e)?;
     }
+    let moved: Vec<_> = data
+        .comments
+        .iter()
+        .map(|c| match c.path == path {
+            true => c.clone(),
+            false => crate::comments::Row { path: path.to_string(), moved: crate::comments::now_ms().max(c.moved + 1), ..c.clone() },
+        })
+        .collect();
+    crate::comments::absorb_rows(conn, &moved)?;
     let have: Vec<PropRow> = db::get_note_props(conn, path).map_err(e)?;
     for (key, p) in data.properties.iter().filter(|(k, _)| !have.iter().any(|h| h.key == **k)) {
         db::upsert_note_prop(conn, path, key, &p.value, &p.value_type).map_err(e)?;
@@ -125,6 +138,8 @@ pub fn put(conn: &mut Connection, path: &str, data: &FileData) -> R<()> {
 
 /// Remove the data of `path` (and what is inside) from this library, after it was stored elsewhere.
 pub fn remove(conn: &Connection, meta_root: &Path, path: &str, adjacent: bool) -> R<()> {
+    // First what another computer added, which would else come back with the next write.
+    crate::comments::absorb(meta_root, conn)?;
     db::remove_meta(conn, path).map_err(e)?;
     meta_sync::remove_sidecar(meta_root, path, adjacent);
     meta_sync::sync_meta_json(meta_root, conn)

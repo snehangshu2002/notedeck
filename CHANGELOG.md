@@ -17,6 +17,8 @@ What changed in each version of NoteDeck, newest first.
 - Columns and tabs in the reading view, print and HTML export; Word puts them one below another.
 - **Synced blocks:** show a block of one note in other pages (`![[Note#^id]]`, as in Obsidian), with **Edit original** and **Unsync**; **Copy link to block** and `[[Note#^id]]` links that go to the block, also in the reading view. Block ids are hidden in pages, the reading view and search.
 - **Buttons** that insert their saved Markdown with a click. They run nothing.
+- **Comments** on words, blocks and pages, with replies and resolving, in a panel on the right. They are kept with the folder's data, never in the file, and follow the note when it is renamed, moved or trashed and restored. `Ctrl+Shift+M` comments on the selection.
+- Fixed: copying a link to a task that is linked to Google gives the block an id of its own, and `[[links]]` inside a synced copy lead to the same notes as in the original.
 - **Web bookmarks:** a card with a page's title and description. The website is visited only when you ask for the bookmark.
 - Fixed: errors when turning a lone `*` into another block, moving an empty numbered item up, and pressing `Delete` inside some half-typed formatting.
 - **Colour** in a block's menu, and **Edit source** for tables, toggles, math and diagrams.

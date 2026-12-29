@@ -322,6 +322,15 @@ fn FileActions(kind: String) -> impl IntoView {
                 <button class="pill-btn" id="tb-outline" title="Table of contents" class:active=move || store.outline_open.get()
                     on:click=move |_| store.toggle_outline()>"TOC"</button>
             })}
+            {move || store.can_comment().then(|| view! {
+                <button class="pill-btn tb-note-btn" id="tb-comments" title="Comments" class:active=move || store.comments_visible()
+                    aria-pressed=move || store.comments_visible().to_string()
+                    aria-label=move || format!("Comments, {} open", store.comments.open_count())
+                    on:click=move |_| store.show_comments(!store.comments.open.get_untracked())>
+                    {icon_view("comment", "")}
+                    <span class="comments-count" hidden=move || store.comments.open_count() == 0>{move || store.comments.open_count()}</span>
+                </button>
+            })}
             <button class="pill-btn tb-note-btn" id="tb-notes" title=move || store.tip("Companion note and file information", "companion-note")
                 class:active=move || store.notes_visible() class:has-note=move || store.meta.with(|m| m.has_note)
                 on:click=move |_| store.toggle_notes(None)>
