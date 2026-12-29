@@ -615,7 +615,9 @@ mod tests {
             (found, Waits::default())
         });
         assert_eq!(seen.recv_timeout(SOON).unwrap(), (true, 0, false));
-        assert!(seen.recv_timeout(Duration::from_millis(1500)).is_err(), "asleep");
+        // macOS can still report what was written just before the watch began: a look or two, then none.
+        let late = (0..3).take_while(|_| seen.recv_timeout(Duration::from_millis(1500)).is_ok()).count();
+        assert!(late < 3, "not asleep");
         // Looks until one finds what was written: a watcher may report it more than once.
         let find = |want: (bool, usize, bool)| {
             let began = Instant::now();
