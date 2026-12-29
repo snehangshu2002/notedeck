@@ -230,7 +230,7 @@ pub fn check_name(name: &str) -> Result<String, String> {
 }
 
 /// Device names, with any extension, and a dot at the end, which Windows drops.
-fn refused_by_windows(name: &str) -> bool {
+pub fn refused_by_windows(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
     let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
     name.ends_with('.') || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")

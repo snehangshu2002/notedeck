@@ -479,8 +479,8 @@ fn file_stem(title: &str) -> String {
     let stem = stem.trim_start_matches(['.', '~', '$', ' ']).trim_end_matches(['.', ' ']);
     if stem.is_empty() {
         "Untitled clip".into()
-    } else if library::check_name(&format!("{stem}.md")).is_err() {
-        format!("Clip {stem}") // a device name of Windows
+    } else if library::refused_by_windows(&format!("{stem}.md")) {
+        format!("Clip {stem}") // a device name of Windows, where the folder may be opened too
     } else {
         stem.to_string()
     }
