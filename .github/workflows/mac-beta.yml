@@ -1,11 +1,17 @@
 name: Mac beta (test build)
 
-# Disk images for testing on a Mac. Nothing here publishes a release: build.yml does that,
-# for Linux and Windows only.
+# The disk images for a Mac, and the tests there. build.yml calls this for a release; started by
+# hand or from the branch mac-beta it only makes a test build.
 on:
   push:
     branches: [mac-beta]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      NOTEDECK_GOOGLE_CLIENT_ID:
+        required: false
+      NOTEDECK_GOOGLE_CLIENT_SECRET:
+        required: false
 
 # The build runs other people's code (crates, actions): it gets a token that can only read.
 permissions:
@@ -65,7 +71,7 @@ jobs:
       - name: Fetch Tectonic sidecar
         run: ./scripts/fetch-tectonic.sh ${{ matrix.target }}
 
-      # No updater signature (no tauri.release.conf.json): the beta is not an update for anyone.
+      # No updater signature (no tauri.release.conf.json): on a Mac NoteDeck does not update itself yet.
       - name: Build
         working-directory: src-tauri
         # NoteDeck's Google client, built into the app. Without the secrets (forks) both are

@@ -136,7 +136,7 @@ pub fn start(app: &AppHandle) {
         status: Mutex::new(UpdateStatus { current, way: way_here(app), automatic, news, ..Default::default() }),
         ..Default::default()
     });
-    // The Mac beta is not part of the releases, so there is nothing to look for.
+    // The Mac beta does not update itself, and latest.json has no entry for it.
     if cfg!(target_os = "macos") {
         return;
     }

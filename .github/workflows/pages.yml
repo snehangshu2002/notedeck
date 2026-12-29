@@ -29,13 +29,31 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       apt: ${{ steps.deb.outputs.apt }}
+      ready: ${{ steps.version.outputs.ready }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: main
           persist-credentials: false
 
+      # A new version is described on main before its files exist. The website then waits for the
+      # release, which calls this workflow at its end.
+      - name: Is the version that the changelog describes released?
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          described=$(sed -nE 's/^## ([0-9][^ ]*).*/\1/p' CHANGELOG.md | head -n1)
+          released=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [ "v$described" = "$released" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The website is not published: $described is not released yet (latest: $released)."
+          fi
+
       - name: Get the .deb of the latest release
+        if: steps.version.outputs.ready == 'true'
         id: deb
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,10 +71,12 @@ jobs:
           fi
 
       - uses: actions/setup-python@v7
+        if: steps.version.outputs.ready == 'true'
         with:
           python-version: "3.12"
 
       - name: Build the website
+        if: steps.version.outputs.ready == 'true'
         env:
           APT: ${{ steps.deb.outputs.apt }}
         run: |
@@ -64,12 +84,14 @@ jobs:
           if [ "$APT" = true ]; then python website/build.py --release release.json --apt-online; else python website/build.py --release release.json; fi
 
       - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.ready == 'true'
         with:
           name: website
           path: website/dist
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.ready == 'true'
         with:
           name: website-deb
           path: deb
@@ -77,6 +99,7 @@ jobs:
 
   publish:
     needs: site
+    if: needs.site.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     # One deployment at a time; one that has started is allowed to finish.
     concurrency:

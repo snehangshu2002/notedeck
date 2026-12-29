@@ -284,10 +284,10 @@ pub fn UpdatesPage() -> impl IntoView {
             UpdatePhase::None => "Not checked since NoteDeck was started.".into(),
         })
     };
-    // The Mac beta is not part of the releases: there is nothing to check.
+    // The Mac beta does not check for new versions.
     let mac = is_mac();
     let how = move || match status.with(|s| s.way) {
-        _ if mac => "This Mac version is a beta test build. It does not update itself: to get a newer build, quit NoteDeck and replace it in Applications.",
+        _ if mac => "The Mac version is a beta. It does not update itself: download a newer version from the website, quit NoteDeck and replace it in Applications.",
         UpdateWay::Itself => "New versions are downloaded in the background and installed when you relaunch NoteDeck.",
         UpdateWay::Apt => "This NoteDeck was installed with apt or a .deb. NoteDeck tells you about a new version, and apt installs it.",
         UpdateWay::Manual => "NoteDeck tells you about a new version. You install it the way you installed this one.",

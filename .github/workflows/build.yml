@@ -190,10 +190,18 @@ jobs:
         working-directory: crates/notedeck-relay
         run: cargo test
 
+  # Also builds and tests, on a Mac.
+  mac:
+    needs: check
+    uses: ./.github/workflows/mac-beta.yml
+    secrets:
+      NOTEDECK_GOOGLE_CLIENT_ID: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_ID }}
+      NOTEDECK_GOOGLE_CLIENT_SECRET: ${{ secrets.NOTEDECK_GOOGLE_CLIENT_SECRET }}
+
   # Pushing a v* tag is all a release takes: build, test, then this job publishes a GitHub
   # Release with every installer and latest.json attached. Manual runs (workflow_dispatch) stop before it.
   release:
-    needs: [build, test]
+    needs: [build, test, mac]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -212,9 +220,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           # Artifacts keep their bundle folders (deb/, appimage/, msi/, nsis/): attach the files inside.
-          mapfile -t files < <(find dist -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' -o -name '*.exe' \))
+          mapfile -t files < <(find dist -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \))
           printf '%s\n' "${files[@]}"
-          [ "${#files[@]}" -eq 4 ] || { echo "expected 4 installers"; exit 1; }
+          [ "${#files[@]}" -eq 6 ] || { echo "expected 6 installers"; exit 1; }
           # What installed copies of NoteDeck read to find this version (src-tauri/src/updates.rs).
           python3 scripts/release_files.py manifest "$TAG" dist
           python3 scripts/release_files.py notes "$TAG" > notes.md
