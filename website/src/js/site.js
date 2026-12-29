@@ -17,8 +17,8 @@
     });
   }
 
-  /* Windows or Linux: theme.html has set it from the browser; the buttons change it on every page.
-     Kept for this tab only: a look at the other system must not hide the right download on the next visit. */
+  /* Windows, Linux or Mac: theme.html has set it from the browser; the buttons change it on every page.
+     Kept for this tab only: a look at another system must not hide the right download on the next visit. */
   const picks = document.querySelectorAll('[data-os-pick]');
   const showOs = () => picks.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.osPick === root.dataset.os)));
   showOs();

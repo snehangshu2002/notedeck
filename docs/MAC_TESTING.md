@@ -26,7 +26,7 @@ Open the **Apple menu** (top left) > **About This Mac**.
 | **Chip:** Apple M1, M2, M3 or newer | Apple Silicon (the name ends in `aarch64.dmg`) |
 | **Processor:** Intel | Intel (the name ends in `x64.dmg`) |
 
-Download the `.dmg` from the [Mac beta release](https://github.com/snehangshu2002/notedeck/releases/tag/mac-beta-1),
+Download the `.dmg` from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest),
 under **Assets**.
 
 ## 2. Install
@@ -100,7 +100,7 @@ Tick what works and note what does not.
 - [ ] Delete a test file in NoteDeck: it is in the Trash
 - [ ] Only if you want to: sign in under **Settings > Google** and try Tasks or Calendar with test items
 
-The beta does not update itself. For a new build, quit NoteDeck and replace it in Applications.
+The beta does not update itself. For a new version, download the new `.dmg`, quit NoteDeck and replace it in Applications.
 
 ## 5. Report what you find
 

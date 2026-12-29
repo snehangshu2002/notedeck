@@ -146,4 +146,4 @@ html:not(.js) #theme{display:none}
 .os-switch button{min-height:40px;padding:6px 22px;border:0;border-radius:var(--r-full);background:none;color:var(--ink);font:inherit;font-size:14.5px;font-weight:500;cursor:pointer}
 .os-switch button:hover{background:var(--bg-2)}
 .os-switch button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
-.js[data-os=windows] [data-for=linux],.js[data-os=linux] [data-for=windows]{display:none}
+.js[data-os=windows] :is([data-for=linux],[data-for=mac]),.js[data-os=linux] :is([data-for=windows],[data-for=mac]),.js[data-os=mac] .dl-cards :is([data-for=windows],[data-for=linux]){display:none}

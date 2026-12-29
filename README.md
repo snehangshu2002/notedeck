@@ -84,9 +84,7 @@ in one place, without importing or converting anything.
 </tr>
 </table>
 
-## Coming in the next version
-
-These are on `main` and not in the 0.5.0 installers yet. To try them now, [build from source](#building-from-source).
+## New in 0.6
 
 <table>
 <tr>
@@ -116,12 +114,12 @@ These are on `main` and not in the 0.5.0 installers yet. To try them now, [build
 </td>
 <td width="50%" valign="top">
 <a href="https://snehangshu2002.github.io/notedeck/docs.html#web-clipper"><img src="docs/screenshots/guide/clipper.png" alt="The web clipper with an article ready to save"></a>
-<br><b>Web clipper</b><br>Save an article, a selection or a bookmark from Chrome, Edge or Firefox as a note.
+<br><b>Web clipper</b><br>Save an article, a selection or a bookmark from Chrome or Edge as a note.
 </td>
 </tr>
 </table>
 
-Also new: page icons, covers, fonts and a page lock, buttons on code blocks, voice recordings, and an app lock with a PIN.
+Also new: Mac disk images in every release (beta), page icons, covers, fonts and a page lock, buttons on code blocks, voice recordings, and an app lock with a PIN.
 
 ## New in 0.4
 
@@ -137,25 +135,24 @@ Everything is listed in the [changelog](CHANGELOG.md).
 
 ## Download
 
-**Latest version: [0.5.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.5.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
+**Latest version: [0.6.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.6.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
 
 | Platform | Installer | Notes |
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.5.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.5.0/notedeck_0.5.0_amd64.deb) | Single file; you install new versions yourself |
-| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.5.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.5.0/notedeck_0.5.0_amd64.AppImage) | Portable, no installation |
-| **Windows 10/11** | [NoteDeck_0.5.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.5.0/NoteDeck_0.5.0_x64-setup.exe) | Recommended installer |
-| **Windows 10/11** | [NoteDeck_0.5.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.5.0/NoteDeck_0.5.0_x64_en-US.msi) | For managed / silent installs |
-| **macOS 13+**, Apple Silicon (**beta**) | [NoteDeck_0.4.1_aarch64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/mac-beta-1/NoteDeck_0.4.1_aarch64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
-| **macOS 13+**, Intel (**beta**) | [NoteDeck_0.4.1_x64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/mac-beta-1/NoteDeck_0.4.1_x64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.6.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/notedeck_0.6.0_amd64.deb) | Single file; you install new versions yourself |
+| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.6.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/notedeck_0.6.0_amd64.AppImage) | Portable, no installation |
+| **Windows 10/11** | [NoteDeck_0.6.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64-setup.exe) | Recommended installer |
+| **Windows 10/11** | [NoteDeck_0.6.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64_en-US.msi) | For managed / silent installs |
+| **macOS 13+**, Apple Silicon (**beta**) | [NoteDeck_0.6.0_aarch64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_aarch64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
+| **macOS 13+**, Intel (**beta**) | [NoteDeck_0.6.0_x64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
 
 ### macOS (beta)
 
 The Mac version is in **beta** and in its testing phase. It may have faults, so try it with a copy of your
 notes and keep a backup.
 
-- It comes as a separate [test release](https://github.com/snehangshu2002/notedeck/releases/tag/mac-beta-1), with one file for Apple Silicon
-  (M1 or newer) and one for Intel. It is not part of the normal releases yet.
+- There is one file for Apple Silicon (M1 or newer) and one for Intel.
 - It is not signed or notarized by Apple, so macOS warns you the first time you open it.
 - It does not update itself.
 
@@ -189,14 +186,14 @@ link to the release page. Update 0.3.1 and older once by hand. Changes are liste
 **Downloaded `.deb`**
 
 ```bash
-sudo apt install ./notedeck_0.5.0_amd64.deb
+sudo apt install ./notedeck_0.6.0_amd64.deb
 ```
 
 **AppImage**
 
 ```bash
-chmod +x notedeck_0.5.0_amd64.AppImage
-./notedeck_0.5.0_amd64.AppImage
+chmod +x notedeck_0.6.0_amd64.AppImage
+./notedeck_0.6.0_amd64.AppImage
 ```
 
 **Windows:** run the `-setup.exe` (or the `.msi`). The installers are not code-signed yet, so
@@ -216,10 +213,10 @@ Tectonic engine, which downloads the packages of your first document; an install
 | **Read and edit** | Markdown, HTML, LaTeX, notebooks, spreadsheets and text; read PDF, Word, PowerPoint and pictures |
 | **Connect** | Links to any file, backlinks, link graph, and embedded spreadsheet ranges and PDF pages |
 | **Annotate** | PDF highlights, a companion note for any file, tags and favorites |
-| **Learn and draw** | Flashcards with spaced repetition, canvas whiteboards, voice recordings *(next version)* |
+| **Learn and draw** | Flashcards with spaced repetition, canvas whiteboards, voice recordings |
 | **Organize** | Folder tables, galleries, boards, timelines and charts, tasks, calendar, saved searches, find and replace in all files |
 | **Keep safe** | Version history, crash recovery, and a question instead of an overwrite when a file changed elsewhere |
-| **Use AI** | Let Claude, Cursor, VS Code and other MCP clients work on the libraries you choose, or use the built-in assistant *(next version)* |
+| **Use AI** | Let Claude, Cursor, VS Code and other MCP clients work on the libraries you choose, or use the built-in assistant |
 | **Work together** | Shared folders, Git panel, folders over SSH with live co-editing, optional Google Tasks and Calendar sync |
 
 <details>
@@ -515,13 +512,13 @@ The `.app` and `.dmg` are in `src-tauri/target/release/bundle/`.
 
 ### Releases
 
-`.github/workflows/build.yml` builds the Linux and Windows installers on GitHub Actions and runs the
-tests on both. Pushing a `v*` tag (for example `git tag v0.5.0 && git push origin v0.5.0`) is all a
-release takes: if the build and tests pass, the same run publishes a GitHub Release with all four
+`.github/workflows/build.yml` builds the installers for Linux, Windows and Mac on GitHub Actions and runs
+the tests on all three. Pushing a `v*` tag (for example `git tag v0.6.0 && git push origin v0.6.0`) is all a
+release takes: if the build and tests pass, the same run publishes a GitHub Release with all six
 installers attached. A manual run from the *Actions* tab only builds and tests.
 
-`.github/workflows/mac-beta.yml` builds and tests the Mac beta on pushes to the `mac-beta` branch. It
-publishes nothing.
+`.github/workflows/mac-beta.yml` is the Mac part. It also makes test builds on pushes to the
+`mac-beta` branch, which are not published.
 
 LibreOffice is optional. It's only used for the old/OpenDocument formats and the
 high-fidelity PowerPoint preview.

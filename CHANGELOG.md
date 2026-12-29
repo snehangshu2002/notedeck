@@ -2,27 +2,45 @@
 
 What changed in each version of NoteDeck, newest first.
 
-## Unreleased
+## 0.6.0 (2026-12-29)
+
+### The short version
+
+- **Folders as a board, list, timeline or chart,** and tables that calculate.
+- **New kinds of notes:** canvas drawings, flashcards and voice recordings.
+- **Scanned PDFs** become searchable, on your own computer.
+- **An AI assistant, a web clipper and an app lock,** all off until you switch them on.
+- **For the Mac, in beta:** the disk images are now part of the release.
 
 ### Folders
 
-- **Board, List, Timeline and Chart** views beside Files, Table and Gallery. Dragging a card on the board changes the note's property.
+- **Board:** a folder as columns by status or any other property. Dragging a card changes the property in the note.
+- **List, Timeline and Chart** beside Files, Table and Gallery: files in groups, bars between two dates, and bar, line or donut charts.
 - **Tables:** formulas, totals under each column, relations (`[[links]]` in a property open the note) and rollups of the linked notes.
 
 ### Pages and files
 
-- **Font, small text, full width and lock** for each page, and page icons in the sidebar, tabs and search.
-- **Canvas:** a whiteboard file (`.canvas`) with drawing, shapes, text and sticky notes.
+- **Icon, cover, font, small text, full width and lock** for each page. Icons also show in the sidebar, tabs and search.
+- **Code blocks** have buttons for the language, copying and wrapping, and marks at the right edge lead to the headings of a long note.
+- **Canvas:** a whiteboard file (`.canvas`) with pen, shapes, arrows, text and sticky notes. Search finds its words, and it can be saved as a picture.
 - **Flashcards** from `Question :: Answer` lines, with spaced repetition. Your notes are not changed.
-- **Voice recordings** saved beside the note.
-- **Scanned PDFs:** *Recognize text* makes them searchable and selectable, offline.
-- **Fixed:** `Ctrl+F` in a PDF now goes to the find box above the pages instead of opening a second one over it.
+- **Voice recordings** saved beside the note, with a player in it.
+- **Scanned PDFs:** **Recognize text** makes them searchable and selectable, offline.
 
 ### Optional, and off until you switch them on
 
-- **AI assistant:** summarize, rework selected text and ask about your notes, with your own Anthropic key or a local server.
-- **Web clipper:** a browser extension that saves pages as Markdown notes.
+- **AI assistant:** summarize, rework selected text and ask about your notes, with your own Anthropic key or a model on your computer.
+- **Web clipper:** a browser extension that saves an article, a selection or a bookmark as a Markdown note. Tested in Chrome and Edge.
 - **App lock:** a PIN or password for the NoteDeck window. It does not encrypt the files on disk.
+
+### Mac (beta)
+
+- One disk image for Apple Silicon and one for Intel, for macOS 13 or newer. Apple has not checked the app, so macOS warns you the first time; `docs/MAC_TESTING.md` shows how to open it.
+- It is still in its testing phase: try it with a copy of your notes. It does not update itself.
+
+### Fixed
+
+- `Ctrl+F` in a PDF goes to the find box above the pages instead of opening a second one over it, and its count follows `Enter`.
 
 ## 0.5.0 (2026-12-29)
 

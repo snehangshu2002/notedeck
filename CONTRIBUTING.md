@@ -141,7 +141,7 @@ per commit.
 
 Maintainers release by bumping the version in `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml` and `ui-wasm/Cargo.toml`, then pushing a `v*` tag. GitHub Actions builds
-the Linux and Windows installers and publishes the GitHub Release automatically. The download
+the Linux, Windows and Mac installers and publishes the GitHub Release automatically. The download
 links in the README point at a specific version and should be updated at the same time.
 
 In `CHANGELOG.md`, rename `## Unreleased` to `## 1.2.3 (2027-01-31)` in the same commit: the app

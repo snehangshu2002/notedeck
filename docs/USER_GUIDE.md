@@ -1,6 +1,6 @@
 # NoteDeck user guide
 
-NoteDeck is a desktop app for Windows and Linux that opens all your notes and documents in one
+NoteDeck is a desktop app for Windows and Linux, with a Mac version in beta, that opens all your notes and documents in one
 window: Markdown, HTML, LaTeX, PDF, Word, Excel, PowerPoint, Jupyter notebooks, text and pictures.
 
 This guide explains every feature, with pictures. You don't have to read it in order: do
@@ -10,8 +10,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 > The pictures show the newest NoteDeck on Linux with an invented demo library. In the text, **bold** words are buttons or
 > menu items, and `Ctrl+K` means "hold Ctrl and press K".
 
-> This guide describes the newest NoteDeck. Sections marked *New after 0.5.0* arrive with the next version: 0.5.0 and
-> older don't have them yet.
+> This guide describes the newest NoteDeck. If something is missing in yours, [update it](#updates).
 
 ## Contents
 
@@ -94,6 +93,7 @@ This guide explains every feature, with pictures. You don't have to read it in o
 | Ubuntu 24.04+, Mint 22+, Debian 13+ | Recommended: add the apt repository with the commands below. New versions then arrive with your system updates. |
 | The same systems, without the repository | Download the `.deb` from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest) and run `sudo apt install ./notedeck_…_amd64.deb`. |
 | Other Linux | Make the `.AppImage` executable and run it. |
+| Mac (beta), macOS 13 or newer | Open the `aarch64.dmg` (Apple M1 or newer) or the `x64.dmg` (Intel) from the [latest release](https://github.com/snehangshu2002/notedeck/releases/latest) and drag NoteDeck to Applications. macOS stops it the first time: see [how to open it](MAC_TESTING.md#3-open-it-the-first-time). |
 
 To install with apt on 64-bit (amd64) Linux:
 
@@ -588,7 +588,7 @@ card shows the address.
   place). A deleted comment stays deleted. A version of NoteDeck without comments leaves them out of
   `meta.json` when it writes it; computers that have them put them back the next time they write.
 
-**Icon, cover and look of a page.** *New after 0.5.0.* Point at the space above the title:
+**Icon, cover and look of a page.** Point at the space above the title:
 
 - **Add icon** picks an emoji. It also shows in the file list, the tabs and the search results.
 - **Add cover** puts a colour, a gradient or a picture of yours across the top. **Reposition** moves the picture.
@@ -600,12 +600,12 @@ A **locked** page can be read, selected and copied, but not changed by accident.
 All of this is kept in the front matter, so it moves with the file: `icon`, `cover`, `font`, `small_text`,
 `full_width` and `locked`.
 
-**Code blocks** *New after 0.5.0.* Point at a code block for its buttons: choose the language, copy the code, wrap long lines, and under
+**Code blocks.** Point at a code block for its buttons: choose the language, copy the code, wrap long lines, and under
 **⋯** show line numbers, duplicate or delete the block.
 
 ![The buttons of a code block](screenshots/guide/code-block.png)
 
-**The marks at the right edge** *New after 0.5.0.* stand for the headings of a long note. Point at them to see the names, and click
+**The marks at the right edge** stand for the headings of a long note. Point at them to see the names, and click
 one to go there.
 
 **Make an existing note a page:** right-click it, or press **⋯**, and choose **Open as page**. **Open as
@@ -887,7 +887,7 @@ add a comment or delete one. The PDF file itself is never changed.
 
 ### Scanned PDFs
 
-*New after 0.5.0.* **When you need it:** a PDF is only pictures of pages, so you can't select or find its words.
+**When you need it:** a PDF is only pictures of pages, so you can't select or find its words.
 
 1. Open the PDF. A bar says **Some pages are pictures without searchable text**.
 2. Choose the language if there is more than one, and press **Recognize text**.
@@ -1076,7 +1076,7 @@ Zoom with `Ctrl` and the mouse wheel, and drag to move the picture. **Fit** fits
 
 ### Canvas
 
-*New after 0.5.0.* **When you need it:** you want to draw something: a plan, a diagram or an idea.
+**When you need it:** you want to draw something: a plan, a diagram or an idea.
 
 Press **Canvas** in the bar at the bottom of the window. This makes a `.canvas` file in the open folder.
 
@@ -1138,7 +1138,7 @@ lists, also while the sidebar is hidden.
 
 ### Flashcards
 
-*New after 0.5.0.* **When you need them:** you want to remember words, facts or formulas.
+**When you need them:** you want to remember words, facts or formulas.
 
 **Write a card** in any Markdown note, on one line, with two colons between question and answer:
 
@@ -1168,7 +1168,7 @@ the text of a question, it counts as a new card.
 
 ### Voice recordings
 
-*New after 0.5.0.* Open a note and press **Record** in the bar at the bottom. Speak, press **Stop**, listen to it, and press
+Open a note and press **Record** in the bar at the bottom. Speak, press **Stop**, listen to it, and press
 **Save & Insert into note**. The sound file goes into the `assets` folder beside the note (or where pasted pictures go), and
 a player appears in the note.
 
@@ -1271,7 +1271,7 @@ tags: [garden, science]
 
 ### Board
 
-*New after 0.5.0.* The board puts the files in columns by one property, such as `status`.
+The board puts the files in columns by one property, such as `status`.
 
 ![Projects on a board, grouped by status](screenshots/guide/folder-board.png)
 
@@ -1286,7 +1286,7 @@ tags: [garden, science]
 
 ### Timeline
 
-*New after 0.5.0.* Each file is a bar from one date to another. Choose the two properties under **Start** and **End**. Write dates like
+Each file is a bar from one date to another. Choose the two properties under **Start** and **End**. Write dates like
 `2026-12-28`.
 
 ![Projects on a timeline](screenshots/guide/folder-timeline.png)
@@ -1295,14 +1295,14 @@ tags: [garden, science]
 
 ### Chart
 
-*New after 0.5.0.* A chart counts the files for each value of a property, or shows the sum or average of a number. It can be a bar, a line
+A chart counts the files for each value of a property, or shows the sum or average of a number. It can be a bar, a line
 or a ring.
 
 ![Hours for each status](screenshots/guide/folder-chart.png)
 
 ### Calculate in a table
 
-*New after 0.5.0.* The last row of the table can calculate: point at it, press **Calculate** and choose sum, average, count and more.
+The last row of the table can calculate: point at it, press **Calculate** and choose sum, average, count and more.
 
 **Add a column that calculates**
 
@@ -1317,7 +1317,7 @@ You can use `+ - * / %`, comparisons such as `>=`, `&&` and `||`, and `if`, `rou
 
 ### Link tables together
 
-*New after 0.5.0.* Write a link in a property to connect a note to another one:
+Write a link in a property to connect a note to another one:
 
 ```markdown
 ---
@@ -1892,7 +1892,7 @@ tasks, daily notes and the version history. Creating PDFs needs LaTeX, like LaTe
 
 ### AI assistant
 
-*New after 0.5.0.* The assistant is inside NoteDeck. (**AI access**, above, is for AI programs outside it.) It can summarize a note,
+The assistant is inside NoteDeck. (**AI access**, above, is for AI programs outside it.) It can summarize a note,
 improve, rewrite, continue or translate selected text, and answer questions about your notes. It is off until you set it up.
 
 **Set it up**
@@ -1930,7 +1930,7 @@ folders you allow: under **Folders that Ask my notes may search**, choose at lea
 
 ### Web clipper
 
-*New after 0.5.0.* A browser extension that saves the page you are reading as a Markdown note: the article, the selected text, or a bookmark.
+A browser extension that saves the page you are reading as a Markdown note: the article, the selected text, or a bookmark.
 
 **Set it up**
 
@@ -1939,7 +1939,7 @@ folders you allow: under **Folders that Ask my notes may search**, choose at lea
    folder `clipper`; keep it where it can stay.
 3. **Chrome or Edge:** open `chrome://extensions` or `edge://extensions`, switch on **Developer mode**, press **Load
    unpacked** and choose the folder `clipper`.<br>**Firefox:** open `about:debugging`, choose **This Firefox**, then **Load
-   Temporary Add-on**, and pick `manifest.json` in that folder. Firefox forgets it when it closes.
+   Temporary Add-on**, and pick `manifest.json` in that folder. Firefox forgets it when it closes, and the clipper has not been tested there yet.
 4. Click the extension's button, paste the code and press **Pair**.
 
 ![The web clipper settings with the pairing code](screenshots/guide/settings-clipper.png)
@@ -1955,7 +1955,7 @@ folders you allow: under **Folders that Ask my notes may search**, choose at lea
 
 ### App lock
 
-*New after 0.5.0.* **When you need it:** other people can reach your computer while you are away from it.
+**When you need it:** other people can reach your computer while you are away from it.
 
 Open **Settings > Security**, type a PIN or password twice (at least 4 characters) and press **Enable App Lock**. NoteDeck then asks for it
 when it starts, after the time you choose without use, and when you press `Ctrl+Alt+L` or **Lock** at the bottom.
@@ -1983,6 +1983,7 @@ What you do next depends on how you installed NoteDeck:
 | Windows `-setup.exe`, or the Linux AppImage | The update is downloaded in the background and its signature is checked. Then **Relaunch to update** appears at the bottom of the sidebar. Click it: your open notes are saved, the update is installed and NoteDeck opens again. |
 | apt or the `.deb` on Linux | **Update available** appears at the bottom of the sidebar. It opens [a page with the command](https://snehangshu2002.github.io/notedeck/update.html). Once you have run it, the button becomes **Relaunch**. |
 | Windows `.msi`, or a package of another distribution | You see a notice with a link to the release page. |
+| Mac (beta) | It does not look for updates. Download the new disk image, quit NoteDeck and replace it in Applications. |
 
 !["Relaunch to update" at the bottom of the sidebar](screenshots/guide/update-ready.png)
 
@@ -2101,8 +2102,8 @@ Commands under **More commands**, such as **Open tasks** or **Open calendar**, h
 | Text recognized in scanned PDFs | `.notedeck/ocr/` in the library |
 | Dates of your flashcards | `.notedeck/flashcards.json` in the library |
 | Search index | `.notedeck/index.db` in the library; made again if you delete it |
-| Settings | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.config/dev.notedeck.app/` |
-| Version history, unsaved drafts, Google data | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.local/share/dev.notedeck.app/` |
+| Settings | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.config/dev.notedeck.app/`, Mac: `~/Library/Application Support/dev.notedeck.app/` |
+| Version history, unsaved drafts, Google data | Windows: `%APPDATA%\dev.notedeck.app\`, Linux: `~/.local/share/dev.notedeck.app/`, Mac: `~/Library/Application Support/dev.notedeck.app/` |
 
 **Backup:** copy the whole library folder, including the hidden folder `.notedeck`. The version history is not part of it.
 

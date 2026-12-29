@@ -29,7 +29,7 @@ FORMATS = ["Markdown", "PDF", "Word", "Excel", "PowerPoint", "LaTeX", "Jupyter n
            "CSV", "OpenDocument", "Images", "Text and code"]
 
 # What is on main but not in a release yet: its tab says so. Empty this set when the version is out.
-SOON = {"Board", "Timeline", "Canvas", "Flashcards", "Scanned PDFs", "AI assistant", "Web clipper"}
+SOON = set()
 
 # (tab, heading, text, picture, picture description, guide section or page of the site)
 TOUR = [
@@ -77,13 +77,13 @@ FAQ = [
     ("Is NoteDeck really free?", "Yes. It is open source under the MIT license, with no paid version and no account."),
     ("Where are my notes stored?", "In your own folders, as ordinary files. NoteDeck adds a hidden <code>.notedeck</code> folder to each library for its search index, companion notes and highlights."),
     ("Does it work offline?", "Yes. NoteDeck checks for a new version now and then, which you can turn off in <b>Settings &gt; Updates</b>. Otherwise NoteDeck goes online only for something you use: Git, SSH, Google sync, the AI assistant, setting up Python, a LaTeX package, or a web page that loads something from the internet."),
-    ("How do I get updates?", 'NoteDeck tells you when there is one. Version 0.3.1 and older have no update check, so update those once by hand. See <a href="update.html">how to update</a>.'),
+    ("How do I get updates?", 'NoteDeck tells you when there is one, except on a Mac. Version 0.3.1 and older have no update check, so update those once by hand. See <a href="update.html">how to update</a>.'),
     ("Do I need to install LaTeX or Python?", "LaTeX works without a separate installation; the first document downloads the packages it needs. To run notebooks you need Python with <code>ipykernel</code>, or NoteDeck can set it up through uv."),
     ("Can I edit Word and PowerPoint files?", "No, these open read-only. You can read, search, tag and annotate them, and open them in your usual program to edit. An AI client that you allow can change them for you."),
     ("Can I work on a folder with someone else?", 'Yes. You share the folder through a private repository on GitHub, and NoteDeck sends and joins your saved edits. It is not live typing. See <a href="share.html">how to share a folder</a>.'),
     ("What can an AI client do?", 'Nothing until you switch it on in <b>Settings &gt; AI access</b> and open a library to it, for reading only or also for writing. What it changes stays in the version history, and what it deletes goes to the system trash. See <a href="docs.html#ai-access">AI access</a>.'),
-    ("Does NoteDeck send my notes to an AI?", 'No, not by itself. The <a href="docs.html#ai-assistant">AI assistant</a> of the next version is off until you set it up, and sends text only when you press one of its buttons. With a model on your own computer, nothing leaves it.'),
-    ("Is there a macOS version?", 'There is a <a href="https://github.com/snehangshu2002/notedeck#macos-beta">beta for testing</a>, for Apple Silicon and Intel. The normal installers are for Windows 10/11 and 64-bit Linux.'),
+    ("Does NoteDeck send my notes to an AI?", 'No, not by itself. The <a href="docs.html#ai-assistant">AI assistant</a> is off until you set it up, and sends text only when you press one of its buttons. With a model on your own computer, nothing leaves it.'),
+    ("Is there a macOS version?", 'Yes, as a <a href="#download">beta</a> for Apple Silicon and Intel, on macOS 13 or newer. It is still being tested, so try it with a copy of your notes. Apple has not checked it, so macOS warns you the first time: see <a href="https://github.com/snehangshu2002/notedeck/blob/main/docs/MAC_TESTING.md">how to open it</a>.'),
     ("Can I sync my notes between computers?", 'Yes, with Git, Syncthing, Dropbox or a similar tool. Leave the <code>.notedeck</code> folder out of file sync, because sync tools can damage its database. The guide explains <a href="docs.html#20-where-your-data-is-kept">what is stored where</a>.'),
 ]
 
@@ -116,7 +116,8 @@ def shell(page, *, home="", docs=False):
 
 def downloads(release):
     """The address of each installer: the file itself, or the release page if it isn't known."""
-    names = {"EXE": "_x64-setup.exe", "MSI": "_x64_en-US.msi", "DEB": "_amd64.deb", "APPIMAGE": "_amd64.AppImage"}
+    names = {"EXE": "_x64-setup.exe", "MSI": "_x64_en-US.msi", "DEB": "_amd64.deb", "APPIMAGE": "_amd64.AppImage",
+             "DMGARM": "_aarch64.dmg", "DMGINTEL": "_x64.dmg"}
     if not release:
         return dict.fromkeys(names, f"{REPO}/releases/latest")
     urls = [a["url"] for a in json.loads(read(release))["assets"]]
@@ -136,7 +137,7 @@ def home_page(release):
         tabs.append(f'<button type="button" role="tab" id="tab-{i}" aria-controls="panel-{i}" '
                     f'aria-selected="{"false" if i else "true"}"{" tabindex=-1" if i else ""}>{tab}</button>')
         href, more = (link, "See how to set it up") if link.endswith(".html") else (f"docs.html#{link}", "Read more in the guide")
-        soon = '<p class="fine">Comes with the next version, after 0.5.0.</p>' if tab in SOON else ""
+        soon = '<p class="fine">Comes with the next version.</p>' if tab in SOON else ""
         panels.append(f'<div class="card tour-panel" role="tabpanel" id="panel-{i}" aria-labelledby="tab-{i}"{" hidden" if i else ""}>'
                       f'<div><p class="num">{tab}</p><h3>{title}</h3><p>{text}</p>{soon}<a href="{href}">{more}</a></div>'
                       f'{shot_img(pic, alt)}</div>')
