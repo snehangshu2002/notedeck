@@ -27,7 +27,8 @@ pub fn TimelineView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>) -
         }
         .into_any();
     }
-    let guess = |names: &[&str]| dates.iter().find(|k| names.iter().any(|n| k.eq_ignore_ascii_case(n))).cloned();
+    // The first of `names` that is there.
+    let guess = |names: &[&str]| names.iter().find_map(|n| dates.iter().find(|k| k.eq_ignore_ascii_case(n))).cloned();
     let start = Some(cfg.date_start.clone())
         .filter(|k| dates.contains(k))
         .or_else(|| guess(&["start", "start_date", "date", "due"]))
@@ -36,7 +37,7 @@ pub fn TimelineView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>) -
     let end = match cfg.date_end.as_str() {
         "-" => String::new(),
         k if dates.iter().any(|d| d == k) => k.to_string(),
-        _ => guess(&["end", "end_date"]).unwrap_or_default(),
+        _ => guess(&["end", "end_date", "due"]).filter(|k| *k != start).unwrap_or_default(),
     };
     let zoom = Zoom::from_key(&cfg.zoom);
     let px = zoom.day_px();

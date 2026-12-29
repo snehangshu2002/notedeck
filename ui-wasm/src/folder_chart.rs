@@ -5,7 +5,7 @@ use notedeck_types::FolderViewRow;
 
 use crate::folder_groups::{groups, slices, Measure, Slice};
 use crate::folder_views::{group_control, row_formula_ctx, sentence, ViewCtx};
-use crate::table_formulas::{eval_formula, format_number, parse_formula};
+use crate::table_formulas::{eval_formula, format_number, parse_formula, parse_number};
 
 const KINDS: [(&str, &str); 4] = [("bar", "Bar"), ("hbar", "Horizontal bar"), ("line", "Line"), ("donut", "Donut")];
 
@@ -180,7 +180,14 @@ pub fn ChartView(ctx: ViewCtx, rows: Vec<FolderViewRow>, keys: Vec<String>, prop
         .map(|k| (k.clone(), sentence(k)))
         .chain(cfg.formulas.iter().map(|f| (format!("formula:{}", f.id), f.name.clone())))
         .collect();
-    let value = choices.iter().find(|c| c.0 == cfg.chart_value).or_else(|| choices.first()).cloned().unwrap_or_default();
+    let is_number = |key: &str| rows.iter().any(|r| r.props.get(key).is_some_and(|v| parse_number(v).is_some()));
+    let value = choices
+        .iter()
+        .find(|c| c.0 == cfg.chart_value)
+        .or_else(|| choices.iter().find(|c| is_number(&c.0)))
+        .or_else(|| choices.first())
+        .cloned()
+        .unwrap_or_default();
     let values: Vec<String> = match value.0.strip_prefix("formula:") {
         Some(id) => {
             let expr = cfg.formulas.iter().find(|f| f.id == id).and_then(|f| parse_formula(&f.expr).ok());

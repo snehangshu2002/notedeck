@@ -16,6 +16,7 @@ import {
   samePageSettings,
   updateFrontMatter,
 } from '../src/page-header.js';
+import { fragmentFacet } from '../src/fragment.js';
 import { pageExtension, pageInput, pageBackspace, pageSettingsField } from '../src/page-mode.js';
 
 function make(doc, extra = []) {
@@ -174,4 +175,10 @@ test('unlocked page does not override host EditorState.readOnly or EditorView.ed
   ]);
   assert.equal(state.readOnly, true);
   assert.equal(state.facet(EditorView.editable), false);
+});
+
+test('the room for the page header is a class of the editor itself, not of a fragment', () => {
+  const classes = (state) => state.facet(EditorView.editorAttributes).map((a) => a.class || '').join(' ');
+  assert.match(classes(make('---\neditor: page\nicon: x\n---\n\n# T\n')), /nd-has-page-header/);
+  assert.doesNotMatch(classes(make('# T\n', [fragmentFacet.of(true)])), /nd-has-page-header/);
 });

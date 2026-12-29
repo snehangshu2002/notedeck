@@ -915,7 +915,6 @@ function createHeaderPlugin() {
       this.coverImg.addEventListener('error', this.onImgError);
       this.coverImg.addEventListener('load', this.onImgLoad);
 
-      this.view.dom.classList.add('nd-has-page-header');
       this.view.scrollDOM.appendChild(this.root);
 
       this.ro = typeof ResizeObserver !== 'undefined'
@@ -1081,7 +1080,6 @@ function createHeaderPlugin() {
       this.coverEl.removeEventListener('pointercancel', this.onPointerUp);
       this.coverImg.removeEventListener('error', this.onImgError);
       this.coverImg.removeEventListener('load', this.onImgLoad);
-      this.view.dom.classList.remove('nd-has-page-header');
       this.view.dom.style.removeProperty('--nd-page-header-h');
       this.root.remove();
     }
@@ -1089,5 +1087,10 @@ function createHeaderPlugin() {
 }
 
 export function pageHeaderExtension() {
-  return [createHeaderPlugin()];
+  return [
+    createHeaderPlugin(),
+    // The class that keeps room for the header. Not put on the element by hand: CodeMirror writes
+    // the whole class attribute again when the editor gets the focus.
+    EditorView.editorAttributes.compute([fragmentFacet], (state) => (state.facet(fragmentFacet) ? {} : { class: 'nd-has-page-header' })),
+  ];
 }
