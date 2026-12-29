@@ -9,7 +9,7 @@ Markdown, PDF, LaTeX, Word, Excel, PowerPoint, HTML and Jupyter notebooks.<br>
 Free, open source and offline by default, for Windows and Linux (macOS in beta).
 
 [![Latest release](https://img.shields.io/github/v/release/snehangshu2002/notedeck?label=release)](https://github.com/snehangshu2002/notedeck/releases/latest)
-[![Build installers](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml/badge.svg)](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml)
+[![Build installers](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml/badge.svg?event=push)](https://github.com/snehangshu2002/notedeck/actions/workflows/build.yml?query=event%3Apush)
 ![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS%20(beta)-informational)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
