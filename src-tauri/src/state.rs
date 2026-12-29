@@ -699,7 +699,9 @@ mod tests {
         for bad in ["secret.txt", "../out.png", "img/../../out.png", "img/..", ".."] {
             assert!(state.resolve_shown(id, bad).is_err(), "{bad}");
         }
-        assert!(state.resolve_shown(id, &dir.join("out.png").to_string_lossy()).is_err());
+        // A whole path is refused on Windows; elsewhere it is read as one inside the folder.
+        let whole = state.resolve_shown(id, &dir.join("out.png").to_string_lossy());
+        assert!(whole.is_err() || whole.is_ok_and(|p| p.starts_with(&folder) && !p.exists()));
 
         // What is written about it stays in the app's data.
         assert!(!state.adjacent_for(id));
