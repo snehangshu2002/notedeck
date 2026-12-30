@@ -4,6 +4,7 @@
 !define MUI_HEADERIMAGE_RIGHT
 
 !include "${__FILEDIR__}\replace.nsh"
+!include "${__FILEDIR__}\existing.nsh"
 
 ; "Open with NoteDeck" for folders and files, and the `notedeck` command. Nothing here makes
 ; NoteDeck the default program of a file type. The list is the one of tauri.linux.conf.json (a test
@@ -95,6 +96,7 @@
 ; Between the pages: the first hook outside the sections that knows the setup's defines.
 !macro NSIS_HOOK_PREFINISHPAGE
   !insertmacro ND_ON_FAILED
+  !insertmacro ND_EXISTING_PAGE
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
