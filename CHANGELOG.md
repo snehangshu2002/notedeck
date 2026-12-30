@@ -2,6 +2,11 @@
 
 What changed in each version of NoteDeck, newest first.
 
+## Unreleased
+
+- **Windows setup:** when NoteDeck is already installed, the setup now offers to **update**, **repair** or **uninstall** it, instead of advising to uninstall it first. Notes, PDF highlights, tags and settings stay as they are.
+- **Windows: updating and uninstalling no longer stop with "Insufficient permissions to close NoteDeck"** when an antivirus or another program is only reading NoteDeck's program file. If an update does fail, NoteDeck opens again.
+
 ## 0.6.0 (2026-12-29)
 
 ### The short version
