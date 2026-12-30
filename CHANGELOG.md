@@ -2,6 +2,10 @@
 
 What changed in each version of NoteDeck, newest first.
 
+## Unreleased
+
+- **Windows: updating and uninstalling no longer stop with "Insufficient permissions to close NoteDeck"** when an antivirus or another program is only reading NoteDeck's program file. If an update does fail, NoteDeck opens again.
+
 ## 0.6.0 (2026-12-29)
 
 ### The short version

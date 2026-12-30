@@ -3,6 +3,8 @@
 ; header art is made for the top right corner.
 !define MUI_HEADERIMAGE_RIGHT
 
+!include "${__FILEDIR__}\replace.nsh"
+
 ; "Open with NoteDeck" for folders and files, and the `notedeck` command. Nothing here makes
 ; NoteDeck the default program of a file type. The list is the one of tauri.linux.conf.json (a test
 ; in src/open.rs compares them); its fileAssociations are not used on Windows, because Tauri's
@@ -90,7 +92,21 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
+; Between the pages: the first hook outside the sections that knows the setup's defines.
+!macro NSIS_HOOK_PREFINISHPAGE
+  !insertmacro ND_ON_FAILED
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro ND_SET_ASIDE
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro ND_SET_ASIDE
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro ND_DROP_ASIDE
   !insertmacro ND_FOLDER_MENU "Directory" "%1"
   !insertmacro ND_FOLDER_MENU "Directory\Background" "%V"
   WriteRegStr SHCTX "${ND_CLASSES}\NoteDeck.File" "" "NoteDeck file"
@@ -104,6 +120,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro ND_DROP_ASIDE
+  RMDir "$INSTDIR" ; not empty before, with the old program in it
   ; An update runs the uninstaller too, and installs everything again.
   ${If} $UpdateMode <> 1
     DeleteRegKey SHCTX "${ND_CLASSES}\Directory\shell\NoteDeck"
