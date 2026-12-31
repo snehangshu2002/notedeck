@@ -135,17 +135,17 @@ Everything is listed in the [changelog](CHANGELOG.md).
 
 ## Download
 
-**Latest version: [0.6.1](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.6.1) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
+**Latest version: [0.6.0](https://github.com/snehangshu2002/notedeck/releases/latest)** · [Release notes](https://github.com/snehangshu2002/notedeck/releases/tag/v0.6.0) · [All releases](https://github.com/snehangshu2002/notedeck/releases)
 
 | Platform | Installer | Notes |
 |---|---|---|
 | **Linux** (Debian, Ubuntu, Mint) | [`sudo apt install notedeck`](#install-with-apt) | Recommended: updates arrive with your system updates |
-| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.6.1_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/notedeck_0.6.1_amd64.deb) | Single file; you install new versions yourself |
-| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.6.1_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/notedeck_0.6.1_amd64.AppImage) | Portable, no installation |
-| **Windows 10/11** | [NoteDeck_0.6.1_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/NoteDeck_0.6.1_x64-setup.exe) | Recommended installer |
-| **Windows 10/11** | [NoteDeck_0.6.1_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/NoteDeck_0.6.1_x64_en-US.msi) | For managed / silent installs |
-| **macOS 13+**, Apple Silicon (**beta**) | [NoteDeck_0.6.1_aarch64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/NoteDeck_0.6.1_aarch64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
-| **macOS 13+**, Intel (**beta**) | [NoteDeck_0.6.1_x64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.1/NoteDeck_0.6.1_x64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
+| **Linux** (Debian, Ubuntu, Mint) | [notedeck_0.6.0_amd64.deb](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/notedeck_0.6.0_amd64.deb) | Single file; you install new versions yourself |
+| **Linux** (other distributions, from about 2024: glibc 2.38 or newer) | [notedeck_0.6.0_amd64.AppImage](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/notedeck_0.6.0_amd64.AppImage) | Portable, no installation |
+| **Windows 10/11** | [NoteDeck_0.6.0_x64-setup.exe](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64-setup.exe) | Recommended installer |
+| **Windows 10/11** | [NoteDeck_0.6.0_x64_en-US.msi](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64_en-US.msi) | For managed / silent installs |
+| **macOS 13+**, Apple Silicon (**beta**) | [NoteDeck_0.6.0_aarch64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_aarch64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
+| **macOS 13+**, Intel (**beta**) | [NoteDeck_0.6.0_x64.dmg](https://github.com/snehangshu2002/notedeck/releases/download/v0.6.0/NoteDeck_0.6.0_x64.dmg) | In testing: read [macOS (beta)](#macos-beta) first |
 
 ### macOS (beta)
 
@@ -186,14 +186,14 @@ link to the release page. Update 0.3.1 and older once by hand. Changes are liste
 **Downloaded `.deb`**
 
 ```bash
-sudo apt install ./notedeck_0.6.1_amd64.deb
+sudo apt install ./notedeck_0.6.0_amd64.deb
 ```
 
 **AppImage**
 
 ```bash
-chmod +x notedeck_0.6.1_amd64.AppImage
-./notedeck_0.6.1_amd64.AppImage
+chmod +x notedeck_0.6.0_amd64.AppImage
+./notedeck_0.6.0_amd64.AppImage
 ```
 
 **Windows:** run the `-setup.exe` (or the `.msi`). The installers are not code-signed yet, so
@@ -513,7 +513,7 @@ The `.app` and `.dmg` are in `src-tauri/target/release/bundle/`.
 ### Releases
 
 `.github/workflows/build.yml` builds the installers for Linux, Windows and Mac on GitHub Actions and runs
-the tests on all three. Pushing a `v*` tag (for example `git tag v0.6.1 && git push origin v0.6.1`) is all a
+the tests on all three. Pushing a `v*` tag (for example `git tag v0.6.0 && git push origin v0.6.0`) is all a
 release takes: if the build and tests pass, the same run publishes a GitHub Release with all six
 installers attached. A manual run from the *Actions* tab only builds and tests.
 
